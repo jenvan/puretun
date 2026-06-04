@@ -1,0 +1,41 @@
+listen:
+  ssh: :42222
+  http: :80
+  https: :443
+  admin_socket: /tmp/puretun.sock
+host_key: /tmp/puretun_host_ed25519
+domain:
+  root: tunnel.com
+  subdomain_length: 7
+tcp_pool:
+  range:
+    - 40000
+    - 42222
+  exclude: []
+tls:
+  certs: []
+session:
+  default_duration: 2h0m0s
+ratelimit:
+  enabled: true
+  window: 1m0s
+  max_attempts: 10
+  ban_duration: 5m0s
+admin:
+  http_enabled: false
+  http_listen: 127.0.0.1:40000
+  admin_token_hash: ""
+  ip_allowlist:
+    - 127.0.0.1/32
+account_defaults:
+  default_expiry: 0s
+accounts:
+  - account: alice
+    value_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    enabled: true
+    duration: 0s
+    fixed_subdomain: ""
+    allowed_ports: []
+    expiry: 0s
+    note: "示例账号"
+    created_at: "2026-06-04T10:00:00+08:00"

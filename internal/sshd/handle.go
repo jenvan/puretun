@@ -1,0 +1,431 @@
+package sshd
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
+	"github.com/jenvan/puretun/internal/session"
+	"github.com/jenvan/puretun/internal/util/subdomain"
+	"golang.org/x/crypto/ssh"
+)
+
+// connState 与单条 SSH 连接共生。
+type connState struct {
+	server  *Server
+	sshConn *ssh.ServerConn
+	conn    *session.ConnSession
+	token   string // account
+
+	// stderr 回显：session channel 建立前缓存 pending，建立后立即 flush。
+	stderrMu    sync.Mutex
+	stderrW     atomic.Pointer[io.Writer]
+	pendingMsgs []string
+
+	mu       sync.Mutex
+	bindings map[string]string
+}
+
+func bindKey(addr string, port int) string { return addr + ":" + strconv.Itoa(port) }
+
+// writeStderr 写入回显信息；session channel 未就绪时暂存，就绪后 flush。
+// stderrMu 同时保护 stderrW 的读取路径，消除 CAS → 追加之间的窗口期。
+func (st *connState) writeStderr(msg string) {
+	st.stderrMu.Lock()
+	defer st.stderrMu.Unlock()
+	if w := st.stderrW.Load(); w != nil {
+		fmt.Fprint(*w, msg)
+		return
+	}
+	st.pendingMsgs = append(st.pendingMsgs, msg)
+}
+
+// handleConn 完成 SSH 握手 → 注册 ConnSession → 派发 channels / global requests。
+func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
+	if d, ok := raw.(*net.TCPConn); ok {
+		_ = d.SetKeepAlive(true)
+	}
+	_ = raw.SetDeadline(time.Now().Add(HandshakeTimeout))
+	sshConn, chans, reqs, err := ssh.NewServerConn(raw, s.cfg)
+	if err != nil {
+		s.opts.Logger.Info("握手失败", "remote", raw.RemoteAddr().String(), "err", err)
+		_ = raw.Close()
+		return
+	}
+	_ = raw.SetDeadline(time.Time{})
+
+	account := sshConn.Permissions.Extensions["puretun-account"]
+	entry := s.opts.AccountByName(account)
+	if entry == nil {
+		// 用空密码二次查：AccountLookup 需改为支持仅 account 查询
+		// 直接信任 Permissions 中已通过认证的 account
+		_ = sshConn.Close()
+		return
+	}
+	duration := entry.Duration
+	if duration == 0 {
+		duration = s.opts.DefaultTTL
+	}
+
+	id := uuid.NewString()
+	conn := session.NewConnSession(id, account, sshConn.RemoteAddr().String(), duration, func() {
+		s.opts.Logger.Info("会话到期", "conn", id, "account", account)
+		s.opts.Registry.Remove(id)
+	})
+	conn.SetConnCloser(func() error { return sshConn.Close() })
+
+	if err := s.opts.Registry.Register(conn); err != nil {
+		s.opts.Logger.Warn("注册会话失败", "err", err)
+		_ = sshConn.Close()
+		return
+	}
+	s.opts.Logger.Info("SSH 连接建立", "conn", id, "account", account, "remote", sshConn.RemoteAddr())
+
+	state := &connState{server: s, sshConn: sshConn, conn: conn, token: account, bindings: map[string]string{}}
+	go state.serveGlobalRequests(ctx, reqs)
+	go state.serveChannels(chans)
+
+	go func() {
+		_ = sshConn.Wait()
+		s.opts.Registry.Remove(id)
+		s.opts.Logger.Info("SSH 连接断开", "conn", id, "account", account)
+	}()
+}
+
+// serveChannels 接受 session channel；flush pending 回显消息。
+func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
+	for newCh := range chans {
+		if newCh.ChannelType() != "session" {
+			_ = newCh.Reject(ssh.UnknownChannelType, "only session channels are accepted")
+			continue
+		}
+		ch, reqs, err := newCh.Accept()
+		if err != nil {
+			continue
+		}
+		stderr := ch.Stderr()
+		var w io.Writer = stderr
+		st.stderrMu.Lock()
+		if st.stderrW.CompareAndSwap(nil, &w) {
+			msgs := st.pendingMsgs
+			st.pendingMsgs = nil
+			st.stderrMu.Unlock()
+			for _, m := range msgs {
+				fmt.Fprint(stderr, m)
+			}
+		} else {
+			st.stderrMu.Unlock()
+		}
+		go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+			for req := range reqs {
+				if req.WantReply {
+					// 接受 pty-req（避免 "PTY allocation request failed" 警告），
+					// 但不实际分配 pty。stdin 读 goroutine 监听 Ctrl+C。
+					_ = req.Reply(true, nil)
+				}
+			}
+			_ = ch.Close()
+		}(ch, reqs)
+		// 监听 stdin：Ctrl+C (0x03) 或 EOF 触发整个 SSH 连接关闭
+		go func(ch ssh.Channel) {
+			buf := make([]byte, 64)
+			for {
+				n, err := ch.Read(buf)
+				if err != nil {
+					return
+				}
+				for _, b := range buf[:n] {
+					if b == 0x03 || b == 0x04 { // Ctrl+C / Ctrl+D
+						_ = st.sshConn.Close()
+						return
+					}
+				}
+			}
+		}(ch)
+	}
+}
+
+// serveGlobalRequests 处理 tcpip-forward / cancel-tcpip-forward。
+func (st *connState) serveGlobalRequests(ctx context.Context, reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		switch req.Type {
+		case "tcpip-forward":
+			st.handleForward(ctx, req)
+		case "cancel-tcpip-forward":
+			st.handleCancelForward(req)
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+type tcpipForwardPayload struct {
+	BindAddr string
+	BindPort uint32
+}
+
+func (st *connState) handleForward(ctx context.Context, req *ssh.Request) {
+	var p tcpipForwardPayload
+	if err := ssh.Unmarshal(req.Payload, &p); err != nil {
+		_ = req.Reply(false, nil)
+		return
+	}
+	clientPort := int(p.BindPort)
+	// 优先用 BindAddr 判定 HTTP 模式（推荐 ssh -R http:0:... / https:0:... 用法）
+	switch p.BindAddr {
+	case "http", "https":
+		st.allocateHTTP(req, p.BindAddr, clientPort)
+		return
+	}
+	// 兼容：BindPort 命中 listen.http/https 端口也走 HTTP 模式
+	if isHTTPPort(st.server.opts.HTTPPorts, clientPort) {
+		st.allocateHTTP(req, p.BindAddr, clientPort)
+		return
+	}
+	st.allocateTCP(ctx, req, p.BindAddr, clientPort)
+}
+
+func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, bindPort int) {
+	if st.server.opts.HTTPRouter == nil {
+		st.replyForwardError(req, "HTTP proxy not configured")
+		return
+	}
+	entry := st.server.opts.AccountByName(st.token)
+	sub := ""
+	if entry != nil {
+		sub = entry.FixedSubdomain
+	}
+	if sub == "" {
+		s, err := subdomain.Generate(
+			st.server.opts.SubdomainLength,
+			st.server.opts.SubdomainLength,
+			func(s string) bool { return st.server.opts.HTTPRouter.Has(s) },
+		)
+		if err != nil {
+			st.replyForwardError(req, err.Error())
+			return
+		}
+		sub = s
+	} else if st.server.opts.HTTPRouter.Has(sub) {
+		st.replyForwardError(req, "fixed subdomain already in use")
+		return
+	}
+
+	bindingID := uuid.NewString()
+	binding := &session.TunnelBinding{ID: bindingID, Type: session.TunnelHTTP, Subdomain: sub}
+	sshConn := st.sshConn
+
+	st.server.opts.HTTPRouter.Add(sub, func(ctx context.Context) (net.Conn, error) {
+		host, portStr, _ := net.SplitHostPort(sshConn.RemoteAddr().String())
+		if portStr == "" {
+			host = sshConn.RemoteAddr().String()
+		}
+		payload := tcpproxy.ForwardedTCPIPPayload{
+			ConnectedAddr: "127.0.0.1",
+			ConnectedPort: uint32(bindPort),
+			OriginAddr:    host,
+			OriginPort:    0,
+		}.Marshal()
+		ch, reqs, err := sshConn.OpenChannel("forwarded-tcpip", payload)
+		if err != nil {
+			return nil, err
+		}
+		go ssh.DiscardRequests(reqs)
+		return &tcpproxy.ChannelConn{Channel: ch, Local: sshConn.LocalAddr(), Remote: sshConn.RemoteAddr()}, nil
+	})
+	binding.SetCloser(func() error {
+		st.server.opts.HTTPRouter.Remove(sub)
+		return nil
+	})
+
+	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
+		st.server.opts.HTTPRouter.Remove(sub)
+		st.replyForwardError(req, err.Error())
+		return
+	}
+	st.mu.Lock()
+	st.bindings[bindKey(bindAddr, bindPort)] = bindingID
+	st.mu.Unlock()
+
+	// BindPort=0 时返回端口号，OpenSSH 打印 "Allocated port X"（即使加 -N）
+	if req.WantReply {
+		if bindPort == 0 {
+			// BindAddr="http"/"https" 时返回对应端口（80/443 或实际 listen 端口）
+			replyPort := 80
+			if bindAddr == "https" {
+				replyPort = 443
+			}
+			reply := make([]byte, 4)
+			binary.BigEndian.PutUint32(reply, uint32(replyPort))
+			_ = req.Reply(true, reply)
+		} else {
+			_ = req.Reply(true, nil)
+		}
+	}
+	url := fmt.Sprintf("%s://%s.%s", schemeFor(bindAddr), sub, st.server.opts.RootDomain)
+	st.server.opts.Logger.Info("tcpip-forward(http) 分配", "conn", st.conn.ID, "subdomain", sub, "url", url)
+	st.writeStderr(fmt.Sprintf("HTTP tunnel: %s\r\n", url))
+}
+
+// schemeFor 返回 URL scheme：BindAddr="http" → http，其余（含 https/默认）→ https。
+func schemeFor(bindAddr string) string {
+	if bindAddr == "http" {
+		return "http"
+	}
+	return "https"
+}
+
+func (st *connState) allocateTCP(ctx context.Context, req *ssh.Request, bindAddr string, clientPort int) {
+	entry := st.server.opts.AccountByName(st.token)
+	var allowedPorts []int
+	if entry != nil {
+		allowedPorts = entry.AllowedPorts
+	}
+
+	fixedPort := 0
+	if clientPort != 0 {
+		// 客户端请求特定端口：必须在 AllowedPorts 内，否则拒绝
+		// （不能 fallback 随机：SSH 协议中客户端 listener 已注册在 clientPort，收不到其他端口的连接）
+		if !contains(allowedPorts, clientPort) {
+			if len(allowedPorts) == 0 {
+				st.replyForwardError(req, "non-zero bind_port not allowed; use -R 0:...")
+			} else {
+				st.replyForwardError(req, fmt.Sprintf("port %d not in allowed list; use -R 0:... or an allowed port", clientPort))
+			}
+			return
+		}
+		fixedPort = clientPort
+	}
+	// clientPort=0：fixedPort=0，走全局池随机分配
+
+	bindingID := uuid.NewString()
+	binding := &session.TunnelBinding{ID: bindingID, Type: session.TunnelTCP}
+
+	ready := make(chan int, 1)
+	port, err := st.server.opts.TCPPool.Allocate(ctx, "0.0.0.0", fixedPort, func(ext net.Conn) {
+		p := <-ready
+		ready <- p
+		st.bridgeExternal(ext, binding, p)
+	})
+	if err != nil {
+		st.replyForwardError(req, err.Error())
+		return
+	}
+	binding.Port = port
+	ready <- port
+	binding.SetCloser(func() error {
+		st.server.opts.TCPPool.Release(port)
+		return nil
+	})
+
+	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
+		st.server.opts.TCPPool.Release(port)
+		st.replyForwardError(req, err.Error())
+		return
+	}
+	st.mu.Lock()
+	st.bindings[bindKey(bindAddr, clientPort)] = bindingID
+	if clientPort != port {
+		st.bindings[bindKey(bindAddr, port)] = bindingID
+	}
+	st.mu.Unlock()
+
+	if req.WantReply {
+		reply := make([]byte, 4)
+		binary.BigEndian.PutUint32(reply, uint32(port))
+		_ = req.Reply(true, reply)
+	}
+	st.server.opts.Logger.Info("tcpip-forward(tcp) 分配", "conn", st.conn.ID, "port", port)
+	st.writeStderr(fmt.Sprintf("TCP tunnel: %s:%d\r\n", st.server.opts.RootDomain, port))
+}
+
+func (st *connState) replyForwardError(req *ssh.Request, msg string) {
+	st.server.opts.Logger.Info("tcpip-forward 拒绝", "conn", st.conn.ID, "reason", msg)
+	st.writeStderr(fmt.Sprintf("tunnel rejected: %s\r\n", msg))
+	if req.WantReply {
+		_ = req.Reply(false, nil)
+	}
+}
+
+func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding, port int) {
+	host, portStr, _ := net.SplitHostPort(ext.RemoteAddr().String())
+	originPort, _ := strconv.Atoi(portStr)
+	payload := tcpproxy.ForwardedTCPIPPayload{
+		ConnectedAddr: "0.0.0.0",
+		ConnectedPort: uint32(port),
+		OriginAddr:    host,
+		OriginPort:    uint32(originPort),
+	}.Marshal()
+	ch, reqs, err := st.sshConn.OpenChannel("forwarded-tcpip", payload)
+	if err != nil {
+		_ = ext.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	tunConn := &channelConn{ch: ch, local: ext.LocalAddr(), remote: ext.RemoteAddr()}
+	tcpproxy.Forward(ext, tunConn,
+		func(n int64) { binding.BytesIn.Add(n) },
+		func(n int64) { binding.BytesOut.Add(n) },
+	)
+}
+
+func (st *connState) handleCancelForward(req *ssh.Request) {
+	var p tcpipForwardPayload
+	_ = ssh.Unmarshal(req.Payload, &p)
+	st.mu.Lock()
+	bindingID, ok := st.bindings[bindKey(p.BindAddr, int(p.BindPort))]
+	if ok {
+		delete(st.bindings, bindKey(p.BindAddr, int(p.BindPort)))
+	}
+	st.mu.Unlock()
+	if ok {
+		_ = st.server.opts.Registry.RemoveBinding(st.conn.ID, bindingID)
+	}
+	if req.WantReply {
+		_ = req.Reply(ok, nil)
+	}
+}
+
+func contains(s []int, v int) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPPort(ports []int, port int) bool {
+	for _, p := range ports {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
+type channelConn struct {
+	ch     ssh.Channel
+	local  net.Addr
+	remote net.Addr
+}
+
+func (c *channelConn) Read(b []byte) (int, error)         { return c.ch.Read(b) }
+func (c *channelConn) Write(b []byte) (int, error)        { return c.ch.Write(b) }
+func (c *channelConn) Close() error                       { return c.ch.Close() }
+func (c *channelConn) CloseWrite() error                  { return c.ch.CloseWrite() }
+func (c *channelConn) LocalAddr() net.Addr                { return c.local }
+func (c *channelConn) RemoteAddr() net.Addr               { return c.remote }
+func (c *channelConn) SetDeadline(time.Time) error        { return nil }
+func (c *channelConn) SetReadDeadline(time.Time) error    { return nil }
+func (c *channelConn) SetWriteDeadline(time.Time) error   { return nil }

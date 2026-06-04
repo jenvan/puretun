@@ -1,0 +1,76 @@
+package httpproxy
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"strings"
+	"sync/atomic"
+)
+
+// CertConfig 描述一对证书 / 私钥路径。
+type CertConfig struct {
+	Cert string
+	Key  string
+}
+
+// CertManager 持有可原子热替换的证书集合，提供给 tls.Config.GetCertificate 使用。
+type CertManager struct {
+	certs atomic.Pointer[[]*tls.Certificate]
+}
+
+// NewCertManager 从配置列表加载证书；列表为空时返回空管理器（热加载后生效）。
+func NewCertManager(configs []CertConfig) (*CertManager, error) {
+	m := &CertManager{}
+	var empty []*tls.Certificate
+	m.certs.Store(&empty)
+	if len(configs) == 0 {
+		return m, nil
+	}
+	return m, m.Reload(configs)
+}
+
+// Reload 原子替换证书集合；任一加载失败则整体不更新。
+func (m *CertManager) Reload(configs []CertConfig) error {
+	loaded := make([]*tls.Certificate, 0, len(configs))
+	for _, c := range configs {
+		cert, err := tls.LoadX509KeyPair(c.Cert, c.Key)
+		if err != nil {
+			return fmt.Errorf("tls: 加载 %s 失败: %w", c.Cert, err)
+		}
+		// 解析 Leaf 以便 SNI 匹配
+		if cert.Leaf == nil && len(cert.Certificate) > 0 {
+			leaf, err := x509.ParseCertificate(cert.Certificate[0])
+			if err == nil {
+				cert.Leaf = leaf
+			}
+		}
+		loaded = append(loaded, &cert)
+	}
+	m.certs.Store(&loaded)
+	return nil
+}
+
+// GetCertificate 实现 tls.Config.GetCertificate；SNI 精确匹配，
+// 无匹配时回退第一个（通配符兜底）。
+func (m *CertManager) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	certs := *m.certs.Load()
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("tls: 无可用证书")
+	}
+	name := strings.ToLower(info.ServerName)
+	for _, c := range certs {
+		if c.Leaf != nil && c.Leaf.VerifyHostname(name) == nil {
+			return c, nil
+		}
+	}
+	return certs[0], nil
+}
+
+// TLSConfig 构造供 tls.NewListener 使用的 *tls.Config。
+func (m *CertManager) TLSConfig() *tls.Config {
+	return &tls.Config{
+		GetCertificate: m.GetCertificate,
+		NextProtos:     []string{"h2", "http/1.1"},
+	}
+}

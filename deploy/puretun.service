@@ -1,0 +1,24 @@
+[Unit]
+Description=PureTun - 零客户端 SSH 内网穿透服务
+After=network.target
+
+[Service]
+Type=simple
+User=puretun
+Group=puretun
+RuntimeDirectory=puretun
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/bin/puretun serve -c /etc/puretun/config.yaml \
+  --admin-socket /run/puretun/puretun.sock --log-level info
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+# 隔离
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/puretun /var/lib/puretun /etc/puretun
+
+[Install]
+WantedBy=multi-user.target

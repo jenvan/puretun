@@ -1,0 +1,17 @@
+# 构建产物
+bin/
+*.exe
+*.test
+*.out
+
+# 本地配置 / 状态
+*.local.yaml
+*.sock
+
+# IDE
+.idea/
+.vscode/
+
+# OMC 运行时
+.omc/state/
+.omc/sessions/

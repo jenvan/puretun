@@ -1,0 +1,215 @@
+# 变更日志
+
+本文件记录所有涉及代码改动的需求变更与 bug 修复。格式：`## [YYYY-MM-DD] 简述`，下方写动机与影响面。文档 / 配置类微调可豁免。
+
+## [2026-06-04] 鉴权重构、账号模型升级与 UX 修正
+
+### 动机
+
+M2–M7 实现过程中发现若干安全缺陷、竞态条件和用户体验问题，本次统一修复并升级账号数据模型。
+
+### 变更清单
+
+- **Fix：空密码绕过鉴权**：将 `AccountLookup`（单一函数）拆分为 `AccountAuth`（鉴权用，含 enabled / hash 非空 / 到期校验）+ `AccountByName`（内部查找用），防止空 hash 账号被任意密码通过。
+- **Fix：stderr 回显竞态**：为 pending 队列加 mutex 保护，避免多隧道并发写 session channel 时的数据竞争。
+- **Fix：PTY 分配告警**：改为接受 `pty-req`（不分配真实 TTY），消除 OpenSSH 客户端的 "PTY allocation request failed" 警告。
+- **Fix：Ctrl+C 终止 SSH 会话**：session channel 的 stdin goroutine 监听 0x03 字节，触发时主动关闭整条 SSH 连接，使交互模式下 Ctrl+C 行为符合预期。
+- **Feature：BindAddr 语义扩展（HTTP 模式检测）**：`tcpip-forward` 的 `BindAddr` 字段值为 `"http"` 或 `"https"` 时触发 HTTP 模式（对应 `ssh -R http:0:localhost:8080` / `ssh -R https:0:...` 语法），取代原来依赖 BindPort 数值的判断。
+- **Feature：URL scheme 跟随 BindAddr**：HTTP 隧道建立时，回显 URL 的 scheme 由 BindAddr 决定（`http://` vs `https://`）。
+- **Feature：BindPort=0 回显实际端口**：TCP 模式下 `BindPort=0` 时，`tcpip-forward` reply 中携带实际分配的端口号，支持 `-N` 模式下的端口发现。
+- **Feature：AllowedPorts 替代 FixedPort**：`AccountEntry.FixedPort int` 改为 `AllowedPorts []int`，支持账号绑定多个允许端口；TCP `BindPort=0` 始终走全局池随机分配，不受 AllowedPorts 约束。
+- **Feature：账号到期（Account Expiry）**：`AccountEntry` 新增 `Expiry duration` 与 `CreatedAt time.Time` 字段；鉴权时 `IsExpired()` 检查 `CreatedAt + Expiry < now`（`Expiry=0` 永不过期）。
+- **Feature：account_defaults.default_expiry 配置**：YAML 新增 `account_defaults` 块，`default_expiry` 为账号级到期的全局默认值。
+- **Feature：CLI 新增 `account set-port`（多端口）与 `account set-expiry`**：`set-port` 接受逗号分隔的端口列表，`set-expiry` 设置账号到期时长。
+- **Change：CLI 命名从 `token` 改为 `account`**：`puretun token *` 全部重命名为 `puretun account *`，语义更准确。
+- **Change：TCP BindPort=0 始终全局池随机**：不再从 AllowedPorts 中取固定端口，保持动态分配的可预期性。
+
+### 影响面
+
+- `internal/session`：`AccountEntry` 字段变更，`AccountAuth` / `AccountByName` 分离，`IsExpired` 新增。
+- `internal/sshd`：handle.go 鉴权路径、HTTP 模式判定逻辑、pty-req 处理、stdin Ctrl+C 监听、reply 端口回填。
+- `internal/config`：`AccountDefaults` 新增，YAML schema 更新，`account_defaults.default_expiry` 字段。
+- `cmd/puretun/cmd`：`token.go` → `account.go`，新增 `set-expiry` 子命令。
+- `configs/puretun.yaml`：示例配置同步更新（`account_defaults`、`allowed_ports`、`expiry`）。
+- `CLAUDE.md`：架构蓝图三大子系统、关键约束、CLI 清单同步更新。
+
+## [2026-06-03] 初始化项目骨架与协作规则
+
+- 新建 `CLAUDE.md`，沉淀项目目标、架构蓝图、协作规则。
+- 新建本件，确立变更记录规范。
+- 影响面：暂无代码，仅文档奠基。
+
+## [2026-06-03] 隧道分流与时长策略细化
+
+- HTTP / TCP 判定改为：`BindPort ∈ {80, 443, 8080, 8443}` → HTTP，其他 → TCP；二级域名随机分配。
+- 引入 HTTPS 证书绑定（443 监听 + 配置加载，预留 SNI 与热加载位）。
+- 引入隧道默认服务时长机制：到期自动断连；管理 API 支持按 token 覆盖时长，按会话续期 / 提前断开。
+- 影响面：架构蓝图章节、后续 sshd / proxy / session / admin 模块的接口设计需对齐。
+
+## [2026-06-03] 管理面改为 CLI 优先 + YAML 单文件存储
+
+- 管理通道首选 **CLI 子命令**（Unix socket RPC），HTTP API 作为可选辅助默认关闭。
+- 配置统一落在**单个 YAML 文件**，不引入数据库；token 数量小、独占连接，文件级原子写 + 进程内 mutex 即可。
+- 新增 `docs/PRD.md`、`docs/TAD.md`、`docs/CODING_PLAN.md` 三份设计文档；本文件与 `CLAUDE.md` 同步更新。
+- 影响面：`internal/admin`、`internal/config` 的接口契约确立；后续编码按 CODING_PLAN 里程碑推进。
+
+## [2026-06-03] Token 支持固定子域 / 固定端口
+
+- 新增需求 R-19、R-20：管理员可为 token 预绑定固定二级域名或固定 TCP 端口。
+- `Token` 结构新增 `FixedSubdomain` 与 `FixedPort` 字段；连接时优先于动态分配。
+- CLI 增补 `token set-subdomain / set-port / clear-subdomain / clear-port` 四条子命令。
+- 校验规则：`FixedPort` 必须落在 `tcp_pool.range` 区间内且不在 HTTP 集合；冲突或被占用则拒绝建立隧道。
+- 影响面：`internal/session`、`internal/proxy/{http,tcp}`、`internal/admin` 接口对齐；YAML 示例同步更新。
+
+## [2026-06-03] 客户端回显分配信息
+
+- 新增需求 R-21：隧道建立后，客户端终端可见分配的 URL / 端口。
+- 实现方案：服务端接受 session channel → 通过 extended data (stderr) 输出；拒绝 exec / shell / pty 但不关闭 channel（连接挂起）。
+- 使用 `-N` 时无 session channel，信息仅记录在服务端日志（标准 SSH 协议限制）。
+- 影响面：`internal/sshd` 新增 session channel 处理逻辑，需在 M2 里程碑中实现。
+
+## [2026-06-03] M0：项目骨架初始化
+
+- `go mod init github.com/jenvan/puretun`，引入 `golang.org/x/crypto/ssh`、`gopkg.in/yaml.v3`、`spf13/cobra`。
+- 建立目录树：`cmd/puretun`、`internal/{config,sshd,proxy/http,proxy/tcp,session,admin,util}`、`configs/`。
+- 主入口 `cmd/puretun/main.go` + cobra 根命令；`serve / version / token / session` 子命令骨架就绪（仅占位输出）。
+- `Makefile` 提供 `build / test / vet / run / clean`；`configs/puretun.yaml` 占位示例；`.gitignore` 屏蔽构建产物与 `.omc` 运行时。
+- 验收：`go build ./...`、`go vet ./...` 通过；`puretun version` 与 `puretun serve --help` 正常输出。
+- 影响面：仅项目骨架，无业务逻辑。下一步进入 M1（配置与 token 模型）。
+
+## [2026-06-03] 启动参数化与鉴权频控
+
+- 新增需求 R-22：`serve` 接受 `--ssh-listen / --http-listen / --https-listen / --tcp-port-min / --tcp-port-max` CLI flag，覆盖 YAML 同名字段。
+- 新增需求 R-23：SSH 鉴权前置滑动窗口频控；YAML 新增 `ratelimit.{enabled,window,max_attempts,ban_duration}` 配置块。
+- 新增 `internal/util/ratelimit` 子包（M2 与 sshd 同步落地）。
+- 影响面：`internal/config` 加载链需加入 CLI 覆盖与频控字段；`internal/sshd` 的 `PasswordCallback` 需先经过频控判断。
+
+## [2026-06-03] CCG 评审收敛 P0 决策
+
+经 Codex + Gemini 双视角评审，固化以下架构决策（解决文档自相矛盾、协议合规性问题）：
+
+- **HTTPS 模型锁定**：服务端 TLS 终止 → 客户端明文 HTTP（与 ngrok 一致）。80/443 共用 L7 反代（`httputil.ReverseProxy` + 自定义 `DialContext` 走 SSH 通道），WebSocket / SSE / HTTP/2 over TLS 自动透传。客户端无需自带证书。R-06 表述同步修订。
+- **新增需求 R-24（多隧道单连接）**：单条 SSH 连接支持多个 `tcpip-forward`。数据结构由 `Session` 拆为 `ConnSession`（连接级）+ `TunnelBinding`（隧道级），定时器与 token 独占作用于 `ConnSession`，监听器与流量计数挂在 `TunnelBinding`。
+- **R-02 鉴权方案锁定（方案 B）**：token 写在 SSH username 位置（`<token>@host`），密码任意；服务端 `PublicKeyCallback` 强制失败回退 password、`PasswordCallback` 从 `conn.User()` 取 token 校验。零交互一行命令。
+- **R-03 端口集合语义修订**：HTTP 集合改名 `http_ports`（YAML 可配，默认 `{80,443,8080,8443}`），仅作分流判定 + TCP 自动分配排除项；token 固定端口允许显式落入该集合。
+- **非 0 `BindPort` 拒绝策略**：客户端 `BindPort != 0` 仅在与 token `FixedPort` 完全匹配时接受，避免静默重映射。
+- **安全收敛**：握手超时、并发握手上限、全局连接上限等 pre-auth 防护；token 落盘存 argon2id hash；管理面 token 独立于业务 token；`ConnSession.Close()` 必须 CAS 幂等。
+- **测试缺口补全**：CODING_PLAN 新增协议边界用例（多 `-R`、`-N` 模式差异、non-0 BindPort 拒绝、revoke 时在线 kick、half-close、reload 并发）与 HTTP 路径专项（Host 归一化、SNI/Host 不一致、Upgrade / SSE）。
+- **热加载行为矩阵**：TAD §11 列出 token revoke / fixed 字段变更 / 端口池缩容 / 证书替换失败的处理路径。
+- 影响面：PRD（R-02/03/06 修订，新增 R-24，示例命令调整）、TAD（§3 数据结构 / §4 流程 / §5 配置示例 / §8 安全 / §11 风险）、CLAUDE.md（架构蓝图三大子系统）、CODING_PLAN（测试策略）。
+
+## [2026-06-03] M1：配置加载、Token 模型与频控落地
+
+- `internal/util/subdomain`：6-8 位无歧义子域生成，碰撞重试 5 次，独立单测覆盖字符集与重试。
+- `internal/util/ratelimit`：滑动窗口 + 封禁表 + 后台 GC；可注入 clock 便于测试；单测覆盖窗口、封禁、滑过、IP 隔离。
+- `internal/session`：`Token` / `TunnelBinding` / `ConnSession` 数据结构 + `Registry` 四索引；`Remove` 通过 CAS 保证幂等；`SetConnCloser` 用 `atomic.Pointer` 避免 race；单测覆盖 token 独占、子域 / 端口冲突、索引清理、到期回调。
+- `internal/config`：YAML schema、`ApplyDefaults`、`Validate`、原子写（tmp + rename + 进程内 mutex）；CLI flag `Override` 在加载链中介于 YAML 与 Validate 之间；单测覆盖默认值、CLI 覆盖优先级、字段校验、保存往返、`IsHTTPPort`。
+- `cmd/puretun/cmd/serve.go`：接入 `--ssh-listen / --http-listen / --https-listen / --tcp-port-min / --tcp-port-max`；`puretun serve -c configs/puretun.yaml --ssh-listen :2222 --tcp-port-min 30000 --tcp-port-max 40000` 验证 CLI 覆盖生效。
+- `configs/puretun.yaml`：补 `domain.root` 与 `admin` 块以满足校验，使默认配置可加载。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（4 个 ok 包）。
+- 影响面：进入 M2，可基于 `config + session + ratelimit` 落 SSH 接入层。
+
+## [2026-06-03] M2：SSH 接入层落地
+
+- `internal/sshd/hostkey.go`：首次启动自动生成 ed25519 host key（0600），后续启动加载。
+- `internal/sshd/server.go`：`NewServer` + `PasswordCallback`（忽略 password，从 `conn.User()` 取 token 校验）+ 频控前置（按来源 IP）+ `PublicKeyCallback` 强制返回失败 → 客户端回退 password。握手超时 10s。
+- `internal/sshd/handle.go`：握手后创建 `ConnSession` 注册到 Registry → 解析 `tcpip-forward`（按 `http_ports` 分流，日志打印，M3/M4 后再真正分配）→ 接受 session channel（stderr 回显），拒绝 exec/shell/pty → 连接断开时 `Registry.Remove` 幂等清理。
+- `cmd/puretun/cmd/serve.go`：接入 sshd 完整链路（HostKey / Registry / Limiter / TokenLookup），监听 SIGINT/SIGTERM 优雅退出。
+- `config.HostKey` 字段新增，默认 `./puretun_host_ed25519`，`ApplyDefaults` 自动填充。
+- `go get github.com/google/uuid`（用于生成 ConnSession ID）。
+- 集成测试 5 项（真实 in-process SSH 握手）：有效 token 鉴权 / 无效 token 拒绝 / token 独占（第二次拒绝）/ IP 频控封禁 / tcpip-forward stderr 回显。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（5 包 ok）。
+- 影响面：M4 接入 HTTP/HTTPS 反代；`channelConn` 与 `tcpproxy.Forward` 在 HTTP 路径会被 `httputil.ReverseProxy` 间接复用。
+
+## [2026-06-03] M4：HTTP/HTTPS L7 反向代理落地
+
+- `internal/proxy/tcp/forward.go`：`channelConn` 升格为导出类型 `ChannelConn`，HTTP 与 TCP 路径共用同一套适配层。
+- `internal/proxy/http`：`Router` 维护 subdomain → DialFunc 路由表；`httputil.ReverseProxy` 自定义 `Transport.DialContext` 走 SSH forwarded-tcpip；Host 归一化（去端口、转小写、取首标签）；`ServeHTTP` 路由到对应 DialFunc，子域不存在时返回 404。
+- `internal/sshd/handle.go`：HTTP 路径 `allocateHTTP` 真实分配子域（随机或 token 固定）→ 注册 Router → binding 关闭时 Remove → stderr 回显 `HTTP tunnel: https://<sub>.<root>`。
+- `internal/sshd/server.go`：`Options` 新增 `HTTPRouter *httpproxy.Router` 与 `SubdomainLength int`。
+- `cmd/puretun/cmd/serve.go`：实例化 `httpproxy.Router`，启动 `http.Server` 监听 80（443 / TLS 留 M5）。
+- 集成测试 5 项（proxy/http）：基础 GET / Host 归一化 / 404 / Remove / WebSocket 升级头透传。sshd `TestTcpipForwardEcho` 同步更新：HTTP 模式现在回 success 并输出 URL。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（6 包 ok）。
+- 影响面：M5 接入 HTTPS（443 TLS 终止），复用 Router 和 `ChannelConn`。
+
+## [2026-06-03] M5：HTTPS / TLS 热加载落地
+
+- `internal/proxy/http/tls.go`：`CertManager` 持有 `atomic.Pointer[[]*tls.Certificate]`，`Reload` 原子替换证书集合（任一失败整体不更新）；`GetCertificate` 按 SNI 精确匹配，无匹配回退第一个；`TLSConfig` 启用 h2 + http/1.1。
+- `cmd/puretun/cmd/serve.go`：若 `tls.certs` 非空或 `listen.https` 有值则启动 TLS 监听器（`tls.Listen` + `certMgr.TLSConfig()`），与 80 复用同一 `Router`；`cert reload` 由 admin 路径后续接入。
+- `cmd/puretun/cmd/tls.go`：小函数封装 `tls.Listen`，保持 serve.go 简洁。
+- 集成测试 3 项（proxy/http）：`TestCertManagerReload`（SNI 匹配）/ `TestCertManagerEmpty`（无证书报错）/ `TestHTTPSRoundTrip`（真实 TLS 握手 → HTTP/S 反代 → 后端 echo）。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（6 包 ok）。
+- 影响面：M6 接入会话生命周期（到期定时器已在 M2 落地，M6 补 extend/shrink CLI 钩子）；M7 落 admin 接口后可暴露 `cert reload` 命令。
+
+## [2026-06-03] M6：会话时长动态调整
+
+- `internal/session/types.go`：`ConnSession.Reschedule(remaining, onExpire)` 在持锁前提下停旧定时器、按 remaining 重设；remaining<=0 表示永不过期。
+- `internal/session/registry.go`：`Registry.Extend(connID, delta)` / `Reduce(connID, delta)` / `SetDuration(connID, duration)` / `Kick(connID)` 四个 admin 操作；缩短到 ≤0 直接走 `Remove` 路径立即关闭，永不过期连接的 extend/reduce 保持不变。
+- 集成测试 6 项：Extend 推后到期 / Reduce 缩短自动关闭 / SetDuration(0) 永不过期 / Kick 立即关闭并清理索引 / Extend 不存在的 connID / Reduce 钳到 0。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（6 包 ok，session 13 项测试 PASS）。
+- 影响面：M7 admin RPC 直接调用这四个方法即可。
+
+## [2026-06-03] M7：Admin Unix Socket RPC + CLI 完整实现
+
+- `internal/admin/server.go`：在 Unix socket 上挂 `net/http`，`Start` 创建 socket 并 chmod 0600。
+- `internal/admin/client.go`：CLI 侧通过 Unix socket 拨号发 HTTP，支持 Get/Post/Delete/Patch；连接失败时给出有用报错（"无法连接到 daemon"）。
+- `internal/admin/handler.go`：Sessions（list/show/kick/extend/reduce）/ Tokens（list/add/revoke/patch）/ Stats / Cert reload，全部 JSON over HTTP；token CRUD 通过 `SaveConfig` 原子写回 YAML；token revoke 同步 kick 在线会话。
+- CLI 子命令全部对接：
+  - `token list/add/revoke/set-duration/set-subdomain/set-port`
+  - `session list/show/kick/extend/shrink`
+  - `cert reload`
+  - `stats`
+  - `--socket` 全局 flag 指定 Unix socket 路径（默认 `/var/run/puretun.sock`）
+- `serve.go` 重构：`startHTTP` / `startHTTPS` / `startAdmin` 三个内联函数分离关注点；admin server 与 sshd 并行启动；config 写入通过 `cfgMu` RWMutex 与运行时 lookup 同步。
+- 集成测试 8 项（internal/admin）：session list/kick/not-found / token add/revoke / stats / extend / HTTP 端点默认关闭。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（7 包 ok）。
+- 影响面：M8 补结构化日志增强、systemd/Docker 打包、README。
+
+## [2026-06-03] M8：可观测、打包与文档
+
+- `cmd/puretun/cmd/logger.go`：`buildLogger(level)` 输出 JSON 格式结构化日志，支持 `debug|info|warn|error` 级别。
+- `puretun serve --log-level` flag 接入 logger 构建。
+- `Dockerfile`：多阶段构建（golang:1.22-alpine → scratch），带 `-ldflags -s -w`，最终镜像仅含二进制 + CA 证书。
+- `deploy/puretun.service`：systemd unit，`NoNewPrivileges` + `ProtectSystem=strict` 安全加固，`LimitNOFILE=65536`。
+- `README.md`：快速上手、配置字段、CLI 命令表、Docker / systemd 部署、鉴权说明、架构要点。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（7 包 ok）；`puretun --help` 输出所有子命令。
+- 影响面：核心功能 M0–M7 完整，M8 为部署打磨；后续可接 ACME 自动证书、多实例分布式注册表、argon2id token 签发 CLI。
+
+## [2026-06-03] 配置语义修正：去掉 http_ports，引入 tcp_pool.exclude
+
+- `Config.HTTPPorts` 移除；HTTP 模式判定改为 `BindPort` 命中 `listen.http` 或 `listen.https` 解析端口（与服务端实际监听端口绑定，避免重复声明）。
+- `TCPPool.Exclude` 新增：自动分配跳过该列表中的端口；管理员通过 token `FixedPort` 仍可显式占用。
+- sshd `Options.HTTPPorts` 由 `cfg.HTTPModePorts()` 计算（仅含 listen.http / listen.https）。
+- TCP Pool 排除集 = `mergeExclude(listen 端口, tcp_pool.exclude)`，去重后传入 `tcpproxy.New`。
+- PRD R-03/05/20、TAD §4.2 / §5 / §8 / §11、CLAUDE.md、`configs/puretun.yaml`、`config_test.go` 同步修订。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿。
+- 影响面：用户视角 — 配置从「同时声明 listen 端口和 http_ports」简化为「只声明 listen 端口」，语义更直观。
+
+## [2026-06-03] token add 自动生成密码 + sha256 hash 存储
+
+- `token add` 不再需要 `--hash` flag；系统通过 `crypto/rand` 生成 24 字节 base64url 密码（32 字符），打印明文后仅显示一次。
+- `ValueHash` 存储 `sha256(明文)` 的 hex 字符串，明文不入磁盘。
+- `serve.go` 的 TokenLookup 改为 `sha256(conn.User()) == entry.ValueHash` 比对，与生成逻辑对齐。
+- CLI flag 新增：`puretun token add [--note ...] [--duration 2h] [--subdomain alice] [--port 15432]`。
+- 影响面：存量手动写入 YAML 的 token（`value_hash` 填明文）需重新用 `token add` 生成；sha256 hash 可用 `echo -n 'plaintext' | sha256sum` 离线计算后手动填入。
+
+## [2026-06-03] UX 修正：监听端口规范化、admin socket 路径默认改为 /tmp
+
+- `Override.Apply` 调用 `normalizeListen`：`--ssh-listen 3222` 自动补全为 `:3222`。
+- `serve` 新增 `--admin-socket` flag，覆盖配置中的 `listen.admin_socket`。
+- 默认 `listen.admin_socket` 由 `/var/run/puretun.sock` 改为 `/tmp/puretun.sock`，开发模式无需 root；生产部署通过 systemd `RuntimeDirectory=puretun` 指向 `/run/puretun/puretun.sock`。
+- `admin.Server.Start` 自动 `os.MkdirAll(filepath.Dir)`，错误提示给出 `--admin-socket` 替代建议。
+- `deploy/puretun.service` 同步：`RuntimeDirectory=puretun` + `--admin-socket /run/puretun/puretun.sock`；`ReadWritePaths` 由 `/var/run` 改为 `/run/puretun`。
+- 文档同步：CLAUDE.md / PRD R-02 R-12 R-16 / TAD §4.1/§5/§6/§8 / configs/puretun.yaml / README。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿。
+
+## [2026-06-03] M3：TCP 反向代理落地
+
+- `internal/proxy/tcp`：`Pool` 在 `[min,max]` 内随机选端口（排除 `http_ports`），单端口启动 `Listener`；`Forward` 双向 `io.Copy` 支持 half-close（`CloseWrite`）；`ForwardedTCPIPPayload` 手工序列化 RFC 4254 §7.2 通道头。
+- `Pool.Allocate` 接受 `fixedPort` 参数：>0 时直接使用（用于 token `FixedPort`，可落在 `http_ports` 内）；=0 时随机分配。客户端非 0 BindPort 仅在与 fixedPort 完全匹配时接受，否则拒绝（避免静默重映射）。
+- `internal/sshd/handle.go` 重写 `handleForward`：HTTP 模式仍走 placeholder（M4 接入），TCP 模式真实分配端口、注册 `TunnelBinding`、stderr 回显 `TCP tunnel: <root>:<port>`。`cancel-tcpip-forward` 释放对应 binding。
+- `channelConn`：把 `ssh.Channel` 适配为 `net.Conn`，复用 `tcpproxy.Forward` 一套 half-close 逻辑。
+- 集成测试 7 项：原 5 项 + `TestTcpForwardRoundTrip`（外部 TCP 连接 ↔ ssh -R 0:... ↔ 客户端 echo）+ `TestTcpForwardRejectsNonZeroBindPort`。验证连接断开后端口自动释放。
+- Race 修复：listener Accept 在 Pool 选端口后立即启动，可能在 binding.Port 写入前触发回调；用一次性 channel 同步 port 公布后再桥接。
+- 验收：`go build ./...`、`go vet ./...`、`go test -race ./...` 全绿（5 包 ok，sshd 7 项测试 PASS）。
+- 影响面：M4 接入 HTTP/HTTPS 反代；`channelConn` 与 `tcpproxy.Forward` 在 HTTP 路径会被 `httputil.ReverseProxy` 间接复用。
