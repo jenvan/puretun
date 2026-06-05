@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **语言**：所有对话、注释、文档（README、设计文档、commit message 摘要）一律使用**中文**。代码标识符仍用英文。
 - **变更日志**：任何涉及代码改动的需求变更或 bug 修复，**必须**追加一条记录到 `docs/CHANGELOG.md`，格式 `## [YYYY-MM-DD] 简述`，下方列出动机与影响面。文档 / 配置类微调可豁免。
-- **重要信息回流**：架构决策、外部依赖选型、token 与端口范围等长期约束，**必须**回写到本文件相应章节，避免只存在于一次性对话中。
+- **重要信息回流**：架构决策、外部依赖选型、账号与端口范围等长期约束，**必须**回写到本文件相应章节，避免只存在于一次性对话中。
 
 ## 架构蓝图
 
@@ -25,9 +25,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
                                       │
   外部用户 (TCP)  ──▶ :动态端口 ─────┤   会话注册表
                                       │   (sessionID ⇄ subdomain/port,
-                                      │    token, channel, traffic)
+                                      │    account, channel, traffic)
   ssh -R 客户端  ──▶ :22  SSH 服务 ──┘
-                     (token 鉴权 + tcpip-forward 处理)
+                     (account 鉴权 + tcpip-forward 处理)
 ```
 
 ### 三个核心子系统
@@ -42,7 +42,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2. **资源分配与反向代理**
    - **HTTP / HTTPS（L7 反代，TLS 服务端终止）**：80 与 443 共用 `httputil.ReverseProxy`，自定义 `DialContext` 走 `ssh.Conn.OpenChannel("forwarded-tcpip", ...)`。443 外层套 TLS（SNI 多证 + 热加载），客户端只需提供本地明文 HTTP 服务，不必自签证书；客户端 → 服务端段保留 HTTPS / HTTP/2，服务端 → 客户端段降级为明文 HTTP/1.1。WebSocket / SSE / Upgrade 由 `ReverseProxy` 自动透传。
    - **TCP**：在 `[10000, 20000]`（可配置）范围内取空闲端口，自动分配时排除 `listen.http/https` 端口与 `tcp_pool.exclude` 列表，单独 `net.Listen`，每个新连接 `OpenChannel("forwarded-tcpip", ...)` 双向 `io.Copy`，支持 half-close。
-   - **生命周期**：默认服务时长（如 2 小时，可配置）作用于整条 `ConnSession`，到期主动 `Close` 整条 SSH 连接，所有隧道一并释放。token 级覆盖 `0` = 不过期；CLI/API 修改仅影响新建连接，已存在连接需显式 `extend / shrink`。
+   - **生命周期**：默认服务时长（如 2 小时，可配置）作用于整条 `ConnSession`，到期主动 `Close` 整条 SSH 连接，所有隧道一并释放。账号级覆盖 `0` = 不过期；CLI/API 修改仅影响新建连接，已存在连接需显式 `extend / shrink`。
    - **`Close()` 幂等**：到期 / API 强制断开 / 客户端断开三路径汇总到 `ConnSession.Close()`，CAS 控制重入；遍历 bindings 关闭 listener、摘除注册表索引、关闭 sshConn。
 
 3. **管理面（CLI 优先）**
@@ -64,7 +64,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **配置 = 唯一可信源**：所有可变状态（含账号列表、账号时长覆盖、账号到期、证书路径）都落到**单个 YAML 文件**，**不引入数据库**。CLI 与 daemon 通过同一原子写策略（tmp + rename + 进程内 mutex）维护一致性，写完立即热加载。会话状态仍纯内存，不持久化。`account_defaults.default_expiry` 为全局账号到期默认值，`0s` 表示永不过期。
 - **启动参数优先级**：`serve` CLI flag > YAML > 内置默认。CLI 至少覆盖 `--ssh-listen / --http-listen / --https-listen / --tcp-port-min / --tcp-port-max`（R-22）。
 - **鉴权频控**：SSH 服务端口前置滑动窗口限速器，按来源 IP 计数，超限直接拒绝认证并短暂封禁；窗口、阈值、封禁时长均走 YAML 配置（R-23）。
-- **配置**：HTTP 根域名、TCP 端口区间、token 列表、全局默认时长等通过 YAML 配置文件 + 环境变量注入，不要硬编码。
+- **配置**：HTTP 根域名、TCP 端口区间、账号列表、全局默认时长等通过 YAML 配置文件 + 环境变量注入，不要硬编码。
 
 ## 技术栈与依赖
 
@@ -110,12 +110,12 @@ cmd/puretun/
 
 internal/
 ├── config/      # YAML 加载、Override（CLI flag 覆盖）、原子写、HTTPModePorts/IsHTTPPort
-├── session/     # Token / TunnelBinding / ConnSession / Registry（Extend/Reduce/Kick）
+├── session/     # AccountEntry / TunnelBinding / ConnSession / Registry（Extend/Reduce/Kick）
 ├── sshd/        # ServerConfig + handle.go：tcpip-forward 分流、stderr 回显、forwarded-tcpip 桥接
 ├── proxy/
 │   ├── http/    # Router + httputil.ReverseProxy + CertManager（SNI 热加载）
 │   └── tcp/     # Pool（端口池）+ Forward（half-close）+ ChannelConn 适配
-├── admin/       # Unix socket Server + Client + Handler（Token/Session/Stats/Cert REST API）
+├── admin/       # Unix socket Server + Client + Handler（Account/Session/Stats/Cert REST API）
 └── util/{subdomain, ratelimit}/
 
 configs/puretun.yaml              # 示例配置
