@@ -79,8 +79,8 @@ type AccountEntry struct {
 	Enabled        *bool         `yaml:"enabled"`
 	Duration       time.Duration `yaml:"duration"`
 	FixedSubdomain string        `yaml:"fixed_subdomain"`
-	AllowedPorts   []int         `yaml:"allowed_ports"`                                           // 允许客户端使用的端口列表；空 = 全池可用
-	Expiry         time.Duration `yaml:"expiry"`                                                  // 账号有效期；0=永不过期（连接时校验 CreatedAt + Expiry）
+	AllowedPorts   []int         `yaml:"allowed_ports"` // 允许客户端使用的端口列表；空 = 全池可用
+	Expiry         time.Duration `yaml:"expiry"`        // 账号有效期；0=永不过期（连接时校验 CreatedAt + Expiry）
 	Note           string        `yaml:"note"`
 	CreatedAt      time.Time     `yaml:"created_at"`
 }
@@ -134,7 +134,7 @@ func (o Override) Apply(c *Config) {
 // ApplyDefaults 把零值字段填成内置默认值。
 func (c *Config) ApplyDefaults() {
 	if c.Listen.SSH == "" {
-		c.Listen.SSH = ":22"
+		c.Listen.SSH = ":42222"
 	}
 	if c.Listen.HTTP == "" {
 		c.Listen.HTTP = ":80"
@@ -148,11 +148,14 @@ func (c *Config) ApplyDefaults() {
 	if c.HostKey == "" {
 		c.HostKey = "/tmp/puretun_host_ed25519"
 	}
+	if c.Domain.Root == "" {
+		c.Domain.Root = "tunnel.com"
+	}
 	if c.Domain.SubdomainLength == 0 {
-		c.Domain.SubdomainLength = 7
+		c.Domain.SubdomainLength = 6
 	}
 	if c.TCPPool.Range == [2]int{0, 0} {
-		c.TCPPool.Range = [2]int{10000, 20000}
+		c.TCPPool.Range = [2]int{40000, 42222}
 	}
 	if c.Session.DefaultDuration == 0 {
 		c.Session.DefaultDuration = 2 * time.Hour

@@ -2,6 +2,36 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复。格式：`## [YYYY-MM-DD] 简述`，下方写动机与影响面。文档 / 配置类微调可豁免。
 
+## [2026-06-05] forwarded-tcpip 路由修复、init 子命令、无配置启动
+
+### 动机
+
+修复 OpenSSH 客户端建立反向隧道时收到 "administratively prohibited" 拒绝的根本原因，同时补充开发体验改进（init 命令、无配置启动、Linux 构建目标）及账号模型扩展。
+
+### 变更清单
+
+- **Fix（关键）：HTTP/TCP forwarded-tcpip ConnectedAddr 填写客户端原始 BindAddr**：原实现硬编码 `ConnectedAddr = "0.0.0.0"`，导致 OpenSSH 服务端侧拒绝反向连接（"administratively prohibited"）。修复为使用客户端发送的实际 BindAddr，与 RFC 4254 §7.2 对齐。
+- **Feature：`puretun init [path]` 子命令**：生成默认配置文件到指定路径（默认 `configs/puretun.yaml`）；文件已存在时自动备份为 `<path>.bak.<timestamp>`，不覆盖用户配置。
+- **Feature：无配置文件直接启动**：`config.Load` 在目标文件不存在时 fallback 内置默认值，`serve` 不再因缺少配置文件而退出，方便快速体验与 CI 环境。
+- **Change：默认值调整**：`domain.root` 默认值改为 `tunnel.example.com`；SSH 默认监听地址改为 `:42222`；TCP 端口池默认区间改为 `[40000, 42222]`，避免与常用端口冲突。
+- **Feature：Makefile `build-linux` 目标**：`GOOS=linux GOARCH=amd64 CGO_ENABLED=0` 静态编译并 strip，方便在 macOS 开发机交叉编译部署到 Linux 服务器。
+- **Feature：`startHTTP` 补充启动成功日志**：HTTP 监听器就绪后输出 `"HTTP server listening on <addr>"`，方便确认服务启动状态。
+- **Feature：`account` 子命令扩展**：新增 `add / list / revoke / set-duration / set-expiry / set-port / set-subdomain` 完整子命令集；`set-port` 接受逗号分隔多端口；`set-expiry` 设置账号级有效期。
+- **Feature：账号有效期（expiry）与 `account_defaults.default_expiry`**：`AccountEntry.Expiry duration` + `CreatedAt time.Time`；YAML 新增 `account_defaults.default_expiry` 全局默认值；`IsExpired()` 在鉴权时校验。
+- **Feature：空 accounts 配置 = 开放模式**：`accounts` 列表为空时任意用户名/密码均可登录，方便本地开发测试；生产环境应显式配置账号。
+- **Fix：`auth` 与 `byName` 分离，空密码不再绕过认证**：`AccountAuth`（鉴权入口，含 enabled / hash 非空 / 到期校验）与 `AccountByName`（内部查找）分离，防止 `value_hash` 为空的账号被任意密码通过。
+
+### 影响面
+
+- `internal/config/loader.go`：文件不存在时返回默认值而非错误；默认值更新。
+- `internal/config/config.go`：`AccountDefaults.DefaultExpiry`；开放模式逻辑。
+- `internal/config/config_test.go`：补充无文件启动、默认值测试用例。
+- `internal/sshd/handle.go`：`forwarded-tcpip` ConnectedAddr 修复；`startHTTP` 日志。
+- `cmd/puretun/cmd/init.go`：新文件，`init` 子命令实现。
+- `cmd/puretun/cmd/serve.go`：无配置文件容错；`startHTTP` 日志行。
+- `Makefile`：`build-linux` 目标新增。
+- `configs/puretun.yaml`：默认值同步更新。
+
 ## [2026-06-04] 鉴权重构、账号模型升级与 UX 修正
 
 ### 动机

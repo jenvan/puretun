@@ -139,6 +139,9 @@ func runServe(_ *cobra.Command, _ []string) error {
 }
 
 func startHTTP(ctx context.Context, addr string, h http.Handler, logger *slog.Logger) {
+	if addr == "" {
+		return
+	}
 	srv := &http.Server{Addr: addr, Handler: h}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -146,6 +149,7 @@ func startHTTP(ctx context.Context, addr string, h http.Handler, logger *slog.Lo
 		}
 	}()
 	go func() { <-ctx.Done(); _ = srv.Shutdown(context.Background()) }()
+	logger.Info("http 启动", "addr", addr)
 }
 
 func startHTTPS(ctx context.Context, addr string, certMgr *httpproxy.CertManager, h http.Handler, logger *slog.Logger) {

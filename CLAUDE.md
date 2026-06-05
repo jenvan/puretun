@@ -83,6 +83,11 @@ go build ./...         # 全量编译
 go test ./...          # 运行所有测试
 go test -run TestName ./path/to/pkg   # 运行单个测试
 go vet ./...           # 静态检查
+make build-linux       # 编译 Linux x86_64 静态二进制（strip）
+./bin/puretun init [path]  # 生成默认配置文件（已存在则备份）
+
+# 无配置文件直接启动（使用内置默认值，开放模式 - 任意账号密码可登录）
+./bin/puretun serve
 ```
 
 ## 文档体系

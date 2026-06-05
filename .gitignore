@@ -13,5 +13,4 @@ bin/
 .vscode/
 
 # OMC 运行时
-.omc/state/
-.omc/sessions/
+.omc/

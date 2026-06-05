@@ -24,10 +24,10 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.Listen.SSH != ":22" || cfg.Listen.HTTP != ":80" || cfg.Listen.HTTPS != ":443" {
+	if cfg.Listen.SSH != ":42222" || cfg.Listen.HTTP != ":80" || cfg.Listen.HTTPS != ":443" {
 		t.Fatalf("listen 默认未生效: %+v", cfg.Listen)
 	}
-	if cfg.TCPPool.Range != [2]int{10000, 20000} {
+	if cfg.TCPPool.Range != [2]int{40000, 42222} {
 		t.Fatalf("tcp_pool 默认未生效: %v", cfg.TCPPool.Range)
 	}
 	if cfg.Session.DefaultDuration != 2*time.Hour {

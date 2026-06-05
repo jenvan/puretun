@@ -181,6 +181,10 @@ func (st *connState) handleForward(ctx context.Context, req *ssh.Request) {
 		return
 	}
 	clientPort := int(p.BindPort)
+
+	// DEBUG: 打印收到的请求
+	st.server.opts.Logger.Info("收到 tcpip-forward", "BindAddr", p.BindAddr, "BindPort", p.BindPort)
+
 	// 优先用 BindAddr 判定 HTTP 模式（推荐 ssh -R http:0:... / https:0:... 用法）
 	switch p.BindAddr {
 	case "http", "https":
@@ -221,6 +225,16 @@ func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, bindPort in
 		return
 	}
 
+	// 确定实际监听端口（reply 返回值，也是 forwarded-tcpip 中的 ConnectedPort）：
+	// bindAddr="http" → 80, "https" → 443, 其他 → bindPort
+	actualPort := bindPort
+	switch bindAddr {
+	case "http":
+		actualPort = 80
+	case "https":
+		actualPort = 443
+	}
+
 	bindingID := uuid.NewString()
 	binding := &session.TunnelBinding{ID: bindingID, Type: session.TunnelHTTP, Subdomain: sub}
 	sshConn := st.sshConn
@@ -231,8 +245,8 @@ func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, bindPort in
 			host = sshConn.RemoteAddr().String()
 		}
 		payload := tcpproxy.ForwardedTCPIPPayload{
-			ConnectedAddr: "127.0.0.1",
-			ConnectedPort: uint32(bindPort),
+			ConnectedAddr: bindAddr, // 使用客户端原始 BindAddr（"http" 或 "https"）
+			ConnectedPort: uint32(actualPort),
 			OriginAddr:    host,
 			OriginPort:    0,
 		}.Marshal()
@@ -257,16 +271,11 @@ func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, bindPort in
 	st.bindings[bindKey(bindAddr, bindPort)] = bindingID
 	st.mu.Unlock()
 
-	// BindPort=0 时返回端口号，OpenSSH 打印 "Allocated port X"（即使加 -N）
+	// 返回 actualPort（BindPort=0 时 OpenSSH 打印 "Allocated port X"）
 	if req.WantReply {
 		if bindPort == 0 {
-			// BindAddr="http"/"https" 时返回对应端口（80/443 或实际 listen 端口）
-			replyPort := 80
-			if bindAddr == "https" {
-				replyPort = 443
-			}
 			reply := make([]byte, 4)
-			binary.BigEndian.PutUint32(reply, uint32(replyPort))
+			binary.BigEndian.PutUint32(reply, uint32(actualPort))
 			_ = req.Reply(true, reply)
 		} else {
 			_ = req.Reply(true, nil)
@@ -315,7 +324,7 @@ func (st *connState) allocateTCP(ctx context.Context, req *ssh.Request, bindAddr
 	port, err := st.server.opts.TCPPool.Allocate(ctx, "0.0.0.0", fixedPort, func(ext net.Conn) {
 		p := <-ready
 		ready <- p
-		st.bridgeExternal(ext, binding, p)
+		st.bridgeExternal(ext, binding, bindAddr, p)
 	})
 	if err != nil {
 		st.replyForwardError(req, err.Error())
@@ -357,11 +366,15 @@ func (st *connState) replyForwardError(req *ssh.Request, msg string) {
 	}
 }
 
-func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding, port int) {
+func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding, bindAddr string, port int) {
 	host, portStr, _ := net.SplitHostPort(ext.RemoteAddr().String())
 	originPort, _ := strconv.Atoi(portStr)
+	connectedAddr := bindAddr
+	if connectedAddr == "" {
+		connectedAddr = "0.0.0.0"
+	}
 	payload := tcpproxy.ForwardedTCPIPPayload{
-		ConnectedAddr: "0.0.0.0",
+		ConnectedAddr: connectedAddr,
 		ConnectedPort: uint32(port),
 		OriginAddr:    host,
 		OriginPort:    uint32(originPort),
