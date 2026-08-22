@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ type Config struct {
 	TLS             TLS             `yaml:"tls"`
 	Session         SessionConfig   `yaml:"session"`
 	RateLimit       RateLimit       `yaml:"ratelimit"`
+	Egress          EgressConfig    `yaml:"egress"`
 	Admin           Admin           `yaml:"admin"`
 	AccountDefaults AccountDefaults `yaml:"account_defaults"`
 	Accounts        []AccountEntry  `yaml:"accounts"`
@@ -55,10 +57,23 @@ type SessionConfig struct {
 }
 
 type RateLimit struct {
-	Enabled     bool          `yaml:"enabled"`
+	Enabled     *bool         `yaml:"enabled"` // nil = 默认开启
 	Window      time.Duration `yaml:"window"`
 	MaxAttempts int           `yaml:"max_attempts"`
 	BanDuration time.Duration `yaml:"ban_duration"`
+}
+
+// IsEnabled 返回频控是否开启；未设置 enabled 字段时默认为 true。
+func (r RateLimit) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+// EgressConfig 控制 SSH 动态转发（ssh -D / SOCKS）出站代理能力。
+// Enabled 为 nil 时视为 true（默认开启）。
+type EgressConfig struct {
+	Enabled     *bool         `yaml:"enabled"`
+	DialTimeout time.Duration `yaml:"dial_timeout"` // 出站拨号超时；0 = 默认 10s
+	DenyCIDRs   []string      `yaml:"deny_cidrs"`   // 拒绝访问的目标 CIDR；空 = 不限制
 }
 
 type Admin struct {
@@ -88,6 +103,11 @@ type AccountEntry struct {
 // IsEnabled 返回 token 是否启用；未设置 enabled 字段时默认为 true。
 func (t AccountEntry) IsEnabled() bool {
 	return t.Enabled == nil || *t.Enabled
+}
+
+// IsEnabled 返回出站代理是否开启；未设置 enabled 字段时默认为 true。
+func (e EgressConfig) IsEnabled() bool {
+	return e.Enabled == nil || *e.Enabled
 }
 
 // IsExpired 根据 CreatedAt + Expiry 判断账号是否已过期；Expiry=0 表示永不过期。
@@ -169,6 +189,17 @@ func (c *Config) ApplyDefaults() {
 	if c.RateLimit.BanDuration == 0 {
 		c.RateLimit.BanDuration = 5 * time.Minute
 	}
+	if c.RateLimit.Enabled == nil {
+		t := true
+		c.RateLimit.Enabled = &t
+	}
+	if c.Egress.DialTimeout == 0 {
+		c.Egress.DialTimeout = 10 * time.Second
+	}
+	if c.Egress.Enabled == nil {
+		t := true
+		c.Egress.Enabled = &t
+	}
 }
 
 // Validate 检查关键字段的合法性；CLI 覆盖之后调用。
@@ -192,6 +223,14 @@ func (c *Config) Validate() error {
 	}
 	if c.Session.DefaultDuration < 0 {
 		return errors.New("config: session.default_duration 不能为负数")
+	}
+	if c.Egress.DialTimeout < 0 {
+		return errors.New("config: egress.dial_timeout 不能为负数")
+	}
+	for _, cidr := range c.Egress.DenyCIDRs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("config: egress.deny_cidrs 非法 CIDR %q: %w", cidr, err)
+		}
 	}
 	for i, t := range c.Accounts {
 		if t.ValueHash == "" {
@@ -221,6 +260,18 @@ func (c *Config) HTTPModePorts() []int {
 	out := make([]int, 0, 2)
 	for _, addr := range []string{c.Listen.HTTP, c.Listen.HTTPS} {
 		if p := portFromAddr(addr); p != 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// DenyPrefixes 解析 egress.deny_cidrs 为 netip.Prefix 集合，供出站拨号前拦截。
+// 空列表返回空集（不限制）。校验已在 Validate 完成，此处忽略解析错误。
+func (c *Config) DenyPrefixes() []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(c.Egress.DenyCIDRs))
+	for _, cidr := range c.Egress.DenyCIDRs {
+		if p, err := netip.ParsePrefix(cidr); err == nil {
 			out = append(out, p)
 		}
 	}

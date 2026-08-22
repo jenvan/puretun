@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,6 +36,12 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if cfg.RateLimit.Window != time.Minute || cfg.RateLimit.MaxAttempts != 10 {
 		t.Fatalf("ratelimit 默认未生效: %+v", cfg.RateLimit)
+	}
+	if !cfg.Egress.IsEnabled() {
+		t.Fatalf("egress.enabled 默认应开启")
+	}
+	if cfg.Egress.DialTimeout != 10*time.Second {
+		t.Fatalf("egress.dial_timeout 默认未生效: %v", cfg.Egress.DialTimeout)
 	}
 }
 
@@ -82,6 +89,8 @@ func TestValidateRejectsBadValues(t *testing.T) {
 		{"bad tcp range", func(c *Config) { c.TCPPool.Range = [2]int{20000, 10000} }},
 		{"bad exclude port", func(c *Config) { c.TCPPool.Exclude = []int{0, 80} }},
 		{"negative duration", func(c *Config) { c.Session.DefaultDuration = -1 }},
+		{"negative egress timeout", func(c *Config) { c.Egress.DialTimeout = -1 }},
+		{"bad deny cidr", func(c *Config) { c.Egress.DenyCIDRs = []string{"not-a-cidr"} }},
 		{"empty token hash", func(c *Config) { c.Accounts = []AccountEntry{{ValueHash: ""}} }},
 	}
 	for _, tc := range cases {
@@ -140,6 +149,39 @@ func TestIsHTTPPort(t *testing.T) {
 	for _, p := range []int{0, 22, 8080, 8443, 5432, 65535} {
 		if c.IsHTTPPort(p) {
 			t.Fatalf("port %d 不应为 HTTP", p)
+		}
+	}
+}
+
+func TestDenyPrefixes(t *testing.T) {
+	c := &Config{}
+	c.ApplyDefaults()
+	c.Egress.DenyCIDRs = []string{"10.0.0.0/8", "192.168.1.0/24", "2001:db8::/32"}
+	prefixes := c.DenyPrefixes()
+	if len(prefixes) != 3 {
+		t.Fatalf("应解析 3 个前缀，得 %d", len(prefixes))
+	}
+	cases := []struct {
+		ip   string
+		deny bool
+	}{
+		{"10.1.2.3", true},
+		{"192.168.1.42", true},
+		{"2001:db8::1", true},
+		{"192.168.2.1", false},
+		{"172.16.0.1", false},
+	}
+	for _, tc := range cases {
+		a, _ := netip.ParseAddr(tc.ip)
+		got := false
+		for _, p := range prefixes {
+			if p.Contains(a) {
+				got = true
+				break
+			}
+		}
+		if got != tc.deny {
+			t.Fatalf("%s deny=%v，期望 %v", tc.ip, got, tc.deny)
 		}
 	}
 }

@@ -79,6 +79,10 @@ type harness struct {
 }
 
 func newHarness(t *testing.T, rl ratelimit.Config) *harness {
+	return newHarnessWithEgress(t, rl, true)
+}
+
+func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harness {
 	t.Helper()
 	signer, err := LoadOrCreateHostKey(writeHostKey(t))
 	if err != nil {
@@ -118,6 +122,9 @@ func newHarness(t *testing.T, rl ratelimit.Config) *harness {
 		TCPPool:    pool,
 		HTTPRouter: router,
 		Logger:     slog.New(slog.DiscardHandler),
+
+		EgressEnabled:     egress,
+		EgressDialTimeout: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -339,6 +346,94 @@ func TestTcpForwardRejectsNonZeroPortNotInAllowedList(t *testing.T) {
 	// 无 AllowedPorts，非零端口应被拒绝（协议限制：客户端 listener 已注册在请求端口，无法 fallback）
 	if _, err := client.Listen("tcp", "0.0.0.0:15555"); err == nil {
 		t.Fatalf("非 0 BindPort 且无 AllowedPorts 应被拒绝")
+	}
+}
+
+func TestDirectTCPIPRoundTrip(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addToken("egress-tok", 0)
+	client, err := dialClient(t, h.addr, "egress-tok")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+
+	// 本地 echo server 作为「目标公网地址」
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				_, _ = io.Copy(c, c)
+				_ = c.Close()
+			}(c)
+		}
+	}()
+
+	// 通过 SSH 客户端发起 direct-tcpip（等价于 ssh -D 的 SOCKS 出站）
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	conn, err := client.Dial("tcp", net.JoinHostPort(host, portStr))
+	if err != nil {
+		t.Fatalf("client dial: %v", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write([]byte("hello-egress")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf := make([]byte, len("hello-egress"))
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(buf) != "hello-egress" {
+		t.Fatalf("echo 不匹配: %q", buf)
+	}
+	_ = conn.Close()
+
+	// 出站流量应挂到一条 egress binding 上（连接关闭后 io.Copy 收尾并累计字节）
+	deadline := time.Now().Add(2 * time.Second)
+	var sawEgress bool
+	for time.Now().Before(deadline) {
+		var egress *session.TunnelBinding
+		count := 0
+		for _, s := range h.registry.Snapshot() {
+			for _, b := range s.Bindings() {
+				if b.Type.String() == "egress" {
+					count++
+					egress = b
+				}
+			}
+		}
+		if count == 1 && egress != nil && egress.BytesIn.Load() > 0 && egress.BytesOut.Load() > 0 {
+			sawEgress = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !sawEgress {
+		t.Fatalf("egress binding 未注册或流量未统计")
+	}
+}
+
+func TestDirectTCPIPDisabled(t *testing.T) {
+	h := newHarnessWithEgress(t, ratelimit.Config{}, false)
+	h.addToken("no-egress", 0)
+	client, err := dialClient(t, h.addr, "no-egress")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+
+	// egress 关闭时，direct-tcpip 应被服务端拒绝
+	if _, err := client.Dial("tcp", "127.0.0.1:1"); err == nil {
+		t.Fatalf("egress 关闭时 direct-tcpip 应被拒绝")
 	}
 }
 

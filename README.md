@@ -7,6 +7,7 @@
 - **零客户端**：标准 OpenSSH `ssh -R` 即可建立 HTTP / TCP 隧道
 - **HTTP/HTTPS 反向代理**：自动分配二级域名、TLS 服务端终止、SNI 多证 + 热加载、WebSocket / SSE 透传
 - **TCP 隧道**：动态端口池分配、账号级允许端口列表
+- **SOCKS 出站代理**：`ssh -D` 动态转发，借服务器出口 IP 访问网络（`egress` 可开关 + `deny_cidrs` 兜底）
 - **多隧道单连接**：单条 SSH 连接支持多个 `-R`，到期定时器作用于整条连接
 - **账号管理**：sha256 密码 hash 落盘、账号有效期、固定子域、允许端口
 - **管理面**：Unix socket CLI 优先（`account` / `session` / `cert` / `stats`）
@@ -40,6 +41,10 @@ ssh -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
 
 # 6. 同一连接多隧道
 ssh -R http:0:localhost:3000 -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
+
+# 7. SOCKS 出站代理（动态转发 -D）：本地起 1080 端口，借服务器访问网络
+ssh -D 1080 alice@tunnel.example.com -p 42222
+# 之后让任意支持 SOCKS5 的应用走 socks5://127.0.0.1:1080
 
 # 退出：Ctrl+C 即可（无 pty 分配，SIGINT 直达 ssh 进程）
 ```
@@ -93,6 +98,12 @@ ratelimit:
   window: 1m
   max_attempts: 10
   ban_duration: 5m
+
+# ssh -D 动态转发（SOCKS 出站代理）
+egress:
+  enabled: true         # 全局开关，默认开启；false 则拒绝所有 direct-tcpip
+  dial_timeout: 10s     # 出站拨号超时
+  deny_cidrs: []        # 拒绝访问的目标 CIDR；空 = 不限制（防 SSRF 可选）
 
 admin:
   http_enabled: false
@@ -210,6 +221,7 @@ docker run -d \
 - **HTTP/HTTPS L7 反代**：`httputil.ReverseProxy` 自定义 `DialContext` 走 SSH `forwarded-tcpip` 通道；TLS 在服务端终止，客户端只需提供明文 HTTP；WebSocket / SSE / HTTP/2 over TLS 自动透传。
 - **forwarded-tcpip 关键约束**：通道 `ConnectedAddr` 必须使用客户端原始 `BindAddr`（如 "http"、"https"、"tcp"），否则 OpenSSH 客户端拒绝（"administratively prohibited"）。
 - **多隧道单连接**：单条 SSH 连接支持多个 `tcpip-forward`（R-24），数据模型 `ConnSession`（连接级）+ `TunnelBinding`（隧道级），到期定时器作用于整条连接。
+- **SOCKS 出站代理**：`ssh -D` 走 `direct-tcpip` 通道，服务端 `net.Dial` 目标并双向桥接；每条连接聚合一条 `egress` 隧道用于流量统计（`session show` / `stats` 可见），`egress.enabled` 全局开关、`egress.deny_cidrs` 可选目标限制。
 - **配置即真理**：所有持久状态（含账号 hash 列表）通过单个 YAML 文件管理，无数据库；CRUD 走原子写（tmp + rename + 进程内 mutex）。
 - **管理面隔离**：Unix socket（权限 0600）暴露 CLI；HTTP API 默认关闭，开启需配置 `admin_token_hash` + IP 白名单。
 
@@ -218,4 +230,5 @@ docker run -d \
 - `docs/PRD.md`：产品需求与编号化需求清单
 - `docs/TAD.md`：技术架构、模块职责、关键流程
 - `docs/CODING_PLAN.md`：里程碑式编码计划与测试策略
+- `docs/OPERATIONS.md`：操作手册（子命令与参数文档、客户端使用）
 - `docs/CHANGELOG.md`：变更日志

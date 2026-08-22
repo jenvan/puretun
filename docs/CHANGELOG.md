@@ -2,6 +2,62 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复。格式：`## [YYYY-MM-DD] 简述`，下方写动机与影响面。文档 / 配置类微调可豁免。
 
+## [2026-08-22] account 支持改密码 + 完整操作手册
+
+### 动机
+
+账号密码此前只能在创建时生成一次，无法修改；同时缺少一份面向使用者的完整操作手册。
+
+### 变更清单
+
+- **Feature：`account set-password`**：新增 `set-password <account> [--password <明文>]` 子命令，`--password` 省略时自动生成并打印一次；admin `PATCH /api/accounts/{account}` 增加 `value_hash` 字段支持。
+- **Docs：新增 `docs/OPERATIONS.md`**：覆盖配置字段、全部子命令与参数、客户端 OpenSSH 使用示例；README / CLAUDE.md 文档体系同步挂链。
+
+### 影响面
+
+- `cmd/puretun/cmd/account.go`：新增 `accountSetPasswordCmd`。
+- `internal/admin/handler.go`：PATCH 支持 `value_hash`。
+- `docs/OPERATIONS.md`（新增）、`README.md`、`CLAUDE.md`。
+
+## [2026-08-22] 配置文件解析与默认值修正
+
+### 动机
+
+修正配置文件自动发现路径与两处默认值：`init` 生成的默认配置里 `egress.enabled` 应为 `true`（而非 `null`）、`ratelimit.enabled` 默认应为 `true`（而非 `false`），同时让 `serve` 未指定 `-c` 时按约定路径回退查找配置。
+
+### 变更清单
+
+- **Change：`serve` 配置文件自动发现**：`-c/--config` 未指定时，先找二进制所在目录的 `puretun.yaml`，不存在则回退 `/tmp/puretun.yaml`；显式指定则原样使用（新增 `resolveConfigPath`）。
+- **Change：`ratelimit.enabled` 改为 `*bool`**：nil 视为默认开启，`ApplyDefaults` 物化为 `true`，新增 `RateLimit.IsEnabled()`；显式 `false` 仍可关闭频控。
+- **Change：`egress.enabled` 默认物化为 `true`**：`ApplyDefaults` 在 nil 时填充 `true`，`init` 生成配置不再输出 `null`。
+
+### 影响面
+
+- `internal/config/config.go`：`RateLimit.Enabled` 类型变更 + `IsEnabled` + 默认值物化。
+- `cmd/puretun/cmd/serve.go`：`resolveConfigPath`、`-c` 默认值改为空、`limiter` 改用 `IsEnabled()`。
+
+## [2026-08-22] 新增 ssh -D 动态转发（SOCKS 出站代理）
+
+### 动机
+
+补齐与 `-R`（反向隧道）相对的另一方向：让客户端通过 `ssh -D [bind:]port` 在本地起 SOCKS5 代理，借 PureTun 服务器出口 IP 访问网络。所有处理在服务端完成，仍保持零客户端。
+
+### 变更清单
+
+- **Feature：`direct-tcpip` 出站代理**：`serveChannels` 新增 `direct-tcpip` 分支，解析 RFC 4254 §7.2 payload 后 `net.DialTimeout` 连接目标并复用 `tcpproxy.Forward` 双向桥接（half-close）。
+- **Feature：`egress` 配置块**：`egress.enabled`（`*bool`，nil=默认开启）、`egress.dial_timeout`（默认 10s）、`egress.deny_cidrs`（可选目标 CIDR 拒绝，空=不限制）；`Validate` 校验 CIDR 与负超时，`Config.DenyPrefixes()` 解析前缀。
+- **Feature：egress 可见可统计**：`session` 新增 `TunnelEgress` 类型；每条 SSH 连接懒创建一条聚合 `egress` TunnelBinding，`-D` 流量计入其 `BytesIn/Out`，`session show` / `stats` 可见。egress 不占端口/子域，无索引冲突。
+- **Change：`Options` 扩展**：`sshd.Options` 新增 `EgressEnabled` / `EgressDialTimeout` / `EgressDenyPrefixes`，`serve` 装配时由 `cfg.Egress` 传入。
+
+### 影响面
+
+- `internal/config/config.go`：`EgressConfig` + `IsEnabled` + `DenyPrefixes` + 默认值与校验。
+- `internal/session/types.go`：`TunnelEgress` 常量与 `String()`。
+- `internal/sshd/handle.go`：`handleDirectTCPIP`、`getEgressBinding`、`egressDenied` 等；`serveChannels` 分发。
+- `internal/sshd/server.go`：`Options` 字段扩展。
+- `cmd/puretun/cmd/serve.go`：装配 egress 配置。
+- `configs/puretun.yaml`、`README.md`、`docs/PRD.md`、`docs/TAD.md`：同步。
+
 ## [2026-06-05] forwarded-tcpip 路由修复、init 子命令、无配置启动
 
 ### 动机

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 
@@ -22,10 +23,10 @@ import (
 )
 
 var (
-	configPath  string
-	flagOver    config.Override
-	logLevel    string
-	flagSocket  string
+	configPath string
+	flagOver   config.Override
+	logLevel   string
+	flagSocket string
 )
 
 var serveCmd = &cobra.Command{
@@ -35,6 +36,7 @@ var serveCmd = &cobra.Command{
 }
 
 func runServe(_ *cobra.Command, _ []string) error {
+	configPath = resolveConfigPath(configPath)
 	cfg, err := config.Load(configPath, flagOver)
 	if err != nil {
 		return err
@@ -48,7 +50,7 @@ func runServe(_ *cobra.Command, _ []string) error {
 
 	registry := session.NewRegistry()
 	limiter := ratelimit.New(ratelimit.Config{
-		Enabled:     cfg.RateLimit.Enabled,
+		Enabled:     cfg.RateLimit.IsEnabled(),
 		Window:      cfg.RateLimit.Window,
 		MaxAttempts: cfg.RateLimit.MaxAttempts,
 		BanDuration: cfg.RateLimit.BanDuration,
@@ -118,6 +120,10 @@ func runServe(_ *cobra.Command, _ []string) error {
 		TCPPool:         tcpproxy.New(cfg.TCPPool.Range[0], cfg.TCPPool.Range[1], mergeExclude(httpPorts, cfg.TCPPool.Exclude)),
 		HTTPRouter:      router,
 		Logger:          logger,
+
+		EgressEnabled:      cfg.Egress.IsEnabled(),
+		EgressDialTimeout:  cfg.Egress.DialTimeout,
+		EgressDenyPrefixes: cfg.DenyPrefixes(),
 	})
 	if err != nil {
 		return err
@@ -208,7 +214,7 @@ func startAdmin(ctx context.Context, cfg *config.Config, reg *session.Registry,
 }
 
 func init() {
-	serveCmd.Flags().StringVarP(&configPath, "config", "c", "configs/puretun.yaml", "配置文件路径")
+	serveCmd.Flags().StringVarP(&configPath, "config", "c", "", "配置文件路径（默认：二进制目录/puretun.yaml，回退 /tmp/puretun.yaml）")
 	serveCmd.Flags().StringVar(&flagOver.SSHListen, "ssh-listen", "", "SSH 监听（覆盖 listen.ssh）")
 	serveCmd.Flags().StringVar(&flagOver.HTTPListen, "http-listen", "", "HTTP 监听（覆盖 listen.http）")
 	serveCmd.Flags().StringVar(&flagOver.HTTPSListen, "https-listen", "", "HTTPS 监听（覆盖 listen.https）")
@@ -241,4 +247,20 @@ func mergeExclude(httpPorts, extra []int) []int {
 		add(p)
 	}
 	return out
+}
+
+// resolveConfigPath 解析配置文件路径：
+//   - 显式指定（flag 非空）→ 原样返回；
+//   - 未指定 → 二进制所在目录的 puretun.yaml（存在则用）；否则 /tmp/puretun.yaml。
+func resolveConfigPath(path string) string {
+	if path != "" {
+		return path
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "puretun.yaml")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "/tmp/puretun.yaml"
 }

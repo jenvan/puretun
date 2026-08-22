@@ -13,7 +13,7 @@ import (
 // Deps 汇总 handler 需要的运行时依赖。
 type Deps struct {
 	Registry   *session.Registry
-	ConfigPath string          // YAML 配置文件路径（token CRUD 原子写）
+	ConfigPath string // YAML 配置文件路径（token CRUD 原子写）
 	GetConfig  func() *config.Config
 	SaveConfig func(*config.Config) error
 	CertMgr    *httpproxy.CertManager // 可为 nil（无 HTTPS）
@@ -135,6 +135,7 @@ func NewHandler(deps Deps) http.Handler {
 			FixedSubdomain *string `json:"fixed_subdomain"`
 			AllowedPorts   []int   `json:"allowed_ports"`
 			Expiry         *string `json:"expiry"`
+			ValueHash      *string `json:"value_hash"`
 		}
 		if !decodeJSON(w, r, &patch) {
 			return
@@ -167,8 +168,16 @@ func NewHandler(deps Deps) http.Handler {
 					}
 					cfg.Accounts[i].Expiry = d
 				}
+				if patch.ValueHash != nil {
+					if *patch.ValueHash == "" {
+						http.Error(w, "value_hash required", http.StatusBadRequest)
+						return
+					}
+					cfg.Accounts[i].ValueHash = *patch.ValueHash
+				}
 				return
 			}
+			http.Error(w, "not found", http.StatusNotFound)
 		})
 	})
 
@@ -229,11 +238,11 @@ func withConfig(w http.ResponseWriter, deps Deps, mutate func(*config.Config)) {
 
 // sessionView 是对外暴露的 Session JSON 视图。
 type sessionView struct {
-	ID         string    `json:"id"`
-	Token      string    `json:"token"`
-	RemoteAddr string    `json:"remote_addr"`
-	StartedAt  time.Time `json:"started_at"`
-	ExpiresAt  time.Time `json:"expires_at,omitempty"`
+	ID         string     `json:"id"`
+	Token      string     `json:"token"`
+	RemoteAddr string     `json:"remote_addr"`
+	StartedAt  time.Time  `json:"started_at"`
+	ExpiresAt  time.Time  `json:"expires_at,omitempty"`
 	Bindings   []bindView `json:"bindings"`
 }
 type bindView struct {

@@ -22,6 +22,7 @@ var (
 	acctDur     string
 	acctSubdom  string
 	acctExpiry  string
+	acctNewPass string
 )
 
 func adminClient() *admin.Client { return admin.NewClient(adminSocket) }
@@ -156,6 +157,28 @@ var accountSetExpiryCmd = &cobra.Command{
 	},
 }
 
+var accountSetPasswordCmd = &cobra.Command{
+	Use:   "set-password <account>",
+	Short: "重置账号密码（--password 指定明文，未指定则自动生成并打印一次）",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		plain := acctNewPass
+		if plain == "" {
+			var err error
+			plain, err = generateToken()
+			if err != nil {
+				return err
+			}
+		}
+		if err := adminClient().Patch("/api/accounts/"+args[0],
+			map[string]any{"value_hash": TokenHash(plain)}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
+		return nil
+	},
+}
+
 func generateToken() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -178,7 +201,9 @@ func init() {
 	accountAddCmd.Flags().StringVar(&acctDur, "duration", "0", "时长，0 表示不过期")
 	accountAddCmd.Flags().StringVar(&acctSubdom, "subdomain", "", "固定子域")
 	accountAddCmd.Flags().StringVar(&acctExpiry, "expiry", "0", "有效期，0 表示永不过期")
+	accountSetPasswordCmd.Flags().StringVar(&acctNewPass, "password", "", "新密码明文（空则自动生成）")
 
 	accountCmd.AddCommand(accountListCmd, accountAddCmd, accountRevokeCmd,
-		accountSetDurationCmd, accountSetSubdomainCmd, accountSetPortCmd, accountSetExpiryCmd)
+		accountSetDurationCmd, accountSetSubdomainCmd, accountSetPortCmd, accountSetExpiryCmd,
+		accountSetPasswordCmd)
 }

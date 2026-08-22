@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
 	"github.com/jenvan/puretun/internal/config"
-	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
+	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/util/ratelimit"
 	"golang.org/x/crypto/ssh"
@@ -28,19 +29,24 @@ type AccountByName func(account string) *config.AccountEntry
 
 // Options 汇总 sshd 启动需要的依赖。
 type Options struct {
-	Listen           string
-	HostKey          ssh.Signer
-	HTTPPorts        []int
-	RootDomain       string
-	SubdomainLength  int
-	DefaultTTL       time.Duration
-	Registry         *session.Registry
-	Limiter          *ratelimit.Limiter
-	AccountAuth      AccountAuth
-	AccountByName    AccountByName
-	TCPPool          *tcpproxy.Pool
-	HTTPRouter       *httpproxy.Router
-	Logger           *slog.Logger
+	Listen          string
+	HostKey         ssh.Signer
+	HTTPPorts       []int
+	RootDomain      string
+	SubdomainLength int
+	DefaultTTL      time.Duration
+	Registry        *session.Registry
+	Limiter         *ratelimit.Limiter
+	AccountAuth     AccountAuth
+	AccountByName   AccountByName
+	TCPPool         *tcpproxy.Pool
+	HTTPRouter      *httpproxy.Router
+	Logger          *slog.Logger
+
+	// Egress 出站代理（ssh -D / direct-tcpip）相关配置。
+	EgressEnabled      bool
+	EgressDialTimeout  time.Duration
+	EgressDenyPrefixes []netip.Prefix
 }
 
 // Server 维护 sshd 监听器与运行时状态。
@@ -143,7 +149,7 @@ func (s *Server) passwordCallback(meta ssh.ConnMetadata, password []byte) (*ssh.
 	}
 	return &ssh.Permissions{
 		Extensions: map[string]string{
-			"puretun-account":    account,
+			"puretun-account":  account,
 			"puretun-duration": entry.Duration.String(),
 		},
 	}, nil

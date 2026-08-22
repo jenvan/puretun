@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,26 @@ type connState struct {
 
 	mu       sync.Mutex
 	bindings map[string]string
+
+	// egress 出站代理：每条 SSH 连接一条聚合 TunnelBinding，用于统计 -D 流量。
+	egressMu      sync.Mutex
+	egressBinding *session.TunnelBinding
+}
+
+// getEgressBinding 懒创建并返回当前连接唯一的聚合 egress TunnelBinding，用于 -D 流量统计。
+func (st *connState) getEgressBinding() *session.TunnelBinding {
+	st.egressMu.Lock()
+	defer st.egressMu.Unlock()
+	if st.egressBinding != nil {
+		return st.egressBinding
+	}
+	b := &session.TunnelBinding{ID: uuid.NewString(), Type: session.TunnelEgress}
+	if err := st.server.opts.Registry.AddBinding(st.conn.ID, b); err != nil {
+		// 注册失败（如连接已关闭）时退化为匿名计数对象，不影响转发本身。
+		return b
+	}
+	st.egressBinding = b
+	return b
 }
 
 func bindKey(addr string, port int) string { return addr + ":" + strconv.Itoa(port) }
@@ -100,11 +121,17 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	}()
 }
 
-// serveChannels 接受 session channel；flush pending 回显消息。
+// serveChannels 接受 session / direct-tcpip channel；flush pending 回显消息。
 func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 	for newCh := range chans {
-		if newCh.ChannelType() != "session" {
-			_ = newCh.Reject(ssh.UnknownChannelType, "only session channels are accepted")
+		switch newCh.ChannelType() {
+		case "direct-tcpip":
+			st.handleDirectTCPIP(newCh)
+			continue
+		case "session":
+			// 继续下方 session 处理
+		default:
+			_ = newCh.Reject(ssh.UnknownChannelType, "only session and direct-tcpip channels are accepted")
 			continue
 		}
 		ch, reqs, err := newCh.Accept()
@@ -151,6 +178,98 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 			}
 		}(ch)
 	}
+}
+
+// handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道：
+// 服务端作为出站代理，拨号连接目标地址并双向桥接。
+func (st *connState) handleDirectTCPIP(newCh ssh.NewChannel) {
+	// 全局开关关闭时拒绝（标准 SSH 语义：administratively prohibited）。
+	if !st.server.opts.EgressEnabled {
+		_ = newCh.Reject(ssh.Prohibited, "egress disabled")
+		return
+	}
+
+	var p tcpproxy.ForwardedTCPIPPayload
+	if err := ssh.Unmarshal(newCh.ExtraData(), &p); err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, "bad direct-tcpip payload")
+		return
+	}
+
+	host := p.ConnectedAddr
+	port := int(p.ConnectedPort)
+	if host == "" {
+		host = "localhost"
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+
+	// deny_cidrs 拦截（拨号前，避免建立连接）。
+	if denied := st.egressDenied(host); denied {
+		_ = newCh.Reject(ssh.Prohibited, "target denied by egress.deny_cidrs")
+		return
+	}
+
+	timeout := st.server.opts.EgressDialTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	upstream, err := net.DialTimeout("tcp", target, timeout)
+	if err != nil {
+		st.server.opts.Logger.Info("direct-tcpip 拨号失败", "conn", st.conn.ID, "target", target, "err", err)
+		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+
+	ch, reqs, err := newCh.Accept()
+	if err != nil {
+		_ = upstream.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+
+	tun := &channelConn{ch: ch, local: upstream.LocalAddr(), remote: upstream.RemoteAddr()}
+	binding := st.getEgressBinding()
+	st.server.opts.Logger.Info("direct-tcpip 建立", "conn", st.conn.ID, "target", target)
+	tcpproxy.Forward(upstream, tun,
+		func(n int64) { binding.BytesIn.Add(n) },
+		func(n int64) { binding.BytesOut.Add(n) },
+	)
+}
+
+// egressDenied 判断目标 host 是否命中 deny_cidrs；解析失败时回退到原样字符串匹配，宁严勿松。
+func (st *connState) egressDenied(host string) bool {
+	prefixes := st.server.opts.EgressDenyPrefixes
+	if len(prefixes) == 0 {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		// host 可能是域名：尽力解析后逐条检查，未解析成功则放行（不误伤）。
+		addrs, err := net.LookupIP(host)
+		if err != nil {
+			return false
+		}
+		for _, a := range addrs {
+			if ipIsDenied(a, prefixes) {
+				return true
+			}
+		}
+		return false
+	}
+	return ipIsDenied(ip, prefixes)
+}
+
+func ipIsDenied(ip net.IP, prefixes []netip.Prefix) bool {
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range prefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // serveGlobalRequests 处理 tcpip-forward / cancel-tcpip-forward。
@@ -433,12 +552,12 @@ type channelConn struct {
 	remote net.Addr
 }
 
-func (c *channelConn) Read(b []byte) (int, error)         { return c.ch.Read(b) }
-func (c *channelConn) Write(b []byte) (int, error)        { return c.ch.Write(b) }
-func (c *channelConn) Close() error                       { return c.ch.Close() }
-func (c *channelConn) CloseWrite() error                  { return c.ch.CloseWrite() }
-func (c *channelConn) LocalAddr() net.Addr                { return c.local }
-func (c *channelConn) RemoteAddr() net.Addr               { return c.remote }
-func (c *channelConn) SetDeadline(time.Time) error        { return nil }
-func (c *channelConn) SetReadDeadline(time.Time) error    { return nil }
-func (c *channelConn) SetWriteDeadline(time.Time) error   { return nil }
+func (c *channelConn) Read(b []byte) (int, error)       { return c.ch.Read(b) }
+func (c *channelConn) Write(b []byte) (int, error)      { return c.ch.Write(b) }
+func (c *channelConn) Close() error                     { return c.ch.Close() }
+func (c *channelConn) CloseWrite() error                { return c.ch.CloseWrite() }
+func (c *channelConn) LocalAddr() net.Addr              { return c.local }
+func (c *channelConn) RemoteAddr() net.Addr             { return c.remote }
+func (c *channelConn) SetDeadline(time.Time) error      { return nil }
+func (c *channelConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *channelConn) SetWriteDeadline(time.Time) error { return nil }

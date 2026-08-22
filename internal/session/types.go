@@ -13,6 +13,7 @@ type TunnelType int
 const (
 	TunnelHTTP TunnelType = iota
 	TunnelTCP
+	TunnelEgress
 )
 
 func (t TunnelType) String() string {
@@ -21,6 +22,8 @@ func (t TunnelType) String() string {
 		return "http"
 	case TunnelTCP:
 		return "tcp"
+	case TunnelEgress:
+		return "egress"
 	default:
 		return "unknown"
 	}
@@ -175,9 +178,9 @@ func (c *ConnSession) IsClosed() bool { return c.closed.Load() }
 
 // errors
 var (
-	ErrTokenInUse       = errors.New("session: token 已有在线连接")
-	ErrSubdomainInUse   = errors.New("session: 子域已被占用")
-	ErrPortInUse        = errors.New("session: 端口已被占用")
-	ErrSessionNotFound  = errors.New("session: 连接不存在")
-	ErrBindingNotFound  = errors.New("session: 隧道不存在")
+	ErrTokenInUse      = errors.New("session: token 已有在线连接")
+	ErrSubdomainInUse  = errors.New("session: 子域已被占用")
+	ErrPortInUse       = errors.New("session: 端口已被占用")
+	ErrSessionNotFound = errors.New("session: 连接不存在")
+	ErrBindingNotFound = errors.New("session: 隧道不存在")
 )

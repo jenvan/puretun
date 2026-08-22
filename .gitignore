@@ -14,3 +14,4 @@ bin/
 
 # OMC 运行时
 .omc/
+.DS_Store

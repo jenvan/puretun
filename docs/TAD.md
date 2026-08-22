@@ -13,6 +13,8 @@
   ssh -R 客户端  ──▶ :22  SSH 服务 ──┘
                      (account 鉴权 + tcpip-forward 处理)
 
+  ssh -D 客户端  ──▶ SSH 服务 ──▶ 目标公网（SOCKS 出站代理 / direct-tcpip）
+
   CLI / HTTP API ──▶ Unix Socket / :管理端口 ──▶ 同一组 Handler
 ```
 
@@ -24,7 +26,7 @@
 |--------|------|
 | `cmd/puretun` | 主入口；CLI 解析；区分 `serve` / `init` 与客户端子命令 |
 | `internal/config` | YAML 加载（无文件时 fallback 默认值）、原子写、字段校验、默认值填充 |
-| `internal/sshd` | SSH 服务端、账号认证、`tcpip-forward` 处理、`forwarded-tcpip` 桥接 |
+| `internal/sshd` | SSH 服务端、账号认证、`tcpip-forward` 处理、`forwarded-tcpip` 桥接、`direct-tcpip` 出站代理 |
 | `internal/proxy/http` | 80/443 监听、`CertManager`（SNI 多证 + 热加载）、Host 路由 |
 | `internal/proxy/tcp` | 端口池、TCP 监听器生命周期 |
 | `internal/session` | `AccountEntry` / `ConnSession` / `TunnelBinding` / `Registry` 定时器 |
@@ -64,7 +66,7 @@ type ConnSession struct {
 type TunnelBinding struct {
     ID        string
     ConnID    string
-    Type      TunnelType          // HTTP | TCP
+    Type      TunnelType          // HTTP | TCP | Egress
     Subdomain string              // HTTP 模式
     Port      int                 // TCP 模式
     BytesIn   atomic.Int64
@@ -137,6 +139,19 @@ type Registry struct {
 2. 每个外部连接发起 `OpenChannel("forwarded-tcpip", payload)` 并双向 `io.Copy`，支持 half-close。
 3. 字节计入 `TunnelBinding.BytesIn/Out`。
 
+### 4.4.1 SOCKS 出站代理（direct-tcpip）
+
+`ssh -D` 动态转发在客户端本地起 SOCKS5，每次代理请求触发服务端收到 `direct-tcpip` channel（RFC 4254 §7.2，payload 与 `forwarded-tcpip` 同构，含目标 `host/port` 与 originator）：
+
+1. `serveChannels` 分发 `direct-tcpip` 分支（区别于 `session`）。
+2. 校验 `egress.enabled`：关闭则 `ssh.Prohibited` 拒绝（"administratively prohibited"）。
+3. 解析目标 `host:port` → 若命中 `egress.deny_cidrs`（先 `LookupIP` 再前缀匹配）则在拨号前 `Prohibited` 拒绝。
+4. `net.DialTimeout("tcp", target, egress.dial_timeout)` 拨号目标；失败 `ConnectionFailed`。
+5. `Accept` 通道 → 复用 `tcpproxy.Forward` 双向 `io.Copy`（half-close）。
+6. 流量计入当前连接唯一一条聚合 `egress` TunnelBinding（懒创建，`getEgressBinding`），`session show` / `stats` 可见。
+
+`egress` 隧道不占用端口/子域，无索引冲突；生命周期随 SSH 连接结束由 `ConnSession.Close()` 一并清理。
+
 ### 4.5 时长控制
 
 - 全局默认在 YAML 中：`session.default_duration: 2h`。
@@ -193,6 +208,12 @@ ratelimit:
   window: 1m
   max_attempts: 10
   ban_duration: 5m
+
+# ssh -D 动态转发（SOCKS 出站代理，R-27）
+egress:
+  enabled: true         # 全局开关，默认开启
+  dial_timeout: 10s     # 出站拨号超时
+  deny_cidrs: []        # 拒绝访问的目标 CIDR；空 = 不限制
 
 admin:
   http_enabled: false

@@ -30,6 +30,7 @@ PureTun（纯洞）是一个**零客户端**内网穿透服务。用户仅需系
 | R-24 | 多隧道单连接 | 单条 SSH 连接（一次账号鉴权）支持多个 `tcpip-forward` 请求；连接断开时所有隧道一并释放，到期定时器作用于整条连接 |
 | R-25 | 账号有效期 | `AccountEntry.Expiry duration` + `CreatedAt time.Time`，`IsExpired()` 检查 `time.Since(CreatedAt) > Expiry`；`Expiry=0` 表示永不过期；YAML `account_defaults.default_expiry` 提供全局默认 |
 | R-26 | 无配置启动 | `serve` 在配置文件不存在时 fallback 内置默认值，方便快速体验与 CI；`puretun init [path]` 生成默认配置（已存在则备份） |
+| R-27 | SOCKS 出站代理（`-D`） | 客户端 `ssh -D [bind:]port` 建立动态转发，服务端作为出站代理 `net.Dial` 目标并双向桥接。全局开关 `egress.enabled`（默认开启），`egress.dial_timeout` 出站拨号超时，`egress.deny_cidrs` 可选目标 CIDR 拒绝（空 = 不限制）；每条连接聚合一条 `egress` 隧道用于流量统计 |
 
 ### 3.2 生命周期管理
 
@@ -94,6 +95,10 @@ ssh -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
 # 终端输出：
 # Allocated port 41234 for remote forward to localhost:5432
 # TCP tunnel: tunnel.example.com:41234
+
+# SOCKS 出站代理（动态转发 -D，R-27）
+ssh -D 1080 alice@tunnel.example.com -p 42222
+# 让本地应用走 socks5://127.0.0.1:1080，即可通过服务器出口 IP 访问网络
 
 # 一条连接同时暴露 HTTP + TCP（R-24）
 ssh -R http:0:localhost:3000 -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
