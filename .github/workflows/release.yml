@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - GOOS: linux
+            GOARCH: amd64
+            ARTIFACT: puretun-linux-amd64
+          - GOOS: linux
+            GOARCH: 386
+            ARTIFACT: puretun-linux-386
+          - GOOS: darwin
+            GOARCH: arm64
+            ARTIFACT: puretun-darwin-arm64
+          - GOOS: windows
+            GOARCH: amd64
+            ARTIFACT: puretun-windows-amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.GOOS }}
+          GOARCH: ${{ matrix.GOARCH }}
+          CGO_ENABLED: 0
+          VERSION: ${{ github.ref_name == 'main' && 'dev' || github.ref_name }}
+          BUILD_TIME: ${{ github.event.head_commit.timestamp }}
+        run: |
+          LDFLAGS="-X github.com/jenvan/puretun/cmd/puretun/cmd.Version=${VERSION} -X github.com/jenvan/puretun/cmd/puretun/cmd.BuildTime=${BUILD_TIME} -s -w"
+          mkdir -p dist
+          go build -ldflags "$LDFLAGS" -o "dist/${{ matrix.ARTIFACT }}" ./cmd/puretun
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.ARTIFACT }}
+          path: dist/${{ matrix.ARTIFACT }}
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Package assets
+        run: |
+          rm -rf dist
+          mkdir -p dist
+          for dir in puretun-linux-amd64 puretun-linux-386 puretun-darwin-arm64 puretun-windows-amd64; do
+            cp "$dir"/$(ls "$dir") dist/
+          done
+          cd dist
+          # 为 Windows 二进制追加 .exe
+          for f in *.exe; do
+            mv "$f" "${f%.exe}-windows-amd64.exe"
+          done
+          sha256sum * > SHA256SUMS.txt
+          ls -la
+
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(date +%Y%m%d)-main"
+          if ! gh release view "$TAG" --json id &>/dev/null; then
+            gh release create "$TAG" \
+              --title "$(date +%Y-%m-%d) – main ($(git rev-parse --short HEAD))" \
+              --notes "自动化构建 $(date +%Y-%m-%dT%H:%M:%S%z) 提交 $(git rev-parse HEAD)" \
+              dist/*
+          else
+            echo "Release $TAG 已存在，跳过"
+          fi

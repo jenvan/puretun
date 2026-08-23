@@ -227,8 +227,8 @@ docker run -d \
 
 ## 文档
 
-- `docs/PRD.md`：产品需求与编号化需求清单
-- `docs/TAD.md`：技术架构、模块职责、关键流程
-- `docs/CODING_PLAN.md`：里程碑式编码计划与测试策略
-- `docs/OPERATIONS.md`：操作手册（子命令与参数文档、客户端使用）
-- `docs/CHANGELOG.md`：变更日志
+- [产品需求（PRD）](docs/PRD.md)：产品定位与编号化需求清单
+- [技术架构（TAD）](docs/TAD.md)：模块职责、关键流程、配置示例
+- [编码计划（CODING_PLAN）](docs/CODING_PLAN.md)：里程碑式编码计划与测试策略
+- [操作手册（OPERATIONS）](docs/OPERATIONS.md)：CLI 子命令与参数文档、客户端使用
+- [变更日志（CHANGELOG）](docs/CHANGELOG.md)：所有代码相关变更追溯
