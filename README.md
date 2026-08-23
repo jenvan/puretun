@@ -28,6 +28,11 @@
 # Account:  alice
 # Password: kJ8h2XqL...
 
+# 4. 更改账号密码（不传 --password 则自动生成）
+./bin/puretun account set-password alice --password 'MyStr0ng!Pass'
+# Account:  alice
+# Password: MyStr0ng!Pass（仅显示一次）
+
 # 4. 客户端建立 HTTP 隧道（推荐 BindAddr=http 语法）
 ssh -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
 # Password: kJ8h2XqL...
@@ -143,13 +148,15 @@ puretun version
 
 # 账号管理
 puretun account list
-puretun account add <name> [--duration 2h] [--expiry 30d] [--subdomain alice] [--port 15432] [--note "..."]
+puretun account add <name> [--duration 2h] [--expiry 30d] [--subdomain alice] [--note "..."]
 # → 输出 Account + Password（密码一次性显示，立即保存）
 puretun account revoke <name>
 puretun account set-duration <name> <duration|0>
 puretun account set-expiry <name> <duration|0>
 puretun account set-subdomain <name> <subdomain>
 puretun account set-port <name> <port1,port2,...>
+puretun account set-password <name> [--password <明文>]
+# → 不传 --password 则自动生成并打印一次
 
 # 会话管理（操作单位为 ConnSession）
 puretun session list
