@@ -47,8 +47,11 @@ jobs:
           BUILD_TIME: ${{ github.event.head_commit.timestamp }}
         run: |
           LDFLAGS="-X github.com/jenvan/puretun/cmd/puretun/cmd.Version=${VERSION} -X github.com/jenvan/puretun/cmd/puretun/cmd.BuildTime=${BUILD_TIME} -s -w"
-          mkdir -p dist
-          go build -ldflags "$LDFLAGS" -o "dist/${{ matrix.ARTIFACT }}" ./cmd/puretun
+          OUT="dist/${{ matrix.ARTIFACT }}"
+          if [[ "${{ matrix.GOOS }}" == "windows" ]]; then
+            OUT="${OUT}.exe"
+          fi
+          go build -ldflags "$LDFLAGS" -o "$OUT" ./cmd/puretun
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -75,13 +78,13 @@ jobs:
           rm -rf dist
           mkdir -p dist
           for dir in puretun-linux-amd64 puretun-linux-386 puretun-darwin-arm64 puretun-windows-amd64; do
-            cp "$dir"/$(ls "$dir") dist/
+            src="$dir"/$(ls "$dir")
+            if [[ "$dir" == "puretun-windows-amd64" && "$src" != *.exe ]]; then
+              src="${src}.exe"
+            fi
+            cp "$src" dist/
           done
           cd dist
-          # 为 Windows 二进制追加 .exe
-          for f in *.exe; do
-            mv "$f" "${f%.exe}-windows-amd64.exe"
-          done
           sha256sum * > SHA256SUMS.txt
           ls -la
 
