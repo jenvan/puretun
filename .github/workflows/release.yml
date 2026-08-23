@@ -51,13 +51,15 @@ jobs:
           if [[ "${{ matrix.GOOS }}" == "windows" ]]; then
             OUT="${OUT}.exe"
           fi
+          mkdir -p dist
           go build -ldflags "$LDFLAGS" -o "$OUT" ./cmd/puretun
+          echo "BUILD_OUT=$OUT" >> $GITHUB_ENV
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.ARTIFACT }}
-          path: dist/${{ matrix.ARTIFACT }}
+          path: ${{ env.BUILD_OUT }}
           retention-days: 1
 
   release:
@@ -78,11 +80,12 @@ jobs:
           rm -rf dist
           mkdir -p dist
           for dir in puretun-linux-amd64 puretun-linux-386 puretun-darwin-arm64 puretun-windows-amd64; do
-            src="$dir"/$(ls "$dir")
-            if [[ "$dir" == "puretun-windows-amd64" && "$src" != *.exe ]]; then
-              src="${src}.exe"
+            if [[ -d "$dir" ]]; then
+              src=$(ls "$dir" | head -1)
+              cp "$dir/$src" dist/
+            else
+              echo "WARN: $dir not found" >&2
             fi
-            cp "$src" dist/
           done
           cd dist
           sha256sum * > SHA256SUMS.txt
