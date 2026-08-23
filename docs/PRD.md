@@ -46,7 +46,7 @@ PureTun（纯洞）是一个**零客户端**内网穿透服务。用户仅需系
 | 编号 | 需求 | 说明 |
 |------|------|------|
 | R-11 | CLI 子命令优先 | 管理操作首选 CLI（基于 Unix socket RPC），HTTP API 作为辅助 |
-| R-12 | Account CRUD | `account add <name>`（自动生成密码、打印明文一次、存 sha256）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port`（多端口逗号分隔）/ `set-expiry` |
+| R-12 | Account CRUD | `account add <name>`（自动生成密码、打印明文一次、存 sha256）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port`（多端口逗号分隔）/ `set-expiry` / `set-password <name> [--password <明文>]`（改密码，省略自动生成） |
 | R-13 | Session 管理 | `session list` / `show` / `kick` / `extend` / `shrink` |
 | R-14 | 证书管理 | `cert list` / `cert reload` |
 | R-15 | 状态与统计 | 在线隧道数、流量 Top 账号、证书有效期 |
@@ -111,6 +111,7 @@ puretun account list
 puretun account set-duration alice 8h
 puretun account set-expiry alice 60d
 puretun account set-port alice 15432,15433  # 限制可用端口
+puretun account set-password alice --password 'NewPass123'  # R-12 新增
 puretun account revoke alice
 
 # 会话管理

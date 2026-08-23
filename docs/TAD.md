@@ -250,7 +250,7 @@ accounts:
 - 协议采用 JSON over HTTP，handler 与对外 HTTP API 复用同一套实现，CLI 只是另一个调用方。
 - CLI 子命令清单：
   - 进程：`serve` / `init [path]` / `version`
-  - 账号：`account add <name>`（自动生成密码 + sha256 hash 写入）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port` / `set-expiry`
+  - 账号：`account add <name>`（自动生成密码 + sha256 hash 写入）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port` / `set-expiry` / `set-password <name> [--password <明文>]`
   - 会话：`session list` / `show` / `kick` / `extend` / `shrink`
   - 证书：`cert reload`
   - 统计：`stats`

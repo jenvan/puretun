@@ -28,6 +28,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
                                       │    account, channel, traffic)
   ssh -R 客户端  ──▶ :22  SSH 服务 ──┘
                      (account 鉴权 + tcpip-forward 处理)
+
+  ssh -D 客户端  ──▶ SSH 服务 ──▶ 目标公网（SOCKS 出站代理 / direct-tcpip）
 ```
 
 ### 三个核心子系统
@@ -51,7 +53,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
    - **管理面 token 与业务账号完全隔离**：`admin.admin_token_hash` 独立配置，IP 白名单兜底，HTTP 管理 API 默认关闭。
    - **管理通道 = CLI 子命令**（基于本地 Unix socket 的 RPC，默认 `/tmp/puretun.sock`，可由 `--admin-socket` flag 或 `listen.admin_socket` 覆盖；生产建议 `/run/puretun/puretun.sock`），HTTP API 作为可选辅助默认关闭。CLI 子命令清单：
      - 进程：`serve / version`
-     - 账号：`account add`（自动生成 + sha256 hash）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port`（多端口）/ `set-expiry`
+     - 账号：`account add`（自动生成 + sha256 hash）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port`（多端口）/ `set-expiry` / `set-password`（密码轮换，`--password` 省略自动生成）
      - Session：`session list / show / kick / extend / shrink`（操作单位为 `ConnSession`）
      - 证书：`cert reload`
      - 统计：`stats`
@@ -64,7 +66,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **配置 = 唯一可信源**：所有可变状态（含账号列表、账号时长覆盖、账号到期、证书路径）都落到**单个 YAML 文件**，**不引入数据库**。CLI 与 daemon 通过同一原子写策略（tmp + rename + 进程内 mutex）维护一致性，写完立即热加载。会话状态仍纯内存，不持久化。`account_defaults.default_expiry` 为全局账号到期默认值，`0s` 表示永不过期。
 - **启动参数优先级**：`serve` CLI flag > YAML > 内置默认。CLI 至少覆盖 `--ssh-listen / --http-listen / --https-listen / --tcp-port-min / --tcp-port-max`（R-22）。
 - **鉴权频控**：SSH 服务端口前置滑动窗口限速器，按来源 IP 计数，超限直接拒绝认证并短暂封禁；窗口、阈值、封禁时长均走 YAML 配置（R-23）。
-- **配置**：HTTP 根域名、TCP 端口区间、账号列表、全局默认时长等通过 YAML 配置文件 + 环境变量注入，不要硬编码。
+- **配置**：HTTP 根域名、TCP 端口区间、账号列表、全局默认时长等通过 YAML 配置文件 + 环境变量注入，不要硬编码。`egress.enabled` 控制 `-D` 出站代理开关；`egress.deny_cidrs` 可选目标 CIDR 拒绝（防 SSRF）。
 
 ## 技术栈与依赖
 
