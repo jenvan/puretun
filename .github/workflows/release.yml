@@ -55,6 +55,14 @@ jobs:
           go build -ldflags "$LDFLAGS" -o "$OUT" ./cmd/puretun
           echo "BUILD_OUT=$OUT" >> $GITHUB_ENV
 
+      - name: Set release tag
+        id: tag
+        run: |
+          DT=$(date "+%y.%j.")`echo $(date "+%k%M")`
+          echo "DT=$DT"
+          echo "TAG=${DT:1}"
+          echo "tag=${DT:1}" >> $GITHUB_OUTPUT
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -95,11 +103,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v$(date +%Y%m%d)-main"
+          DT=$(date "+%y.%j.")`echo $(date "+%k%M")`
+          TAG=${DT:1}
           if ! gh release view "$TAG" --json id &>/dev/null; then
             gh release create "$TAG" \
-              --title "$(date +%Y-%m-%d) – main ($(git rev-parse --short HEAD))" \
-              --notes "自动化构建 $(date +%Y-%m-%dT%H:%M:%S%z) 提交 $(git rev-parse HEAD)" \
+              --title "v$TAG – $(date +%Y-%m-%d)" \
+              --notes "自动化构建 $TAG ($(git rev-parse --short HEAD))" \
               dist/*
           else
             echo "Release $TAG 已存在，跳过"
