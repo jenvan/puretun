@@ -29,7 +29,7 @@
 ./bin/puretun init /tmp/puretun.yaml
 
 # 3) 创建账号（密码自动生成，仅显示一次）
-./bin/puretun account add alice --duration 4h --expiry 30d
+./bin/puretun account add alice --duration 4h --expiry 720h
 # Account:  alice
 # Password: kJ8h2XqL...（仅显示一次）
 
@@ -222,7 +222,7 @@ puretun account list
 ### 6.2 add
 
 ```bash
-puretun account add <account> [--duration 2h] [--expiry 30d] [--subdomain alice] [--note "..."]
+puretun account add <account> [--duration 2h] [--expiry 720h] [--subdomain alice] [--note "..."]
 ```
 
 自动生成随机密码，落盘只存 `sha256`，**明文仅打印一次**。

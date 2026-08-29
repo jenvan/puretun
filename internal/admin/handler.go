@@ -8,6 +8,7 @@ import (
 	"github.com/jenvan/puretun/internal/config"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	"github.com/jenvan/puretun/internal/session"
+	"github.com/jenvan/puretun/internal/util"
 )
 
 // Deps 汇总 handler 需要的运行时依赖。
@@ -50,7 +51,7 @@ func NewHandler(deps Deps) http.Handler {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := time.ParseDuration(req.Delta)
+		d, err := util.ParseDuration(req.Delta)
 		if err != nil {
 			http.Error(w, "invalid delta: "+err.Error(), http.StatusBadRequest)
 			return
@@ -67,7 +68,7 @@ func NewHandler(deps Deps) http.Handler {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := time.ParseDuration(req.Delta)
+		d, err := util.ParseDuration(req.Delta)
 		if err != nil {
 			http.Error(w, "invalid delta: "+err.Error(), http.StatusBadRequest)
 			return
@@ -146,7 +147,7 @@ func NewHandler(deps Deps) http.Handler {
 					continue
 				}
 				if patch.Duration != nil {
-					d, err := time.ParseDuration(*patch.Duration)
+					d, err := util.ParseDuration(*patch.Duration)
 					if err == nil {
 						cfg.Accounts[i].Duration = d
 					}
@@ -161,7 +162,7 @@ func NewHandler(deps Deps) http.Handler {
 					cfg.Accounts[i].AllowedPorts = patch.AllowedPorts
 				}
 				if patch.Expiry != nil {
-					d, err := time.ParseDuration(*patch.Expiry)
+					d, err := util.ParseDuration(*patch.Expiry)
 					if err != nil && *patch.Expiry != "0" {
 						http.Error(w, "invalid expiry duration", http.StatusBadRequest)
 						return

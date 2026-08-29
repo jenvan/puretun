@@ -24,7 +24,7 @@
 ./bin/puretun init configs/puretun.yaml
 
 # 3. 服务端创建账号（密码自动生成，仅显示一次）
-./bin/puretun account add alice --duration 4h --expiry 30d --note "Alice 演示"
+./bin/puretun account add alice --duration 4h --expiry 720h --note "Alice 演示"
 # Account:  alice
 # Password: kJ8h2XqL...
 
@@ -148,7 +148,7 @@ puretun version
 
 # 账号管理
 puretun account list
-puretun account add <name> [--duration 2h] [--expiry 30d] [--subdomain alice] [--note "..."]
+puretun account add <name> [--duration 2h] [--expiry 720h] [--subdomain alice] [--note "..."]
 # → 输出 Account + Password（密码一次性显示，立即保存）
 puretun account revoke <name>
 puretun account set-duration <name> <duration|0>

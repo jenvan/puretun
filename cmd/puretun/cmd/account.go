@@ -13,6 +13,7 @@ import (
 
 	"github.com/jenvan/puretun/internal/admin"
 	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/util"
 	"github.com/spf13/cobra"
 )
 
@@ -187,11 +188,9 @@ func generateToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// parseTokenDuration 兜底 "d"/"D"（天）→ "h"，兼容 Go 1.25+ 收紧 ParseDuration 后不再识别 "d" 单位的行为。
 func parseTokenDuration(s string) (time.Duration, error) {
-	if s == "" || s == "0" {
-		return 0, nil
-	}
-	return time.ParseDuration(s)
+	return util.ParseDuration(s)
 }
 
 func init() {

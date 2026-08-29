@@ -80,7 +80,7 @@ puretun serve
 # TCP 端口池 [40000, 42222]
 
 # 在服务端生成账号，记录返回的明文密码（仅显示一次）
-puretun account add alice --duration 4h --expiry 30d --note "演示用户"
+puretun account add alice --duration 4h --expiry 720h --note "演示用户"
 # Account: alice
 # Password: kJ8h2XqL...（仅显示一次，请立即保存）
 
@@ -109,7 +109,7 @@ ssh -R http:0:localhost:3000 -R tcp:0:localhost:5432 alice@tunnel.example.com -p
 # 账号管理
 puretun account list
 puretun account set-duration alice 8h
-puretun account set-expiry alice 60d
+puretun account set-expiry alice 1440h
 puretun account set-port alice 15432,15433  # 限制可用端口
 puretun account set-password alice --password 'NewPass123'  # R-12 新增
 puretun account revoke alice
