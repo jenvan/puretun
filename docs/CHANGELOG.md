@@ -2,6 +2,31 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M14 浏览器 SSH/VNC 与资源交付
+
+### 动机
+
+按 PRD R-21、R-36、R-43、R-45–R-46、R-48–R-49、R-52 交付浏览器远程访问：用户无需额外客户端即可在根域打开 SSH 终端与 VNC 桌面，同时锁定第三方资源版本、完整性、体积与离线回退。
+
+### 变更清单
+
+- **Added：SSH 远程终端**。新增 `/ssh/<映射ID>` 页面与 `/api/ws/remote/{id}`：ghostty-web 显示终端，Go SSH client 经映射 Binding 的反向通道连接目标；支持目标密码或临时私钥、PTY `xterm-256color`、窗口 resize、UTF-8 字节流与退出状态。
+- **Added：目标指纹信任**。迁移 006 新增 `ssh_known_hosts`（按用户/映射保存键类型、SHA256、authorized-key）；首次连接仅做无认证握手采集指纹并等待用户确认；指纹变化返回 `hostkey_changed` 阻断，用户显式“更新指纹并连接”才替换并写审计。
+- **Added：VNC 远程桌面**。新增 `/vnc/<映射ID>` 页面与 `/api/ws/vnc/{id}`：noVNC 同源模块树按路由加载，服务端在二进制 WebSocket 与反向通道间双向桥接；RFB 认证在目标端完成，提供缩放、全屏与显式剪贴板发送。
+- **Added：远程会话边界**。`remote.max_sessions`（4）按映射限制并发，`remote.idle_timeout`（30m）空闲关闭；WS 严格同源、会话全量认证、映射归属/协议/enabled/online 校验，管理员不绕过归属；目标凭据不落库、不写日志，仅在会话内存与 WS 帧中。
+- **Added：资源交付**。构建后生成每个静态文件的 gzip、第三方许可（ghostty-web MIT、noVNC MPL-2.0）与 `assets-manifest.json`（路径、长度、SHA-256、版本）；Go 内嵌并按 `Accept-Encoding` 发送 `.gz`，设置 `Vary` 与区分表示的 ETag；SSH/VNC 分别按路由懒加载。
+- **Added：可选镜像**。`assets_base_url` 配置后仅 ghostty-web 单文件启用镜像：镜像清单必须与本地版本、SHA-256 一致，浏览器校验文件摘要后才导入，失败回退内嵌；noVNC 模块树保留同源加载。
+- **Changed：静态服务**。内嵌来源支持预压缩、ETag/304、正确 MIME 与缓存策略；目录/开发来源行为不变。
+- **Changed：依赖与构建**。新增 `github.com/coder/websocket`、`ghostty-web@0.4.0`、`@novnc/novnc@1.7.0`；Vite target 提升到 esnext 以支持 noVNC 顶层 await；`make web-build` 追加 postbuild。
+- **Docs**：TAD §3/§4/§7.2/§8 回写远程协议、known_hosts、配置与资源规则；OPERATIONS 增加在线 SSH/VNC 使用与边界；ASSETS 更新实测体积/许可/镜像规则；AGENTS、CODING_PLAN、README、CHANGELOG 同步。
+
+### 影响面
+
+- 新增迁移 006、`internal/remote/`、`internal/api/remote.go`、`frontend/src/views/{SshView,VncView}.vue`、`frontend/src/lib/assets.ts`、`frontend/scripts/postbuild.mjs`。
+- 修改 `internal/{api,session,sshd,service,web,config,model,repository}`、`cmd/puretun` 配置模板与依赖、`frontend/{vite.config.ts,package.json,router,api.ts,MappingsView}`。
+- 远程访问要求映射在线且协议为 ssh/vnc；VNC 默认 Web-only，不开放公网 TCP。旧客户端无需变更。镜像为可选配置，默认同源。
+- 已知限制：镜像仅覆盖 ghostty-web 单文件；终端键盘输入的浏览器自动化回显未在本轮验证（协议层测试覆盖）；正式冷启动/内存基线与压测在 M15。
+
 ## [2026-12-12] M13 管理面、CLI 整合与审计
 
 ### 动机

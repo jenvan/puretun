@@ -3,6 +3,7 @@ package sshd
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -429,25 +430,25 @@ func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, clientPort 
 	binding.SetEnabled(enabled)
 
 	currentSub := sub
+	binding.BindAddr, binding.ReplyPort = bindAddr, actualPort
+	binding.SetDial(func(ctx context.Context) (net.Conn, error) {
+		if !binding.Enabled() {
+			return nil, ErrBindingDisabled
+		}
+		conn, err := st.openForwarded(bindAddr, actualPort)
+		if err != nil {
+			return nil, err
+		}
+		return newTrackedConn(conn, binding, false), nil
+	})
 	dial := func(ctx context.Context) (net.Conn, error) {
 		if !binding.Enabled() {
 			return nil, httpproxy.ErrMappingDisabled
 		}
-		host, portStr, _ := net.SplitHostPort(st.sshConn.RemoteAddr().String())
-		if portStr == "" {
-			host = st.sshConn.RemoteAddr().String()
-		}
-		payload := tcpproxy.ForwardedTCPIPPayload{
-			ConnectedAddr: bindAddr, // 客户端原始 BindAddr，OpenSSH 据此匹配转发项
-			ConnectedPort: uint32(actualPort),
-			OriginAddr:    host,
-		}.Marshal()
-		ch, reqs, err := st.sshConn.OpenChannel("forwarded-tcpip", payload)
+		conn, err := st.openForwarded(bindAddr, actualPort)
 		if err != nil {
 			return nil, err
 		}
-		go ssh.DiscardRequests(reqs)
-		conn := &channelConn{ch: ch, local: st.sshConn.LocalAddr(), remote: st.sshConn.RemoteAddr()}
 		return newTrackedConn(conn, binding, httpproxy.IsAnonymous(ctx)), nil
 	}
 	router.Add(currentSub, dial)
@@ -536,6 +537,17 @@ func (st *connState) allocateTCP(req *ssh.Request, bindAddr string, clientPort i
 		return
 	}
 	binding.Port = port
+	binding.BindAddr, binding.ReplyPort = bindAddr, port
+	binding.SetDial(func(context.Context) (net.Conn, error) {
+		if !binding.Enabled() {
+			return nil, ErrBindingDisabled
+		}
+		conn, err := st.openForwarded(bindAddr, port)
+		if err != nil {
+			return nil, err
+		}
+		return newTrackedConn(conn, binding, false), nil
+	})
 	ready <- port
 	binding.SetCloser(func() error {
 		st.server.opts.TCPPool.Release(port)
@@ -564,11 +576,24 @@ func (st *connState) allocateWebOnly(req *ssh.Request, bindAddr string, m *model
 	binding.Type = session.TunnelWebOnly
 	binding.Protocol = m.Protocol
 	binding.MappingID = m.ID
+	binding.BindAddr, binding.ReplyPort = bindAddr, 0
 	binding.SetEnabled(m.Enabled)
 	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
 		st.replyForwardError(req, bindingErrorText(err))
 		return
 	}
+	logical := binding.LogicalPort
+	binding.BindAddr, binding.ReplyPort = bindAddr, logical
+	binding.SetDial(func(context.Context) (net.Conn, error) {
+		if !binding.Enabled() {
+			return nil, ErrBindingDisabled
+		}
+		conn, err := st.openForwarded(bindAddr, logical)
+		if err != nil {
+			return nil, err
+		}
+		return newTrackedConn(conn, binding, false), nil
+	})
 	st.rememberBinding(bindAddr, 0, binding.LogicalPort, binding.ID)
 	if req.WantReply {
 		reply := make([]byte, 4)
@@ -578,6 +603,27 @@ func (st *connState) allocateWebOnly(req *ssh.Request, bindAddr string, m *model
 	st.server.opts.Logger.Info("tcpip-forward(web) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "protocol", m.Protocol, "logical_port", binding.LogicalPort)
 	st.writeStderr(fmt.Sprintf("Web-only mapping %s ready (%s) at logical port %d\r\n", m.ID, m.Protocol, binding.LogicalPort))
 }
+
+// openForwarded 在客户端连接上打开 forwarded-tcpip 通道；payload 使用原始 BindAddr 与回复端口。
+func (st *connState) openForwarded(bindAddr string, replyPort int) (net.Conn, error) {
+	host, portStr, _ := net.SplitHostPort(st.sshConn.RemoteAddr().String())
+	if portStr == "" {
+		host = st.sshConn.RemoteAddr().String()
+	}
+	payload := tcpproxy.ForwardedTCPIPPayload{
+		ConnectedAddr: bindAddr,
+		ConnectedPort: uint32(replyPort),
+		OriginAddr:    host,
+	}.Marshal()
+	ch, reqs, err := st.sshConn.OpenChannel("forwarded-tcpip", payload)
+	if err != nil {
+		return nil, err
+	}
+	go ssh.DiscardRequests(reqs)
+	return &channelConn{ch: ch, local: st.sshConn.LocalAddr(), remote: st.sshConn.RemoteAddr()}, nil
+}
+
+var ErrBindingDisabled = errors.New("mapping disabled")
 
 func (st *connState) rememberBinding(bindAddr string, requested, actual int, bindingID string) {
 	st.mu.Lock()

@@ -1,36 +1,35 @@
 # 远程访问前端资源评估
 
-**2026-12-12 决策，尚未实现。** 标准发行包采用构建时预压缩、Go 内嵌、浏览器按协议懒加载。M14 随包提供 SSH 和 VNC，M16 接入 RDP 时再加入 IronRDP。默认不需要独立资源站，也不让未使用 RDP 的用户提前下载它。`assets_base_url` 仅用于可选的静态分发。
+**2026-12-12 实现并实测 M14，M16 接入 RDP 时更新。** 标准发行包采用构建时预压缩、Go 内嵌、浏览器按协议懒加载。M14 提供 SSH（ghostty-web 0.4.0）和 VNC（noVNC 1.7.0）；RDP 尚未接入。默认不需要独立资源站，`assets_base_url` 仅用于可选的 ghostty-web 单文件镜像。
 
-## 实测结果
+## 实测结果（M14 构建）
 
-样本目录为 `/Users/jenvan/work/xtun-assets`，对应 Git 提交 `5aa1e2f651146004aba5d902bd736e3e97ddfa5b`。版本依据该提交的 `package.json`、`ssh.html` 与 `rdp.html`。表中是参考版本，正式引入时需重新核对版本、许可、摘要和体积。本机路径仅供定位参考，接手开发时从锁定的发布依赖生成本项目资源清单与构建输入。
+环境：Node 26 / pnpm 10 / Vite 6 / 本机 macOS arm64。数据取自 `make web-build` 的 `internal/web/dist/assets-manifest.json`（每个文件 `gzip -9` 后求和，1 KiB = 1024 B）。
 
-| 浏览器资源 | 文件数 | 原始字节 | gzip 字节 | gzip 约值 |
+| 资源 | 文件数 | 原始字节 | gzip 字节 | gzip 约值 |
 |---|---:|---:|---:|---:|
-| ghostty-web 0.4.0，`ghostty-web.js` | 1 | 681,918 | 192,604 | 188 KiB |
-| noVNC 1.7.0，`core/rfb.js` 及依赖 | 53 | 581,244 | 145,463 | 142 KiB |
-| **首版 SSH + VNC** | **54** | **1,263,162** | **338,067** | **330 KiB** |
-| `@devolutions/iron-remote-desktop` 0.11.0 | 1 | 128,765 | 35,277 | 34 KiB |
-| `@devolutions/iron-remote-desktop-rdp` 0.7.0 | 1 | 6,090,277 | 2,238,900 | 2.14 MiB |
-| **IronRDP 两项合计** | **2** | **6,219,042** | **2,274,177** | **2.17 MiB** |
-| **三种协议合计** | **56** | **7,482,204** | **2,612,244** | **2.49 MiB** |
+| ghostty-web 0.4.0（含内联 WASM，按路由分包） | 1 | 638,368 | 184,414 | 180 KiB |
+| noVNC 1.7.0（同源模块树，按路由加载） | 56 | 581,217 | 146,117 | 143 KiB |
+| PureTun 应用、页面、样式、许可与清单 | — | 218,407 | 79,628 | 78 KiB |
+| **dist 合计（不含 `.gz` 副本）** | **74** | **1,437,992** | **410,159** | **401 KiB** |
 
-直接内嵌原文件约占 7.14 MiB。仅在 HTTP 响应时压缩不会缩小可执行文件。构建时只嵌入 gzip 副本可把这部分数据降到约 2.49 MiB。外置 RDP 可以为专门裁剪的发行包省约 2.17 MiB，但会引入额外的可用性和版本同步要求，标准包不做这种裁剪。仅配置镜像不减小包体。
+- 可执行文件 `bin/puretun`：21,837,778 B（约 20.8 MiB），内含上述原始资源及每文件 `.gz` 副本；体积主体为 Go 运行时与 SQLite。
+- 浏览器实测（本机、已登录、连接目标后）：SSH 页面 load 15 ms、JS heap 27 MB；VNC 页面 load 14 ms、JS heap 33 MB。为单次本机采样，未做网络限速、冷缓存或多次统计，正式基准在 M15 复测。
+- 许可证与来源：`dist/licenses/ghostty-web-LICENSE.txt`（MIT）、`novnc-LICENSE.txt`（MPL-2.0）、`novnc-AUTHORS.txt`；`dist/assets-manifest.json` 记录每个资源的逻辑路径、原始/压缩长度、SHA-256 与目标版本。
+- 未包含：SQLite 数据、HTTP 头、Go 代码、嵌入元数据；RDP 资源在 M16 单独测量并追加。
 
 ### 复测口径
 
-1. 在上述提交中只取 Git 跟踪文件。用 Node.js 26.0.0 的 `vm.SourceTextModule` 解析 `core/rfb.js`，按相对路径递归遍历静态依赖，去重并包含入口。检查独立加载项，未发现核心库另取外部资源。PureTun 自建工具栏，不搬运 noVNC 演示页面。
-2. 对照组取整个 `app/`、`core/`、`vendor/` 和 `vnc.html`、`defaults.json`、`mandatory.json`、`package.json`，共 129 个文件，原始 1,340,110 B，gzip 335,106 B。这是站点文件集合，含多语言及非必需文件，并非一次访问的下载量，不计入上表。
-3. SSH 与 RDP 取表中的三个发布 JS 文件，SHA-256 均与本地 `pins.json` 第 24 版一致。此版 ghostty-web 和 RDP 后端已含内联 WASM，按正常浏览器加载路径计一次。未把本机摘要比对当作上游签名验证。
-4. 每个文件分别使用 Node `zlib.gzipSync(bytes, {level: 9})`（zlib 1.2.12）后求和，1 KiB = 1024 B。复核原始文件时按相对路径升序拼接 56 个文件的字节，SHA-256 为 `7002d0c726c711fd9d6fea8576d8efb6f34e3e592edd489418623196ea58816a`。
-
-上述数字不含 PureTun 页面、字体、许可证、Go 代码、SQLite、HTTP 头或嵌入元数据。未运行最终 Vite 构建、二进制差分、浏览器冷启动或内存测试。gzip 大小不能推断 WASM 初始化耗时和内存占用。
+1. 以 `frontend/pnpm-lock.yaml` 锁定的 `ghostty-web@0.4.0` 与 `@novnc/novnc@1.7.0` 为唯一输入，不依赖本地 xtun 目录或线上站点。
+2. 构建后由 `frontend/scripts/postbuild.mjs` 遍历 `dist`，逐文件 `zlib.gzipSync(level: 9)` 生成 `.gz`，复制第三方许可并生成清单；表中 gzip 为各文件压缩后长度之和。
+3. ghostty-web 的 WASM 由发布 JS 内联（base64），浏览器加载一次即可，无额外 `.wasm` 请求；noVNC 以 `dist/vendor/novnc/` 同源模块树提供，不参与 Vite 打包。
+4. 浏览器数据来自 Chrome + agent-browser 的 `performance` 与 `performance.memory` 单次采样；heap 含页面框架与远程客户端，不代表服务端内存。
 
 ## 交付要求
 
-- 构建以锁定的发布依赖和完整性摘要为输入，不依赖开发者的 xtun 目录、线上站点或 `latest`。保留第三方声明、许可及相应源码获取方式，特别核对 noVNC 的 MPL-2.0 和所含依赖。构建产物不入库。
-- 登录、面板、管理、远程页面外壳和加载器始终本地提供。远程库按路由独立分包，不做全局预载或 PWA 预缓存。noVNC 按模块打包，含内联 WASM 的发布文件避免二次嵌入。对 ghostty-web 的动态文件回退分支做浏览器验证，确保正常加载无缺失模块或额外 WASM 请求。
-- 内嵌清单记录逻辑路径、内容指纹、原始 MIME、长度和编码。支持 gzip 的请求直接发送压缩数据和 `Content-Encoding: gzip`，其余按协商流式解压或有界缓存，返回 `Vary: Accept-Encoding`，区分表示的 ETag。避免反向代理二次压缩。仅带内容指纹的公共资源长期缓存。独立 WASM 使用 `application/wasm`。
-- `assets_base_url` 为空时全程同源。设置后仅允许可信 HTTPS 镜像分发与当前构建匹配的远程静态包。清单与摘要随本地版本交付，镜像不能自报摘要。优先单文件包并使用浏览器 SRI 校验，跨源请求不携带凭据，限定 CORS、CSP 和来源。子模块、Worker 或独立 WASM 若不能逐项保证完整性，保留同源加载。不得直接执行未校验的动态导入。
-- 镜像超时、版本错误或校验失败时拒绝该文件，使用同版内嵌副本。若依然失败，显示该协议不可用和重试入口。镜像不承载 HTML、API、认证、目标凭据或 WebSocket。远程库的同版回退遵循当前构建清单，整套 UI 静态来源选择遵循 [TAD §7.1](TAD.md#71-路由与资源选择)。发布时按[编码计划](CODING_PLAN.md)复测并更新本表。
+- 构建以锁定的发布依赖和完整性摘要为输入。保留第三方声明、许可及源码获取方式，特别核对 noVNC 的 MPL-2.0 和所含依赖。构建产物不入库，仅由 `make web-build` 生成后嵌入。
+- 登录、面板、管理、远程页面外壳和加载器始终本地提供。远程库按路由独立分包（`SshView` / `VncView` 动态导入），不做全局预载或 PWA 预缓存；noVNC 只在 VNC 路由加载。
+- 内嵌清单记录逻辑路径、内容指纹、原始长度和编码。支持 gzip 的请求发送 `.gz` 并返回 `Content-Encoding: gzip`、`Vary: Accept-Encoding` 与区分表示的 ETag；不支持时发送原始文件。带哈希的静态资源长期缓存，`index.html` 与清单 `no-cache`。缺失 `.gz` 回退原始文件。
+- `assets_base_url` 为空时全程同源。设置后仅对 ghostty-web 单文件启用镜像：本地清单锁定版本与 SHA-256，镜像提供 `puretun-assets.json`（`assets.ghostty.version/path/sha256`），浏览器校验摘要一致且文件字节 SHA-256 匹配后才以 blob 导入；超时、版本不符、摘要不符或 CORS 失败均回退内嵌副本。镜像不得自报摘要覆盖本地值，跨源请求不携带凭据。
+- noVNC 由 56 个模块组成，无法逐项用浏览器 SRI 保证完整性，按规则保留同源加载；若需要镜像，必须整树同版本并由部署方保证静态内容一致，不启用浏览器动态校验。
+- 镜像不承载 HTML、API、认证、目标凭据或 WebSocket。镜像与内嵌资源均不改变 TAD §7.1 的静态来源选择。发布时按[编码计划](CODING_PLAN.md)复测并更新本表。

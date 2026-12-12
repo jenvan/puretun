@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ type Runtime interface {
 	BindingStats(mappingID string) (online bool, bytesIn, bytesOut int64)
 	MappingBinding(mappingID string) (session.BindingView, bool)
 	BindingsSnapshot() []session.TrafficBinding
+	OpenMappingChannel(mappingID string) (net.Conn, error)
 }
 
 // VerifyKey 不写入数据库，供离线恢复核对。
@@ -1464,6 +1466,34 @@ func (s *Service) DatabasePath() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current.Config.DatabasePath
+}
+
+// OpenMappingChannel 为 Web SSH/VNC 打开映射绑定的反向通道。
+func (s *Service) OpenMappingChannel(ctx context.Context, mappingID string) (net.Conn, error) {
+	if s.runtime == nil {
+		return nil, ErrForbidden
+	}
+	return s.runtime.OpenMappingChannel(mappingID)
+}
+
+// KnownHost 返回用户为映射确认过的目标 SSH 主机指纹。
+func (s *Service) KnownHost(ctx context.Context, username, mappingID string) (model.SSHKnownHost, error) {
+	return s.store.KnownHost(ctx, username, mappingID)
+}
+
+// SaveKnownHost 在用户明确确认后保存目标主机指纹。
+func (s *Service) SaveKnownHost(ctx context.Context, h model.SSHKnownHost) error {
+	if h.ConfirmedAt.IsZero() {
+		h.ConfirmedAt = time.Now().UTC()
+	}
+	return s.store.SaveKnownHost(ctx, h)
+}
+
+// RemoteConfig 返回远程会话并发与空闲限制。
+func (s *Service) RemoteConfig() config.RemoteConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.Remote
 }
 
 // MappingStats 返回映射在线状态与绑定累计流量。

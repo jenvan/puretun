@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,8 +44,10 @@ type TunnelBinding struct {
 	Type        TunnelType
 	Protocol    string // http / tcp / ssh / vnc / rdp / egress
 	Subdomain   string
-	Port        int // 公网 TCP 监听端口
-	LogicalPort int // Web-only 内部逻辑端口
+	Port        int    // 公网 TCP 监听端口
+	LogicalPort int    // Web-only 内部逻辑端口
+	BindAddr    string // 客户端原始 BindAddr，用于 forwarded-tcpip 匹配
+	ReplyPort   int    // 分配回复端口（也是 forwarded-tcpip.ConnectedPort）
 
 	BytesIn  atomic.Int64
 	BytesOut atomic.Int64
@@ -57,6 +61,21 @@ type TunnelBinding struct {
 
 	// renameSubdomain 由 HTTP 绑定注入，用于在线切换子域路由。
 	renameSubdomain func(old, new string)
+	dial            func(context.Context) (net.Conn, error)
+}
+
+// SetDial 注入打开反向通道的拨号逻辑，供 Web SSH/VNC 等远程会话使用。
+func (b *TunnelBinding) SetDial(fn func(context.Context) (net.Conn, error)) { b.dial = fn }
+
+// Dial 打开一条到映射目标的反向通道；未注入拨号逻辑时返回错误。
+func (b *TunnelBinding) Dial(ctx context.Context) (net.Conn, error) {
+	if !b.Enabled() {
+		return nil, ErrMappingDisabled
+	}
+	if b.dial == nil {
+		return nil, ErrMappingDisabled
+	}
+	return b.dial(ctx)
 }
 
 // SetSubdomainRenamer 注入子域在线切换回调（更新网关路由）。
@@ -255,6 +274,7 @@ var (
 	ErrPortInUse       = errors.New("session: 端口已被占用")
 	ErrSessionNotFound = errors.New("session: 连接不存在")
 	ErrBindingNotFound = errors.New("session: 隧道不存在")
+	ErrMappingDisabled = errors.New("session: 映射已停用")
 )
 
 // TrafficBinding 是流量汇总所需的绑定快照。

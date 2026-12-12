@@ -263,6 +263,7 @@ async function copyCommand(m: MappingCard) {
 
 function openMapping(m: MappingCard) {
   if (m.url) window.open(m.url, "_blank", "noopener")
+  else if (m.web_path) window.open(m.web_path, "_blank", "noopener")
 }
 
 onMounted(load)
@@ -329,7 +330,7 @@ onMounted(load)
           </div>
           <div class="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" @click="copyCommand(m)">复制命令</Button>
-            <Button v-if="m.url" size="sm" variant="outline" @click="openMapping(m)">打开</Button>
+            <Button v-if="m.url || m.web_path" size="sm" variant="outline" @click="openMapping(m)">打开</Button>
             <Button size="sm" variant="outline" @click="openEdit(m)">编辑</Button>
             <Button size="sm" :variant="m.enabled ? 'secondary' : 'default'" @click="toggle(m)">
               {{ m.enabled ? "停用" : "启用" }}

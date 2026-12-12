@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M13 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）与管理后台（概览/用户/映射/连接/设置/审计）已可用；Web SSH/VNC/RDP 与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M14 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）、管理后台（概览/用户/映射/连接/设置/审计）与在线 SSH/VNC 已可用；RDP 与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -24,7 +24,7 @@ puretun settings unset session.default_duration 1
 
 `set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期。
+- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期；`remote.max_sessions` 限制单个映射的并发 SSH/VNC 会话，`remote.idle_timeout` 控制空闲关闭。
 - 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
 - 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
 - `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
@@ -155,6 +155,16 @@ make web-dev         # Vite 开发服务器（默认 127.0.0.1:5173）
 ```
 
 未加参数时按“工作目录 `web/` → 内嵌资源”选择；`/api`、`/ws`、`/webhooks`、`/health` 始终由后端处理。缺少正式构建时使用开发占位页，发布前必须执行 `make web-build` 并复测。
+
+## 4.3 在线 SSH 与 VNC
+
+SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/ssh/<映射ID>` 或 `/vnc/<映射ID>`；仅映射所有者可访问，管理员也不例外。
+
+- **SSH**：输入目标用户名及密码，或粘贴仅本次有效的私钥。首次连接显示目标主机指纹，核对后确认；指纹按用户与映射保存。目标主机密钥变化时连接被阻断，页面显示新指纹，明确点击“更新指纹并连接”才会替换并写入审计。终端支持 UTF-8、窗口 resize 与退出状态；凭据不写入数据库、日志或浏览器持久存储。
+- **VNC**：RFB 与认证在目标端完成；如目标要求密码，在页面输入后连接。连接后提供缩放开关、全屏和显式剪贴板发送，不自动同步系统剪贴板。
+- **会话边界**：每映射并发受 `remote.max_sessions` 限制，空闲超过 `remote.idle_timeout` 自动断开；映射停用、用户停用、会话撤权或隧道断开时连接关闭。WebSocket 要求同源且校验映射归属、协议、enabled/online。
+- **资源与镜像**：SSH/VNC 客户端按路由懒加载，静态资源带 gzip/ETag；配置 `assets_base_url` 后仅 ghostty-web 支持同版本完整性校验镜像，失败回退内嵌，详见[资源评估](ASSETS.md)。
+- **可信边界**：服务端参与目标 SSH 认证与解密，能接触目标凭据和终端数据；这是产品设计的一部分，部署方需按同等敏感级别保护服务端与数据库。
 
 ## 5. OpenSSH 用法
 

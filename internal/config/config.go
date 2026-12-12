@@ -28,6 +28,7 @@ type Config struct {
 	Web                    WebConfig       `yaml:"web" managed:"true"`
 	Retention              Retention       `yaml:"retention" managed:"true"`
 	Traffic                TrafficConfig   `yaml:"traffic" managed:"true"`
+	Remote                 RemoteConfig    `yaml:"remote" managed:"true"`
 	AssetsBaseURL          string          `yaml:"assets_base_url" managed:"true"`
 	NotificationCredential string          `yaml:"notification_credential" managed:"true" secret:"true"`
 }
@@ -101,6 +102,12 @@ type Retention struct {
 	TrafficDays    int `yaml:"traffic_days"`
 }
 
+// RemoteConfig 控制浏览器远程会话的并发与空闲上限。
+type RemoteConfig struct {
+	MaxSessions int           `yaml:"max_sessions"`
+	IdleTimeout time.Duration `yaml:"idle_timeout"`
+}
+
 // TrafficConfig 控制流量汇总周期。
 type TrafficConfig struct {
 	FlushInterval time.Duration `yaml:"flush_interval"`
@@ -130,6 +137,7 @@ func Defaults() Config {
 		},
 		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
 		Traffic:   TrafficConfig{FlushInterval: time.Minute},
+		Remote:    RemoteConfig{MaxSessions: 4, IdleTimeout: 30 * time.Minute},
 	}
 }
 
@@ -206,6 +214,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Retention.AuditDays < 1 || c.Retention.ConnectionDays < 1 || c.Retention.TrafficDays < 1 || c.Traffic.FlushInterval <= 0 {
 		return errors.New("config: retention 与 traffic.flush_interval 必须大于零")
+	}
+	if c.Remote.MaxSessions < 1 || c.Remote.IdleTimeout <= 0 {
+		return errors.New("config: remote.max_sessions 与 remote.idle_timeout 必须大于零")
 	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {

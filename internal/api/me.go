@@ -25,13 +25,16 @@ type meView struct {
 	RecoveryCodes  int        `json:"recovery_codes"`
 	ActiveSessions int        `json:"active_sessions"`
 	ReauthFresh    bool       `json:"reauth_fresh"`
+	AssetsBaseURL  string     `json:"assets_base_url,omitempty"`
 }
 
 func (h *handler) profile(w http.ResponseWriter, r *http.Request, sess model.WebSession, user model.User) {
 	recovery, _ := h.Service.RecoveryCodeCount(r.Context(), user.Username)
 	sessions, _ := h.Service.WebSessions(r.Context(), user.Username)
+	cfg, _ := h.Service.SettingsCached()
 	view := meView{
-		Username: user.Username, Role: user.Role, Enabled: user.IsEnabled(),
+		AssetsBaseURL: cfg.AssetsBaseURL,
+		Username:      user.Username, Role: user.Role, Enabled: user.IsEnabled(),
 		AllowedPorts: user.AllowedPorts,
 		Quotas: quotaView{
 			MaxConnections: h.Service.MaxConnections(user),

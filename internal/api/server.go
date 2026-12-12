@@ -12,6 +12,7 @@ import (
 	"github.com/jenvan/puretun/internal/config"
 	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
+	"github.com/jenvan/puretun/internal/remote"
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/util/ratelimit"
@@ -34,6 +35,7 @@ type Deps struct {
 	}
 	Version   string
 	BuildTime string
+	Remote    *remote.Manager
 }
 
 type handler struct {
@@ -83,6 +85,8 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/mappings/{id}/enable", h.withSession(true, h.setMappingEnabled(true)))
 	mux.HandleFunc("POST /api/mappings/{id}/disable", h.withSession(true, h.setMappingEnabled(false)))
 	mux.HandleFunc("GET /authorize", h.authorize)
+	mux.HandleFunc("GET /api/ws/remote/{id}", h.wsSSH)
+	mux.HandleFunc("GET /api/ws/vnc/{id}", h.wsVNC)
 
 	// --- 管理面 ---
 	mux.HandleFunc("GET /api/admin/overview", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminOverview(w, r) }))

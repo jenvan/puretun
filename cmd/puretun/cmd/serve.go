@@ -20,6 +20,7 @@ import (
 	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
+	"github.com/jenvan/puretun/internal/remote"
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/sshd"
@@ -137,11 +138,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		remoteMgr := remote.New(svc, logger)
 		apiHandler := api.NewHandler(api.Deps{
 			Service: svc, Web: webSrc, Logger: logger,
 			CookieSecure: cfg.Listen.HTTPS != "", RateLimit: cfg.RateLimit,
 			Registry: registry, CertMgr: certMgr, CertConf: func() []httpproxy.CertConfig { return certConfigs },
-			SSHLimiter: limiter, Version: Version, BuildTime: BuildTime,
+			SSHLimiter: limiter, Version: Version, BuildTime: BuildTime, Remote: remoteMgr,
 		})
 		privacy := hostgateway.NewPrivacy(hostgateway.PrivacyDeps{
 			Service: svc, Root: cfg.Domain.Root, Secure: cfg.Listen.HTTPS != "", Logger: logger, Next: router,

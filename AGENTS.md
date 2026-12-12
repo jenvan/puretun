@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M13，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总）。
+当前实现完成 M0–M14，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总、在线 SSH/VNC）。
 
-M14–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M15–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -16,7 +16,7 @@ M14–M16 待开发，需求与架构以第 3 节文档为准。以下速览描�
 
 - **SSH 接入层**（`internal/sshd`）：用户名走 username 位置，口令与具名公钥认证；`tcpip-forward` 按 `BindAddr` 分流命名映射（`mp-<id>`）、临时 HTTP 与临时 TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
-- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin`）：根域同一监听分发页面、API、管理后台与预留 WS；映射子域经私有/匿名网关再反代。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite；Web 远程入口尚未开放。
+- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin` / `internal/remote`）：根域同一监听分发页面、API、管理后台、SSH/VNC WebSocket 与预留 WS；映射子域经私有/匿名网关再反代。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite。
 
 ## 2. 协作规则（项目强制）
 
@@ -120,6 +120,9 @@ cmd/puretun/
     └── stats.go               # stats / cert reload
 
 frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与锁文件
+├── src/views/SshView.vue      # ghostty-web 终端，按路由懒加载
+├── src/views/VncView.vue      # noVNC 远程桌面，同源模块树
+└── scripts/postbuild.mjs      # gzip、第三方许可、assets-manifest
 
 internal/
 ├── api/                       # Web API：初始化、登录、TOTP、个人中心、CSRF/Origin
@@ -128,13 +131,14 @@ internal/
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history）
+├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history / known_host）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
 ├── sshd/                      # SSH 接入：鉴权、tcpip-forward 分流、forwarded-tcpip 桥接、direct-tcpip 出站
 ├── proxy/http/                # Router（按 Host 路由）+ ReverseProxy + CertManager（SNI 热加载）
 ├── proxy/tcp/                 # Pool（端口池）+ Forward（双向 io.Copy + half-close）
+├── remote/                    # Web SSH（Go SSH client）/ VNC 二进制桥接
 ├── admin/                     # Unix socket Server + Client + Handler
 └── util/                      # subdomain（去歧义子域）+ ratelimit（滑动窗口频控）+ duration
 
@@ -154,6 +158,7 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
 - **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
 - **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
+- **浏览器远程访问**。`/api/ws/remote/{id}` 与 `/api/ws/vnc/{id}` 仅映射所有者且会话全量认证可用，校验同源、协议、enabled/online 与 `remote.max_sessions`；从 Binding 打开既有 SSH 连接的反向通道。SSH 控制帧为 text JSON、终端字节为 binary；先用无认证握手采集目标主机键，首次确认后按用户/映射保存，变化阻断并需显式替换（写审计）。目标凭据只存在于本次会话内存/帧，不落库不写日志；noVNC 同源加载，RFB 认证在目标端完成。
 - **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户/映射/连接/设置/证书/备份/频控复用 service 与 Registry；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
 - **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，公网 TCP 回复预约或池端口，Web-only（SSH/VNC/RDP）回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
@@ -161,13 +166,13 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。
 - **Web 认证约定**。会话 cookie 在 HTTPS 监听下用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 开发用无前缀名；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
 - **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
-- **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
+- **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。远程页面按路由懒加载；构建生成 `.gz`、许可与摘要清单，服务端按协商发送并区分 ETag。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 
 ## 9. 技术栈与依赖
 
 - 当前 Go 1.26（见 `go.mod`），产物为单二进制。
-- `golang.org/x/crypto/ssh`：SSH 服务端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程访问资源依赖待 M14/M16 加入，见 ASSETS。
+- `github.com/coder/websocket`：浏览器远程会话 WebSocket；`golang.org/x/crypto/ssh`：SSH 服务端与目标客户端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
+- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）；RDP 依赖 M16 加入，见 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查

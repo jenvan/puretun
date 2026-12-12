@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net"
 	"sync"
 	"testing"
 
@@ -70,7 +71,8 @@ func (f *fakeRuntime) SetMappingAnonymous(id string, anonymous bool) bool {
 	f.enabled["anon:"+id] = anonymous
 	return true
 }
-func (f *fakeRuntime) BindingStats(id string) (bool, int64, int64) { return false, 0, 0 }
+func (f *fakeRuntime) BindingStats(id string) (bool, int64, int64)    { return false, 0, 0 }
+func (f *fakeRuntime) OpenMappingChannel(id string) (net.Conn, error) { return nil, nil }
 func (f *fakeRuntime) BindingsSnapshot() []session.TrafficBinding {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -8,7 +8,7 @@ const apiTarget = process.env.PURETUN_WEB_API ?? "http://127.0.0.1:8080"
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-  build: { outDir: "../internal/web/dist", emptyOutDir: true },
+  build: { outDir: "../internal/web/dist", emptyOutDir: true, target: "esnext" },
   server: {
     host: "127.0.0.1",
     port: 5173,

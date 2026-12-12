@@ -120,3 +120,41 @@ func TestDevProxyAndFallback(t *testing.T) {
 		t.Fatalf("内嵌来源异常: %v %v", embedded, err)
 	}
 }
+
+func TestEmbeddedGzipETagAndMIME(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "index.html", "<html>index</html>")
+	writeFile(t, dir, "assets/app.js", "console.log('raw')")
+	writeFile(t, dir, "assets/app.js.gz", "gzip-data")
+	handler := embeddedHandler(os.DirFS(dir))
+
+	req := httptest.NewRequest("GET", "/assets/app.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "gzip" || rec.Body.String() != "gzip-data" {
+		t.Fatalf("gzip 协商失败: %d %q %q", rec.Code, rec.Header().Get("Content-Encoding"), rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("Vary"), "Accept-Encoding") || rec.Header().Get("ETag") == "" {
+		t.Fatalf("缺少 Vary/ETag: %v", rec.Header())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("JS MIME 异常: %q", ct)
+	}
+	etag := rec.Header().Get("ETag")
+	req2 := httptest.NewRequest("GET", "/assets/app.js", nil)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	req2.Header.Set("If-None-Match", etag)
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("ETag 未命中 304: %d", rec2.Code)
+	}
+	// 不接受 gzip 时返回原始内容。
+	req3 := httptest.NewRequest("GET", "/assets/app.js", nil)
+	rec3 := httptest.NewRecorder()
+	handler.ServeHTTP(rec3, req3)
+	if rec3.Body.String() != "console.log('raw')" || rec3.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("未压缩表示异常: %q", rec3.Body.String())
+	}
+}

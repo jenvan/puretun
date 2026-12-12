@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M13 已完成，M14–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M14 已完成，M15–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -12,7 +12,9 @@ M11 已完成 Web 骨架与身份：Vue 3 + TypeScript + Vite + Tailwind 前端�
 
 M12 已完成用户映射页面与私有 HTTP 网关：紧凑列表/分组/筛选/命令复制、HTTP 默认私有并可切换匿名、根域一次性授权码、子域 host-only 网关会话、停用/切回私有即时终止既有匿名业务流。
 
-M13 已完成管理面与审计：管理后台（概览/用户/映射/连接/系统设置/审计）、CLI 按用户/映射/连接语义重命名、审计与连接历史、按日流量汇总与保留策略、证书列表/热加载、备份入口、频控封禁查看与解除、每用户出站代理授权与解析后固定 IP 拨号。当前部署命令见[操作手册](OPERATIONS.md)。
+M13 已完成管理面与审计：管理后台（概览/用户/映射/连接/系统设置/审计）、CLI 按用户/映射/连接语义重命名、审计与连接历史、按日流量汇总与保留策略、证书列表/热加载、备份入口、频控封禁查看与解除、每用户出站代理授权与解析后固定 IP 拨号。
+
+M14 已完成浏览器远程访问：/ssh 与 /vnc 路由、ghostty-web 终端与 Go SSH client、noVNC 二进制桥接、目标指纹确认/变化阻断与显式替换、凭据不落库、资源懒加载/预压缩/摘要清单与可选 ghostty-web 镜像回退。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -131,6 +133,8 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `retention.connection_days` | `30` | 连接历史保留天数 |
 | `retention.traffic_days` | `365` | 按日流量汇总保留天数 |
 | `traffic.flush_interval` | `1m` | 在线流量写入日汇总的周期 |
+| `remote.max_sessions` | `4` | 每个映射的并发远程会话上限 |
+| `remote.idle_timeout` | `30m` | 远程会话空闲超时，超时关闭 WebSocket 与目标连接 |
 
 用户级 `max_connections`、`max_mappings`、`allow_tcp` 为可空覆盖：`NULL` 继承上表默认值，显式 `false`/数值才覆盖。连接配额在 SSH 连接注册时原子校验；映射配额在创建映射的事务内按用户计数校验。用户映射创建时若未指定 HTTP 子域，由服务端按 `domain.subdomain_length` 生成并持久预约。
 
@@ -146,7 +150,7 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
@@ -244,7 +248,7 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 M11 锁定以下 Web 接口约定：
 
-- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
 - Cookie：会话 cookie 在 HTTPS 监听启用时为 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax），否则开发用 `puretun_session`；CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。
@@ -286,17 +290,17 @@ Service Worker 只缓存公共静态外壳与指纹资源，更新时清理旧�
 
 ## 8. 浏览器远程访问
 
-统一流程为根域认证、映射归属与 enabled/online 校验、并发配额检查、短时会话建立、WebSocket 握手，再从 Binding 打开已有 SSH 连接的反向通道。认证凭据不放 URL。每次握手检查 Origin 和会话，运行中订阅撤权/断线并取消。设置帧大小、写缓冲、空闲/总时限和并发上限，保持背压与半关闭语义，失败清理全部关联 goroutine。
+M14 已实现 SSH 与 VNC。统一流程：根域会话（全量认证）→ 映射归属与 enabled/online 校验 → `remote.max_sessions` 并发配额 → 严格同源校验 → WebSocket 升级 → 从 Binding 打开既有 SSH 连接的反向通道。管理员不绕过归属；凭据只存在于本次连接内存与 WebSocket 帧中，不写入 URL、数据库、日志或审计。
+
+WebSocket 消息约定（SSH 端点）：文本帧为 JSON 控制消息（`start`、`hostkey`、`ready`、`exit`、`error`、`resize`、`close`），二进制帧为原始终端字节；VNC 端点全部为二进制 RFB 字节。读限制 SSH 1 MiB、VNC 4 MiB；写操作带超时并在慢连接上形成背压，空闲超过 `remote.idle_timeout` 关闭会话。
 
 ### 8.1 SSH
 
-ghostty-web 负责终端显示和键盘输入。Go SSH client 经反向通道连接目标 SSH 服务，用户显式输入目标用户名、密码或本次临时私钥，PTY、尺寸变化、UTF-8 和断连状态通过约定的 WebSocket 消息交互。
-
-首次连接显示目标主机指纹并确认，按用户/映射归属保存 known_hosts。主机密钥变化阻断握手，更换需要重新认证、明确确认和审计。服务端参与目标认证与 SSH 解密，可信边界包含 PureTun 服务端。
+ghostty-web 按路由动态加载并初始化内联 WASM。Go 侧经 Binding 打开 `forwarded-tcpip`，先用无认证握手仅采集目标主机公钥（不发送任何凭据），再按 known_hosts 决定：无记录时返回指纹并等待用户确认后重连；记录不匹配时返回 `hostkey_changed` 并阻断，用户显式确认替换（`replace_hostkey` + 新指纹）才更新记录并审计；匹配后建立带认证的新通道。目标用户名、密码或临时私钥由用户输入；支持 PTY（`xterm-256color`）、窗口尺寸变化、UTF-8 与退出状态。目标凭据、终端内容和文件传输不落入持久化。
 
 ### 8.2 VNC
 
-noVNC 通过二进制 WebSocket 接收 RFB 字节，服务端直接桥接反向通道，复用既有网络与取消机制。支持目标自身的 VNC 认证、缩放、全屏和显式剪贴板操作，验证二进制帧、分片和大帧边界。新映射默认 Web-only，原生 TCP 入口需另行授权。
+noVNC 以同源模块方式按路由懒加载（不经过 Vite 打包，保留其相对导入），通过二进制 WebSocket 直接桥接 Binding 反向通道。RFB 认证在目标端完成，凭据由 noVNC 显式输入；工具栏提供缩放、全屏与显式剪贴板发送。验证覆盖 RFB 版本/安全握手、ServerInit、FramebufferUpdate 与大帧转发。新映射默认 Web-only，公网 TCP 入口需另行授权。
 
 ### 8.3 RDP
 
@@ -306,7 +310,7 @@ IronRDP 的 WASM 客户端需要 RDCleanPath、目标 TLS/NLA 与证书交互的
 
 ### 8.4 资源交付
 
-SSH/VNC 构建时预压缩内嵌，RDP 实现后同样内嵌，全部按路由懒加载。assets 镜像可选，静态目录覆盖与远程库镜像各有明确职责。版本锁定、完整性校验、编码协商、离线回退及实测口径统一见[资源评估](ASSETS.md)。
+Vite 构建后生成 gzip 副本、第三方许可与 `assets-manifest.json`（逻辑路径、原始/压缩长度、SHA-256、版本），Go 内嵌并按 `Accept-Encoding` 发送预压缩表示，区分 `ETag`/`Vary`，缺失表示回退原始文件。SSH/VNC 库按路由懒加载；`assets_base_url` 配置后仅对 ghostty-web 单文件启用同版本镜像：要求镜像清单 SHA-256 与本地构建一致，浏览器校验后再以 blob 导入，任何失败回退内嵌副本。noVNC 模块树保留同源加载。实测见[资源评估](ASSETS.md)。
 
 ## 9. 管理、代理与可观测
 

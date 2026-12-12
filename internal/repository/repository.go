@@ -858,3 +858,27 @@ func (s Store) CleanupRetention(ctx context.Context, auditBefore, connBefore, tr
 	_, err := s.DB.ExecContext(ctx, "DELETE FROM traffic_daily WHERE day<?", trafficBefore.Format("2006-01-02"))
 	return err
 }
+
+// --- 远程目标主机指纹 ---
+
+func (s Store) KnownHost(ctx context.Context, username, mappingID string) (model.SSHKnownHost, error) {
+	var h model.SSHKnownHost
+	var confirmed int64
+	err := s.DB.QueryRowContext(ctx, `SELECT username,mapping_id,target_host,target_port,key_type,fingerprint,public_key,confirmed_at
+ FROM ssh_known_hosts WHERE username=? AND mapping_id=?`, username, mappingID).
+		Scan(&h.Username, &h.MappingID, &h.TargetHost, &h.TargetPort, &h.KeyType, &h.Fingerprint, &h.PublicKey, &confirmed)
+	if err != nil {
+		return h, err
+	}
+	h.ConfirmedAt = time.Unix(0, confirmed).UTC()
+	return h, nil
+}
+
+func (s Store) SaveKnownHost(ctx context.Context, h model.SSHKnownHost) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO ssh_known_hosts(username,mapping_id,target_host,target_port,key_type,fingerprint,public_key,confirmed_at)
+ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(username,mapping_id) DO UPDATE SET
+ target_host=excluded.target_host, target_port=excluded.target_port, key_type=excluded.key_type,
+ fingerprint=excluded.fingerprint, public_key=excluded.public_key, confirmed_at=excluded.confirmed_at`,
+		h.Username, h.MappingID, h.TargetHost, h.TargetPort, h.KeyType, h.Fingerprint, h.PublicKey, h.ConfirmedAt.UnixNano())
+	return err
+}

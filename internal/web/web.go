@@ -2,11 +2,14 @@
 package web
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -14,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed all:dist all:fallback
@@ -80,14 +84,14 @@ func New(opts Options) (*Source, error) {
 			return nil, err
 		}
 		logger.Info("Web 使用内嵌资源")
-		return &Source{handler: spaHandler(sub), kind: "embed"}, nil
+		return &Source{handler: embeddedHandler(sub), kind: "embed"}, nil
 	}
 	sub, err := fs.Sub(assets, "fallback")
 	if err != nil {
 		return nil, err
 	}
 	logger.Warn("Web 使用开发占位壳；正式发行前必须构建前端资源")
-	return &Source{handler: spaHandler(sub), kind: "fallback"}, nil
+	return &Source{handler: embeddedHandler(sub), kind: "fallback"}, nil
 }
 
 func (s *Source) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
@@ -106,30 +110,11 @@ func dirHandler(dir string) (http.Handler, error) {
 	return spaHandler(os.DirFS(dir)), nil
 }
 
-// spaHandler 提供静态文件与前端导航回退；缺失静态资源返回 404，不返回 index.html。
-func spaHandler(root fs.FS) http.Handler {
-	fileServer := http.FileServerFS(root)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		clean := path.Clean("/" + r.URL.Path)
-		name := strings.TrimPrefix(clean, "/")
-		if name == "" {
-			name = "index.html"
-		}
-		if fi, err := fs.Stat(root, name); err == nil && !fi.IsDir() {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		if isNavigation(r, clean) {
-			serveIndex(w, r, root)
-			return
-		}
-		http.NotFound(w, r)
-	})
-}
+// spaHandler 为目录来源提供静态文件与前端导航回退。
+func spaHandler(root fs.FS) http.Handler { return staticHandler(root, false) }
+
+// embeddedHandler 为内嵌来源提供 gzip 协商、ETag 与导航回退。
+func embeddedHandler(root fs.FS) http.Handler { return staticHandler(root, true) }
 
 // isNavigation 只接管合法前端导航：GET/HEAD、接受 HTML、无扩展名且位于前台路径。
 func isNavigation(r *http.Request, clean string) bool {
@@ -145,16 +130,100 @@ func isNavigation(r *http.Request, clean string) bool {
 	return true
 }
 
-func serveIndex(w http.ResponseWriter, r *http.Request, root fs.FS) {
-	raw, err := fs.ReadFile(root, "index.html")
+func staticHandler(root fs.FS, compressed bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		clean := path.Clean("/" + r.URL.Path)
+		name := strings.TrimPrefix(clean, "/")
+		if name == "" {
+			name = "index.html"
+		}
+		if fi, err := fs.Stat(root, name); err == nil && !fi.IsDir() {
+			serveStatic(w, r, root, name, compressed)
+			return
+		}
+		if isNavigation(r, clean) {
+			serveStatic(w, r, root, "index.html", compressed)
+			return
+		}
+		http.NotFound(w, r)
+	})
+}
+
+var etagCache sync.Map // name -> string
+
+// serveStatic 输出静态文件；内嵌来源优先发送预压缩 .gz 并区分表示的 ETag。
+func serveStatic(w http.ResponseWriter, r *http.Request, root fs.FS, name string, compressed bool) {
+	raw, err := fs.ReadFile(root, name)
 	if err != nil {
-		http.Error(w, "前端资源缺失", http.StatusInternalServerError)
+		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	body, etag := raw, etagOf(name+":raw", raw)
+	encoding := ""
+	if compressed && r.URL.Query().Get("gz") != "0" && acceptsGzip(r) {
+		if gz, gzErr := fs.ReadFile(root, name+".gz"); gzErr == nil {
+			body, etag = gz, etagOf(name+":gzip", gz)
+			encoding = "gzip"
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Vary", "Accept-Encoding")
+		}
+	}
+	if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("ETag", etag)
+	if ct := mimeFor(name); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if name == "index.html" || name == "assets-manifest.json" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(raw)
+		_, _ = w.Write(body)
 	}
+	_ = encoding
+}
+
+func etagOf(key string, data []byte) string {
+	if v, ok := etagCache.Load(key); ok {
+		return v.(string)
+	}
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	etagCache.Store(key, etag)
+	return etag
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.TrimSpace(strings.SplitN(part, ";", 2)[0]) == "gzip" {
+			return true
+		}
+	}
+	return false
+}
+
+func mimeFor(name string) string {
+	ext := path.Ext(name)
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	switch ext {
+	case ".js":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json"
+	}
+	return ""
 }

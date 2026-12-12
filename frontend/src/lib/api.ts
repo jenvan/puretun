@@ -79,6 +79,7 @@ export interface Me {
   recovery_codes: number
   active_sessions: number
   reauth_fresh: boolean
+  assets_base_url?: string
 }
 
 export interface SSHKey {
@@ -123,6 +124,7 @@ export interface MappingCard {
   command: string
   bytes_in: number
   bytes_out: number
+  web_path?: string
 }
 
 export interface MappingUpdateResult {

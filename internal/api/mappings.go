@@ -19,6 +19,7 @@ type mappingCard struct {
 	Command       string `json:"command"`
 	BytesIn       int64  `json:"bytes_in"`
 	BytesOut      int64  `json:"bytes_out"`
+	WebPath       string `json:"web_path,omitempty"`
 }
 
 func escape(v string) string { return url.QueryEscape(v) }
@@ -46,6 +47,14 @@ func (h *handler) mappingCard(m model.Mapping) mappingCard {
 	}
 	if m.Protocol == model.ProtocolHTTP && m.Subdomain != "" {
 		card.URL = fmt.Sprintf("%s://%s.%s", scheme, m.Subdomain, root)
+	}
+	switch m.Protocol {
+	case model.ProtocolSSH:
+		card.WebPath = "/ssh/" + m.ID
+	case model.ProtocolVNC:
+		card.WebPath = "/vnc/" + m.ID
+	case model.ProtocolRDP:
+		card.WebPath = "/rdp/" + m.ID
 	}
 	targetHost := m.TargetHost
 	if targetHost == "" {

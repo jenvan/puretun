@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
+	"net"
 	"sort"
 	"sync"
 	"time"
@@ -299,6 +301,17 @@ func (r *Registry) BindingsSnapshot() []TrafficBinding {
 		})
 	}
 	return out
+}
+
+// OpenMappingChannel 为远程会话打开映射绑定的反向通道。
+func (r *Registry) OpenMappingChannel(mappingID string) (net.Conn, error) {
+	r.mu.RLock()
+	b, ok := r.byMapping[mappingID]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, ErrMappingDisabled
+	}
+	return b.Dial(context.Background())
 }
 
 // MappingBinding 返回映射当前在线绑定快照。

@@ -1,0 +1,44 @@
+// 构建后处理：预压缩、第三方许可与资源清单（版本/摘要）。
+import { createHash } from "node:crypto"
+import { gzipSync } from "node:zlib"
+import { mkdir, readFile, readdir, writeFile, copyFile, cp } from "node:fs/promises"
+import path from "node:path"
+
+const dist = path.resolve("..", "internal", "web", "dist")
+const licenses = path.join(dist, "licenses")
+
+async function walk(dir) {
+  const out = []
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...(await walk(full)))
+    else out.push(full)
+  }
+  return out
+}
+
+// noVNC 按模块同源加载（不参与 Vite 打包），保持其相对导入结构。
+await mkdir(path.join(dist, "vendor", "novnc"), { recursive: true })
+await cp(path.resolve("node_modules", "@novnc", "novnc", "core"), path.join(dist, "vendor", "novnc", "core"), { recursive: true })
+await cp(path.resolve("node_modules", "@novnc", "novnc", "vendor"), path.join(dist, "vendor", "novnc", "vendor"), { recursive: true })
+
+const files = await walk(dist)
+const manifest = { generated_at: new Date().toISOString(), assets: {}, targets: {} }
+for (const file of files) {
+  if (file.endsWith(".gz") || file.includes(`${path.sep}licenses${path.sep}`) || file.endsWith("assets-manifest.json")) continue
+  const rel = path.relative(dist, file).split(path.sep).join("/")
+  const raw = await readFile(file)
+  const gz = gzipSync(raw, { level: 9 })
+  await writeFile(`${file}.gz`, gz)
+  const sha256 = createHash("sha256").update(raw).digest("hex")
+  manifest.assets[rel] = { bytes: raw.length, gzip_bytes: gz.length, sha256, gzip_sha256: createHash("sha256").update(gz).digest("hex") }
+  if (rel.includes("ghostty-web")) manifest.targets.ghostty = { version: "0.4.0", path: rel, sha256 }
+  if (rel === "vendor/novnc/core/rfb.js") manifest.targets.novnc = { version: "1.7.0", path: rel, sha256 }
+}
+
+await mkdir(licenses, { recursive: true })
+await copyFile(path.resolve("node_modules", "ghostty-web", "LICENSE"), path.join(licenses, "ghostty-web-LICENSE.txt"))
+await copyFile(path.resolve("node_modules", "@novnc", "novnc", "LICENSE.txt"), path.join(licenses, "novnc-LICENSE.txt"))
+await copyFile(path.resolve("node_modules", "@novnc", "novnc", "AUTHORS"), path.join(licenses, "novnc-AUTHORS.txt"))
+await writeFile(path.join(dist, "assets-manifest.json"), JSON.stringify(manifest, null, 2))
+console.log(`postbuild: ${Object.keys(manifest.assets).length} assets gzip + licenses + manifest`)

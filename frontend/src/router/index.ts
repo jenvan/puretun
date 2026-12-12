@@ -6,6 +6,8 @@ const router = createRouter({
   routes: [
     { path: "/", name: "dashboard", component: () => import("@/views/DashboardView.vue"), meta: { auth: true } },
     { path: "/mappings", name: "mappings", component: () => import("@/views/MappingsView.vue"), meta: { auth: true } },
+    { path: "/ssh/:id", name: "ssh", component: () => import("@/views/SshView.vue"), meta: { auth: true } },
+    { path: "/vnc/:id", name: "vnc", component: () => import("@/views/VncView.vue"), meta: { auth: true } },
     { path: "/admin", name: "admin", component: () => import("@/views/AdminView.vue"), meta: { auth: true, admin: true } },
     { path: "/settings", name: "settings", component: () => import("@/views/SettingsView.vue"), meta: { auth: true } },
     { path: "/login", name: "login", component: () => import("@/views/LoginView.vue") },

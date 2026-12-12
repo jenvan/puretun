@@ -43,4 +43,7 @@ retention:
   traffic_days: 365
 traffic:
   flush_interval: 1m
+remote:
+  max_sessions: 4
+  idle_timeout: 30m
 assets_base_url: ''
