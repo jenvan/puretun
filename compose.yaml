@@ -1,21 +1,34 @@
 services:
   puretun:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${PURETUN_VERSION:-dev}
+        BUILD_TIME: ${PURETUN_BUILD_TIME:-unknown}
     restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
     environment:
       APP_SECRET_KEY: ${APP_SECRET_KEY:?请先通过 generate-key 生成部署密钥}
       PURETUN_LISTEN_HTTP: ':8080'
       PURETUN_LISTEN_HTTPS: ''
       PURETUN_LISTEN_ADMIN_SOCKET: /data/puretun.sock
       PURETUN_DOMAIN_ROOT: ${PURETUN_DOMAIN_ROOT:-tunnel.example.com}
+      PURETUN_LOG_LEVEL: ${PURETUN_LOG_LEVEL:-info}
     ports:
       - '42222:42222'
       - '8080:8080'
-      # 仅按实际授权发布所需的 TCP 转发端口。
+      # HTTPS 与 TCP 池端口按实际证书/授权发布，例如：
+      # - '443:443'
       # - '41000:41000'
     volumes:
       - puretun_data:/data
-      # 如需附加启动配置，可只读挂载：
+      # 如需附加启动配置，可只读挂载并在 command 中指定 -c：
       # - ./config.yaml:/data/config.yaml:ro
 volumes:
   puretun_data:

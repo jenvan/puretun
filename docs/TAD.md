@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M14 已完成，M15–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M15 已完成，M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -14,7 +14,9 @@ M12 已完成用户映射页面与私有 HTTP 网关：紧凑列表/分组/筛�
 
 M13 已完成管理面与审计：管理后台（概览/用户/映射/连接/系统设置/审计）、CLI 按用户/映射/连接语义重命名、审计与连接历史、按日流量汇总与保留策略、证书列表/热加载、备份入口、频控封禁查看与解除、每用户出站代理授权与解析后固定 IP 拨号。
 
-M14 已完成浏览器远程访问：/ssh 与 /vnc 路由、ghostty-web 终端与 Go SSH client、noVNC 二进制桥接、目标指纹确认/变化阻断与显式替换、凭据不落库、资源懒加载/预压缩/摘要清单与可选 ghostty-web 镜像回退。当前部署命令见[操作手册](OPERATIONS.md)。
+M14 已完成浏览器远程访问：/ssh 与 /vnc 路由、ghostty-web 终端与 Go SSH client、noVNC 二进制桥接、目标指纹确认/变化阻断与显式替换、凭据不落库、资源懒加载/预压缩/摘要清单与可选 ghostty-web 镜像回退。
+
+M15 已完成 PWA、明暗主题、移动端适配、正式多阶段构建与部署加固：公共壳 Service Worker 只缓存静态壳、不缓存认证/API/私有内容/WebSocket；manifest/图标/离线页；Docker 前端 + Go 双阶段与只读 compose；systemd 加固；`make release-check`；1000 并发隧道实测。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -339,8 +341,8 @@ CLI RPC 与 Web handler 只适配输入/输出，禁止直接改配置对象或�
 
 ## 10. 构建、部署与验证边界
 
-构建阶段安装锁定前端依赖、生成 UI 和第三方远程资源、gzip 后放入 `internal/web/dist`，再编译 Go。普通发行构建具备完整嵌入目录。开发构建使用最小可编译占位外壳并通过 `--web-dev`，缺少正式资源的产物标记为开发产物，发布校验拒绝。具体脚本与命令在 M11/M15 实现时同步 AGENTS 和操作手册。
+构建阶段安装锁定前端依赖、生成 UI 和第三方远程资源、gzip 后放入 `internal/web/dist`，再编译 Go。`make web-build` 执行 `vue-tsc`、Vite、postbuild（gzip、许可、资源清单、SW 构建号）；`make release` 追加 Linux 静态二进制。普通发行构建具备完整嵌入目录；`internal/web/dist` 被 git 忽略，发布物由构建生成。开发构建可使用 `--web-dev`，发布检查 `make release-check` 验证内嵌资源、gzip、PWA 清单、单 Web 端口与生产文件不含开发代理。
 
-Docker 多阶段构建使用匹配 go.mod 的 Go 工具链及锁定 Node 工具链，运行镜像包含单二进制，持久卷保存 DB、host key 及必要证书。compose 生产仅发布一个 Web 端口、一个 SSH 端口和显式启用的 TCP 范围，秘密值从环境或受控文件注入。健康检查不泄露配置和凭据。
+Dockerfile 为 Node 26（pnpm 构建前端）+ Go 1.26（CGO 关闭、trimpath、版本注入）双阶段，运行层为 scratch，复制二进制、CA 与 zoneinfo。compose 只发布 SSH 与一个 Web 端口，启用 `read_only`、tmpfs `/tmp`、`no-new-privileges`、`init` 与优雅停止；持久卷保存 DB、host key 和管理 socket，密钥经环境注入。systemd 单元以受限服务账号运行，启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、地址族/时钟/内核保护与 `ReadWritePaths`，仅保留绑定低端口能力。生产运行时不需要 Vite、Node 或外部前端资源站。
 
-M9–M16 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。性能与最终二进制体积在实际构建后测量，验收矩阵见[编码计划](CODING_PLAN.md)。
+M9–M16 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。M15 实测 1000 并发隧道（本机回环、每次一条临时 HTTP 转发、100/s 爬坡、保持 15s）：0 失败，建连 p50 3.3 ms / p95 4.4 ms / max 13.4 ms，峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 峰值 26.7%；关闭后会话/绑定归零、goroutine 回到 11。正式 TLS、请求数据面与跨平台 PWA 仍需在部署环境复测。验收矩阵见[编码计划](CODING_PLAN.md)。

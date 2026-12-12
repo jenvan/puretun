@@ -1,8 +1,10 @@
 .git
+.gitignore
+.gocache
+.pnpm-store
 bin
-.env
-config.yaml
-config.yaml.bak.*
-puretun.db*
-puretun_host_ed25519
-web
+frontend/node_modules
+frontend/dist
+internal/web/dist
+*.db
+*.sock

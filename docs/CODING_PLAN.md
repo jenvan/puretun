@@ -1,6 +1,6 @@
 # PureTun 编码计划
 
-**2026-12-12 M14 已完成，M15 起待实施。** 需求见 [PRD](PRD.md)，实现决策见 [TAD](TAD.md)，远程前端体积及交付约束见[资源评估](ASSETS.md)。每阶段完成后更新实际状态、操作说明和变更历史，记录验证命令及结果。
+**2026-12-12 M15 已完成，M16 起待实施。** 需求见 [PRD](PRD.md)，实现决策见 [TAD](TAD.md)，远程前端体积及交付约束见[资源评估](ASSETS.md)。每阶段完成后更新实际状态、操作说明和变更历史，记录验证命令及结果。
 
 ## 1. 已完成基线
 
@@ -122,11 +122,20 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 ### M15 PWA、移动端与正式构建
 
+状态：已完成。交付 manifest/图标/离线页/公共壳 SW（不缓存认证、API、私有内容与远程会话）、明暗主题、移动布局、Docker Node+Go 双阶段与只读 compose、systemd 加固、`make release`/`release-check`，并完成 1000 并发隧道实测。
+
 - 完成 manifest、公共壳 Service Worker、图标、明暗主题及移动列表/终端交互。
 - 固化前端构建、gzip、embed、Go 和 Docker 多阶段流程，更新 compose、systemd 与操作说明。
 - 检查发布包包含资源、仓库忽略 dist、生产关闭开发代理，运行时单 Web 端口且不依赖 Vite。
 - 按平台记录桌面和移动浏览器的安装、standalone、跨子域导航、剪贴板及全屏行为。检查认证/API/私有内容/远程会话不进入离线缓存，升级后不使用失效会话。
 - 在记录 CPU、内存、系统、隧道/连接/请求模型、持续时间的条件下验证至少 1000 并发隧道，记录延迟、错误率、goroutine、内存及资源回收结果。
+
+验证（2026-12-12，macOS arm64 / Go 1.26 / Node 26 / Chrome + agent-browser）：
+
+- 前端 `vue-tsc --noEmit && vite build && postbuild` 通过；`make release-check` 通过：内嵌资源与清单、逐文件 gzip、SW 构建号、PWA 图标、单 Web 端口、生产文件无 `--web-dev`。
+- 浏览器验证：manifest 与 SW 已注册并控制页面；390×844 视口布局可用；主题按钮切换浅/深并持久化；离线重载返回缓存壳且 `/api/` 请求为 network-error（不进入缓存）。
+- 1000 并发隧道：单用户 1000 条 SSH 连接、每连接 1 条临时 HTTP 转发（`-R http:0:...`），100/s 爬坡、保持 15s、回环、认证频控关闭、用户连接/映射配额 2000、`ulimit -n 20000`。结果：0 失败，建连 p50 3.3 ms / p95 4.4 ms / max 13.4 ms；峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 26.7%；关闭后会话/绑定 0、goroutine 11、heap 约 22 MiB（Go 保留内存）。报告与采样由 `tools/loadtest` 生成。
+- Docker/systemd：Dockerfile、compose、unit 完成静态检查；当前环境无 Docker/systemd，镜像构建与单元启动未实测，需在部署环境复测。真实 iOS/Android 安装、standalone、剪贴板/全屏差异同样需目标设备复测。
 
 ### M16 RDP 原型与交付
 

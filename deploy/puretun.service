@@ -17,12 +17,21 @@ EnvironmentFile=-/etc/puretun/puretun.env
 ExecStart=/usr/local/bin/puretun serve
 Restart=on-failure
 RestartSec=5s
-LimitNOFILE=65536
+LimitNOFILE=131072
 UMask=0077
 
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/puretun
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 

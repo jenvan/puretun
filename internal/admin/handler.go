@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -437,9 +438,23 @@ func NewHandler(deps Deps) http.Handler {
 		for _, v := range stats {
 			list = append(list, v)
 		}
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		bindings := 0
+		for _, sess := range sessions {
+			bindings += len(sess.Bindings())
+		}
 		respondJSON(w, http.StatusOK, map[string]any{
 			"active_sessions": len(sessions),
+			"active_bindings": bindings,
 			"users":           list,
+			"runtime": map[string]any{
+				"goroutines":    runtime.NumGoroutine(),
+				"heap_alloc_mb": float64(mem.HeapAlloc) / (1 << 20),
+				"heap_sys_mb":   float64(mem.HeapSys) / (1 << 20),
+				"sys_mb":        float64(mem.Sys) / (1 << 20),
+				"num_gc":        mem.NumGC,
+			},
 		})
 	})
 

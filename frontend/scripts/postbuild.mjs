@@ -22,6 +22,12 @@ await mkdir(path.join(dist, "vendor", "novnc"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "core"), path.join(dist, "vendor", "novnc", "core"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "vendor"), path.join(dist, "vendor", "novnc", "vendor"), { recursive: true })
 
+// 用构建内容派生 SW 缓存版本，升级后自动清理旧壳与旧资源。
+const swPath = path.join(dist, "sw.js")
+const sw = await readFile(swPath, "utf8")
+const buildID = createHash("sha256").update(await readFile(path.join(dist, "index.html"))).update(sw).digest("hex").slice(0, 12)
+await writeFile(swPath, sw.replace("__PURETUN_BUILD__", buildID))
+
 const files = await walk(dist)
 const manifest = { generated_at: new Date().toISOString(), assets: {}, targets: {} }
 for (const file of files) {

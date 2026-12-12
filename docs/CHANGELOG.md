@@ -2,6 +2,29 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M15 PWA、主题与正式构建交付
+
+### 动机
+
+按 PRD R-46–R-49、R-52–R-53 补齐可安装 PWA、明暗主题、移动端适配、正式多阶段构建与 1000 并发隧道验收，确保发行包内嵌完整资源、生产不依赖 Vite/Node，并明确离线缓存与认证/API/远程会话的隔离边界。
+
+### 变更清单
+
+- **Added：PWA**。新增 `manifest.webmanifest`、192/512/maskable 图标、离线页与公共壳 Service Worker；仅缓存应用壳、图标和带指纹静态资源，`/api/`、`/ws/`、`/webhooks/`、`/authorize`、`/__puretun/` 与非 GET 请求不缓存。导航网络优先、离线回退壳/离线页；缓存名由构建内容派生，升级删除旧壳与旧资源。
+- **Added：明暗主题**。默认跟随 `prefers-color-scheme`，页头按钮切换并持久化到 `localStorage`，入口脚本防闪烁；Tailwind `dark` 改为 class 变体。
+- **Added：移动端适配**。页头窄屏换行、导航横向滚动、用户名隐藏；SSH 终端/虚拟键盘与 VNC 触摸、缩放、全屏、显式剪贴板在操作手册记录平台行为。
+- **Added：正式构建**。Dockerfile 改为 Node 26 前端构建 + Go 1.26 编译的双阶段，运行层 scratch，注入版本/构建时间；`make release` 生成 Linux 静态二进制；`make release-check` 校验内嵌资源、逐文件 gzip、PWA 清单/SW 构建号、单 Web 端口、生产文件无 `--web-dev`、dist 不入库。
+- **Changed：部署加固**。compose 使用只读根文件系统、tmpfs、`no-new-privileges`、init 与优雅停止；systemd 增加 ProtectHome/PrivateDevices/内核/地址族/时钟保护与 `ReadWritePaths`。
+- **Added：压测工具**。`tools/loadtest` 建 SSH 反向 HTTP 隧道并采样 `/api/stats` 的会话/绑定/goroutine/heap 与 `ps` 的 RSS/CPU，输出 JSON 报告并校验回收；admin `/api/stats` 增加 `active_bindings` 与 runtime 字段。
+- **Docs**：TAD §7.1/§10、OPERATIONS 新增 PWA/主题/移动端与构建部署章节；AGENTS、CODING_PLAN、README、CHANGELOG 同步；`tools/loadtest/README.md` 记录压测条件。
+
+### 影响面
+
+- 新增 `frontend/public/{manifest.webmanifest,sw.js,offline.html,icons}`、`frontend/src/lib/theme.ts`、`scripts/release-check.sh`、`tools/loadtest/`。
+- 修改 `frontend/{index.html,App.vue,style.css,main.ts,scripts/postbuild.mjs}`、`internal/admin/handler.go`、`Dockerfile`、`compose.yaml`、`deploy/puretun.service`、`Makefile`、`.dockerignore`。
+- 生产构建必须先生成 `internal/web/dist`（Docker 内自动完成）；PWA 安装作用域为根域，映射子域不纳入缓存。
+- 1000 隧道实测（回环、100/s 爬坡、保持 15s）：0 失败，p50 3.3 ms / p95 4.4 ms / max 13.4 ms；峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 26.7%；关闭后会话/绑定 0、goroutine 11。Docker/systemd 与真机 iOS/Android 需在部署环境复测。
+
 ## [2026-12-12] M14 浏览器 SSH/VNC 与资源交付
 
 ### 动机

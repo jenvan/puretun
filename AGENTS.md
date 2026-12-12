@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M14，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总、在线 SSH/VNC）。
+当前实现完成 M0–M15，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端与正式部署）。
 
-M15–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -86,8 +86,10 @@ make test                    # go test -race ./...
 make run                     # 使用工作目录及环境配置启动，须已有部署密钥
 
 make web-install             # 安装前端锁定依赖（pnpm）
-make web-build               # vue-tsc 类型检查 + vite build，产物写入 internal/web/dist
+make web-build               # vue-tsc + vite + postbuild（gzip/许可/清单/SW），写入 internal/web/dist
 make web-dev                 # Vite 开发服务器（127.0.0.1:5173）
+make release                 # web-build + Linux 静态二进制
+make release-check           # 发布包检查：内嵌资源/gzip/PWA/单端口/无开发代理
 
 ./bin/puretun init [path]    # 生成默认配置（已存在则备份）
 ./bin/puretun generate-key   # 生成一次性配置所需的随机部署密钥
@@ -120,9 +122,11 @@ cmd/puretun/
     └── stats.go               # stats / cert reload
 
 frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与锁文件
+├── public/{manifest.webmanifest,sw.js,offline.html,icons}  # PWA 公共壳
+├── src/lib/theme.ts           # 明暗主题（localStorage + 系统默认）
 ├── src/views/SshView.vue      # ghostty-web 终端，按路由懒加载
 ├── src/views/VncView.vue      # noVNC 远程桌面，同源模块树
-└── scripts/postbuild.mjs      # gzip、第三方许可、assets-manifest
+└── scripts/postbuild.mjs      # gzip、第三方许可、assets-manifest、SW 构建号
 
 internal/
 ├── api/                       # Web API：初始化、登录、TOTP、个人中心、CSRF/Origin
@@ -146,7 +150,9 @@ internal/
 deploy/puretun.service         # systemd unit
 Dockerfile / compose.yaml      # 容器构建与部署
 docs/                          # PRD / TAD / CODING_PLAN / OPERATIONS / CHANGELOG
-Makefile                       # build / build-linux / test / vet / run / clean
+scripts/release-check.sh       # 发布包检查（内嵌资源、gzip、PWA、单端口）
+tools/loadtest/                # 1000 并发隧道压测与资源采样
+Makefile                       # build / build-linux / test / vet / run / release / release-check
 ```
 
 ## 8. 实现约束（改动前必读）
@@ -167,12 +173,14 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **Web 认证约定**。会话 cookie 在 HTTPS 监听下用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 开发用无前缀名；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
 - **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
 - **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。远程页面按路由懒加载；构建生成 `.gz`、许可与摘要清单，服务端按协商发送并区分 ETag。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
+- **PWA 与缓存边界**。Service Worker 只缓存公共壳、图标和带指纹静态资源；`/api/`、`/ws/`、`/webhooks/`、`/authorize`、`/__puretun/`、非 GET 与远程会话数据不进入缓存。导航网络优先、离线回退壳/离线页；缓存版本由构建内容派生，升级清理旧缓存。安装作用域为根域，映射子域独立 origin，不纳入 PWA。
+- **正式构建与部署**。`make release` 生成 Linux 静态二进制；Docker 为 Node/Go 双阶段、scratch 运行层，compose 只读根文件系统并只发布一个 Web 端口；systemd 启用严格保护与最小能力。`make release-check` 必须通过，生产不依赖 Vite/Node。
 
 ## 9. 技术栈与依赖
 
 - 当前 Go 1.26（见 `go.mod`），产物为单二进制。
 - `github.com/coder/websocket`：浏览器远程会话 WebSocket；`golang.org/x/crypto/ssh`：SSH 服务端与目标客户端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）；RDP 依赖 M16 加入，见 ASSETS。
+- 前端 PWA 无额外运行时依赖（原生 manifest/Service Worker/Fullscreen API）；`modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）；RDP 依赖 M16 加入，见 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查

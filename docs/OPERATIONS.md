@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M14 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）、管理后台（概览/用户/映射/连接/设置/审计）与在线 SSH/VNC 已可用；RDP 与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M15 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）、管理后台（概览/用户/映射/连接/设置/审计）与在线 SSH/VNC 已可用；RDP 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -166,6 +166,14 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 - **资源与镜像**：SSH/VNC 客户端按路由懒加载，静态资源带 gzip/ETag；配置 `assets_base_url` 后仅 ghostty-web 支持同版本完整性校验镜像，失败回退内嵌，详见[资源评估](ASSETS.md)。
 - **可信边界**：服务端参与目标 SSH 认证与解密，能接触目标凭据和终端数据；这是产品设计的一部分，部署方需按同等敏感级别保护服务端与数据库。
 
+## 4.4 PWA、主题与移动端
+
+- **安装**：根域在安全上下文（HTTPS 或 localhost）下提供 `manifest.webmanifest`、192/512/maskable 图标和公共壳 Service Worker。Chrome/Edge/Android 可从地址栏或菜单“安装”；iOS Safari 用“添加到主屏幕”。standalone 启动进入根域，映射子域是独立 origin，跨子域按普通浏览器导航打开，根域会话与子域 cookie 各自独立。
+- **离线与缓存边界**：SW 只缓存应用壳、图标和带指纹的静态资源；认证、API、私有内容、`/authorize`、`/__puretun/`、WebSocket 与远程会话字节不进入缓存。离线时导航回退缓存的壳或 `offline.html`；升级后构建号变化会清理旧缓存，API 实时请求，不会复用失效会话。清除站点数据可移除已安装的 PWA 与缓存。
+- **主题**：默认跟随系统 `prefers-color-scheme`，右上角按钮在浅色/深色间切换并写入 `localStorage`；刷新不闪白。终端固定深色画布，VNC 画布由目标画面决定。
+- **移动端**：页头在窄屏换行、导航横向滚动，映射列表保持可读；SSH 使用隐藏 textarea 接收虚拟键盘输入，VNC 使用触摸手势。全屏依赖 Fullscreen API（桌面与 Android 可用，iOS Safari 对任意元素全屏支持有限）；剪贴板只在 SSH 选区/复制与 VNC 显式“发送剪贴板”时使用，不自动读取系统剪贴板。
+- **平台记录**：桌面 Chrome/Edge 已验证安装入口、standalone 启动、主题切换、离线壳与 API 不缓存；移动视口 390×844 验证布局与主题；真实 iOS/Android 设备安装与剪贴板/全屏差异需在目标设备复测。
+
 ## 5. OpenSSH 用法
 
 映射命令由映射 ID 生成，`BindAddr` 使用 `mp-<id>`，端口固定写 0，由服务端回复实际端口：
@@ -195,5 +203,26 @@ ssh -T -p 42222 -R tcp:0:localhost:5432 alice@tunnel.example.com
 
 ## 6. 部署
 
-- Docker Compose 先在 `.env` 或进程环境配置 `APP_SECRET_KEY`，再执行 `docker compose up -d --build`。示例发布 SSH `42222` 和 HTTP `8080`；公网部署由独立入口提供 TLS，按需发布分配给 TCP 隧道的端口。数据卷保留数据库、SSH host key 和管理 socket。容器内管理可用 `docker compose exec puretun /puretun --socket /data/puretun.sock user list`。
-- [systemd 单元](../deploy/puretun.service)在 `/var/lib/puretun` 运行，可从 `/etc/puretun/puretun.env` 注入基础配置。部署时保护密钥文件，只给服务账号相应数据目录和证书读取权限。
+### 6.1 构建与发布检查
+
+```bash
+make web-build       # 前端 + gzip/许可/清单/SW 构建号，产物写入 internal/web/dist
+make release         # web-build + Linux x86_64 静态二进制 bin/puretun-linux-amd64
+make release-check   # 内嵌资源、gzip、PWA 清单、单 Web 端口、无 --web-dev
+```
+
+`internal/web/dist` 不入库；Docker/二进制构建必须先生成该目录（Docker 在前端阶段生成）。发布前用 `make release-check` 验证 `bin/puretun`，生产运行时不需要 Vite/Node。
+
+### 6.2 Docker Compose
+
+先在 `.env` 或进程环境配置 `APP_SECRET_KEY`（`bin/puretun generate-key`），执行 `docker compose up -d --build`。镜像使用 Node 26 + Go 1.26 双阶段构建，运行层为 scratch；容器只读根文件系统、`/tmp` 使用 tmpfs，数据卷 `/data` 保存 DB、host key 与管理 socket。示例发布 SSH `42222` 与 Web `8080`；HTTPS 和 TCP 池端口按实际证书/授权取消注释。公网部署由独立入口提供 TLS。容器内管理：
+
+```bash
+docker compose exec puretun /puretun --socket /data/puretun.sock user list
+```
+
+构建参数 `PURETUN_VERSION` / `PURETUN_BUILD_TIME` 写入版本信息。镜像构建需 Docker；本机无 Docker 时至少执行 `make release-check` 验证二进制。
+
+### 6.3 systemd
+
+[systemd 单元](../deploy/puretun.service)在 `/var/lib/puretun` 运行，从 `/etc/puretun/puretun.env` 注入基础配置；`StateDirectory`/`RuntimeDirectory` 创建 0700 数据与 socket 目录。单元启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、`ProtectKernel*`、`RestrictSUIDSGID`、`LockPersonality` 与地址族限制，仅保留 `CAP_NET_BIND_SERVICE`。部署时保护密钥文件，只给服务账号数据目录和证书读取权限；升级时替换二进制并 `systemctl restart puretun`，数据与 host key 保留。

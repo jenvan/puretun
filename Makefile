@@ -1,4 +1,4 @@
-.PHONY: build build-linux test vet run clean web-install web-build web-dev
+.PHONY: build build-linux test vet run clean web-install web-build web-dev release release-check
 
 BIN := bin/puretun
 BIN_LINUX := bin/puretun-linux-amd64
@@ -34,3 +34,8 @@ web-build:
 
 web-dev:
 	cd frontend && pnpm run dev
+
+release: web-build build-linux
+
+release-check: build
+	./scripts/release-check.sh
