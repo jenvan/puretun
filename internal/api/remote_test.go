@@ -91,7 +91,11 @@ func wsDial(t *testing.T, serverURL, path, cookie, origin string) *websocket.Con
 		t.Fatal(err)
 	}
 	u.Scheme = "ws"
-	u.Path = path
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		u.Path, u.RawQuery = path[:i], path[i+1:]
+	} else {
+		u.Path = path
+	}
 	opts := &websocket.DialOptions{HTTPHeader: http.Header{}}
 	if cookie != "" {
 		opts.HTTPHeader.Set("Cookie", cookie)

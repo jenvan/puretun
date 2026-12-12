@@ -175,3 +175,30 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, callback, http.StatusFound)
 }
+
+// rdpCertificate 在建立 IronRDP 会话前探测目标证书，供浏览器首次确认/变化提示。
+func (h *handler) rdpCertificate(w http.ResponseWriter, r *http.Request, sess model.WebSession, user model.User) {
+	mapping, err := h.Service.Mapping(r.Context(), r.PathValue("id"), sess.Username)
+	if err != nil {
+		writeError(w, http.StatusNotFound, codeNotFound, "映射不存在")
+		return
+	}
+	if mapping.Protocol != model.ProtocolRDP {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "该映射不是 RDP 类型")
+		return
+	}
+	if !mapping.Enabled {
+		writeError(w, http.StatusServiceUnavailable, codeForbidden, "映射已停用")
+		return
+	}
+	if online, _, _ := h.Service.MappingStats(mapping.ID); !online {
+		writeError(w, http.StatusServiceUnavailable, codeNotFound, "映射离线")
+		return
+	}
+	info, err := h.Remote.ProbeRDPCertificate(r.Context(), mapping, user)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, codeInternal, "无法连接 RDP 目标："+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}

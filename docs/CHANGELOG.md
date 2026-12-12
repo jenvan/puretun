@@ -2,6 +2,26 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M16 RDP 原型与 RDCleanPath
+
+### 动机
+
+按 PRD R-47 验证 IronRDP + RDCleanPath 在 PureTun 反向通道上的可行性。原计划先完成互操作原型、再收敛支持矩阵；当前已实现服务端协议与前端入口，但缺少真实 Windows 目标，NLA/显示矩阵验收待环境。
+
+### 变更清单
+
+- **Added：RDCleanPath**。新增 `internal/remote/rdp.go`：DER 编解码、X.224 透传、按 TPKT 长度读取 CC、目标 TLS 终结与证书链回传、RDCleanPath 错误 PDU、解密后字节流与 WebSocket 双向桥接。
+- **Added：证书确认**。迁移 007 新增 `rdp_known_certs`；`GET /api/mappings/{id}/rdp-certificate` 探测目标证书并返回 known/changed；`/api/ws/rdp/{id}` 要求首次 `trust=<指纹>`、变化 `trust=<新指纹>&replace=1`，否则回错误并审计。
+- **Added：IronRDP 页面**。`/rdp/<映射ID>` 动态加载 `@devolutions/iron-remote-desktop@0.11.0` 与 `-rdp@0.7.0`（同源自包含 ESM、WASM 内联），支持用户名/`DOMAIN\user`/`user@domain`、密码、证书确认、错误 backtrace；页面标注“原型支持”。
+- **Changed：构建与资源**。postbuild 复制 IronRDP 到 `dist/vendor/rdp/`、记录清单摘要与 MIT/Apache-2.0 NOTICE；RDP 仅在该路由加载。dist 增至 7,684,222 B / 2,700,630 B gzip，二进制增至 30,511,010 B。
+- **Docs**：TAD §4/§7.2/§8.3、OPERATIONS §4.5、ASSETS、AGENTS、CODING_PLAN、README 记录实现、限制与待验收矩阵。
+
+### 影响面
+
+- 新增迁移 007、`internal/remote/rdp.go`、`internal/api/rdp_test.go`、`frontend/src/views/RdpView.vue`；修改 API/路由、service/repository/model、postbuild 与前端路由。
+- 服务端终结目标 TLS 并接触 CredSSP 材料，凭据不落库；仅映射所有者可用，管理员不绕过归属，复用 `remote.max_sessions` 与空闲限制。
+- **未完成验收**：真实 Windows 10/11/Server 的 NLA、域账号、错误凭据、桌面显示、键盘、剪贴板、缩放、断线/撤权矩阵未验证；需用户提供可访问目标与凭据后继续。未通过前不宣称 M16 完成。
+
 ## [2026-12-12] M15 PWA、主题与正式构建交付
 
 ### 动机

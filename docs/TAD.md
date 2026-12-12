@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M15 已完成，M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M15 已完成，M16 原型已实现、真机 NLA 验收待目标环境。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -16,7 +16,9 @@ M13 已完成管理面与审计：管理后台（概览/用户/映射/连接/系
 
 M14 已完成浏览器远程访问：/ssh 与 /vnc 路由、ghostty-web 终端与 Go SSH client、noVNC 二进制桥接、目标指纹确认/变化阻断与显式替换、凭据不落库、资源懒加载/预压缩/摘要清单与可选 ghostty-web 镜像回退。
 
-M15 已完成 PWA、明暗主题、移动端适配、正式多阶段构建与部署加固：公共壳 Service Worker 只缓存静态壳、不缓存认证/API/私有内容/WebSocket；manifest/图标/离线页；Docker 前端 + Go 双阶段与只读 compose；systemd 加固；`make release-check`；1000 并发隧道实测。当前部署命令见[操作手册](OPERATIONS.md)。
+M15 已完成 PWA、明暗主题、移动端适配、正式多阶段构建与部署加固：公共壳 Service Worker 只缓存静态壳、不缓存认证/API/私有内容/WebSocket；manifest/图标/离线页；Docker 前端 + Go 双阶段与只读 compose；systemd 加固；`make release-check`；1000 并发隧道实测。
+
+M16 已实现 RDP 原型：`/rdp` 页面、IronRDP 资源同源懒加载、RDCleanPath v1 DER 握手、X.224 透传与目标 TLS 终结、证书链回传、`rdp_known_certs` 首次确认/变化阻断/显式替换、会话桥接与并发/空闲限制。已用本机模拟 X.224+TLS 目标验证到浏览器 CredSSP 阶段；真实 Windows 的 NLA/RDP 显示、域账号与输入/剪贴板矩阵尚未在目标环境验收。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -152,7 +154,7 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。M16 的[迁移 007](../internal/database/migrations/007_rdp.sql)建立 `rdp_known_certs`：按 `(username,mapping_id)` 保存目标 TLS 叶子证书 SHA256、subject、issuer、到期时间与确认时间，映射删除级联；不保存私钥或凭据。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
@@ -250,7 +252,7 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 M11 锁定以下 Web 接口约定：
 
-- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
 - Cookie：会话 cookie 在 HTTPS 监听启用时为 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax），否则开发用 `puretun_session`；CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。
@@ -306,9 +308,17 @@ noVNC 以同源模块方式按路由懒加载（不经过 Vite 打包，保留�
 
 ### 8.3 RDP
 
-IronRDP 的 WASM 客户端需要 RDCleanPath、目标 TLS/NLA 与证书交互的服务端配合。M16 先参考 xtun 的协议适配完成最小互操作原型，底层拨号切换为 PureTun 反向通道，明确用户名/域、凭据、证书确认、TLS/NLA、安全类型及浏览器限制。
+M16 原型实现 `/rdp/<映射ID>` 与 `GET /api/ws/rdp/{id}`，复用 §8 的归属、enabled/online、Origin、`remote.max_sessions` 与空闲限制。流程：
 
-原型验收后冻结首批支持的 Windows/服务端版本、键盘、剪贴板与显示缩放能力，写入产品验收与操作手册，再完成正式接入。M14 交付 SSH/VNC，M16 独立交付 RDP。RDCleanPath 适配在 PureTun 侧终止目标 TLS，服务端会接触目标认证材料及解密后的协议数据，沿用 §4 的凭据处理约束。
+1. `GET /api/mappings/{id}/rdp-certificate`：经 Binding 反向通道发送合成 X.224 CR，读取 CC 后与目标完成 TLS 握手，返回叶子证书 SHA256、subject/issuer/到期及 `known/changed`；不发送目标凭据。
+2. 用户在页面核对指纹后连接；WS 首次二进制帧为 RDCleanPath v1 DER 请求。
+3. 服务端原样转发 `preconnection_blob` 与 `x224_connection_pdu`，按 TPKT 长度读取 CC，以 TLS 客户端终结目标 TLS，取完整证书链。
+4. 服务端按 `rdp_known_certs` 校验：首次必须 `trust=<指纹>`；变化必须 `trust=<新指纹>&replace=1`；否则回 RDCleanPath 错误 PDU 并写审计。通过后回 `server_addr`、CC 与证书链。
+5. 之后把解密后的 TLS 字节流与 WS 二进制帧双向桥接；IronRDP 在浏览器内执行 CredSSP(NLA) 与 RDP，页面按路由加载 IronRDP（同源、自包含 ESM、wasm 内联）。
+
+服务端终结目标 TLS，因此能接触 CredSSP 派生材料与解密后的 RDP 数据；这是与 Devolutions Gateway 相同的取舍，已写入 §4 的凭据边界。证书信任记录只存公钥信息；目标密码由 IronRDP 在 CredSSP 中发送，不进入数据库、日志或审计。
+
+**原型验收状态**：本机模拟 X.224+TLS 目标已验证证书探测、首次确认、变化拦截/替换、RDCleanPath 应答、证书链与双向字节桥接；浏览器 IronRDP 成功加载并进入 CredSSP，因模拟目标不实现 NLA 而停止。真实 Windows 10/11/Server 的 NLA、域账号、RDP 图形、键盘、剪贴板与缩放矩阵尚未验证，页面标注“原型支持”。在提供可访问的 Windows RDP 目标与凭据前，不宣称 M16 完成。
 
 ### 8.4 资源交付
 

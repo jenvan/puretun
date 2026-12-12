@@ -84,9 +84,11 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/mappings/{id}", h.withSession(true, h.deleteMapping))
 	mux.HandleFunc("POST /api/mappings/{id}/enable", h.withSession(true, h.setMappingEnabled(true)))
 	mux.HandleFunc("POST /api/mappings/{id}/disable", h.withSession(true, h.setMappingEnabled(false)))
+	mux.HandleFunc("GET /api/mappings/{id}/rdp-certificate", h.withSession(true, h.rdpCertificate))
 	mux.HandleFunc("GET /authorize", h.authorize)
 	mux.HandleFunc("GET /api/ws/remote/{id}", h.wsSSH)
 	mux.HandleFunc("GET /api/ws/vnc/{id}", h.wsVNC)
+	mux.HandleFunc("GET /api/ws/rdp/{id}", h.wsRDP)
 
 	// --- 管理面 ---
 	mux.HandleFunc("GET /api/admin/overview", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminOverview(w, r) }))

@@ -58,3 +58,11 @@ func (h *handler) wsVNC(w http.ResponseWriter, r *http.Request) {
 		h.Remote.ServeVNC(r.Context(), conn, mapping, user, ip)
 	})(w, r)
 }
+
+func (h *handler) wsRDP(w http.ResponseWriter, r *http.Request) {
+	trust := r.URL.Query().Get("trust")
+	replace := r.URL.Query().Get("replace") == "1"
+	h.wsHandler(model.ProtocolRDP, func(conn *websocket.Conn, mapping model.Mapping, user model.User, ip string) {
+		h.Remote.ServeRDP(r.Context(), conn, mapping, user, ip, trust, replace)
+	})(w, r)
+}

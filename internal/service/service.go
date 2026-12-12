@@ -1489,6 +1489,19 @@ func (s *Service) SaveKnownHost(ctx context.Context, h model.SSHKnownHost) error
 	return s.store.SaveKnownHost(ctx, h)
 }
 
+// RDPKnownCert 返回用户为映射确认过的目标 RDP 证书。
+func (s *Service) RDPKnownCert(ctx context.Context, username, mappingID string) (model.RDPKnownCert, error) {
+	return s.store.RDPKnownCert(ctx, username, mappingID)
+}
+
+// SaveRDPKnownCert 在用户明确确认后保存目标 RDP 证书。
+func (s *Service) SaveRDPKnownCert(ctx context.Context, c model.RDPKnownCert) error {
+	if c.ConfirmedAt.IsZero() {
+		c.ConfirmedAt = time.Now().UTC()
+	}
+	return s.store.SaveRDPKnownCert(ctx, c)
+}
+
 // RemoteConfig 返回远程会话并发与空闲限制。
 func (s *Service) RemoteConfig() config.RemoteConfig {
 	s.mu.Lock()

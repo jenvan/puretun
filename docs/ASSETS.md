@@ -1,6 +1,6 @@
 # 远程访问前端资源评估
 
-**2026-12-12 实现并实测 M14，M16 接入 RDP 时更新。** 标准发行包采用构建时预压缩、Go 内嵌、浏览器按协议懒加载。M14 提供 SSH（ghostty-web 0.4.0）和 VNC（noVNC 1.7.0）；RDP 尚未接入。默认不需要独立资源站，`assets_base_url` 仅用于可选的 ghostty-web 单文件镜像。
+**2026-12-12 实现并实测 M14；M16 原型已加入 IronRDP 并复测。** 标准发行包采用构建时预压缩、Go 内嵌、浏览器按协议懒加载。M14 提供 SSH（ghostty-web 0.4.0）和 VNC（noVNC 1.7.0）；M16 原型加入 IronRDP（0.11.0 + 0.7.0）。默认不需要独立资源站，`assets_base_url` 仅用于可选的 ghostty-web 单文件镜像。
 
 ## 实测结果（M14 构建）
 
@@ -10,10 +10,14 @@
 |---|---:|---:|---:|---:|
 | ghostty-web 0.4.0（含内联 WASM，按路由分包） | 1 | 638,368 | 184,414 | 180 KiB |
 | noVNC 1.7.0（同源模块树，按路由加载） | 56 | 581,217 | 146,117 | 143 KiB |
+| IronRDP `iron-remote-desktop` 0.11.0 | 1 | 128,765 | 35,277 | 34 KiB |
+| IronRDP `iron-remote-desktop-rdp` 0.7.0（WASM 内联） | 1 | 6,090,277 | 2,238,900 | 2.14 MiB |
+| IronRDP 合计 | 2 | 6,219,042 | 2,274,177 | 2.17 MiB |
 | PureTun 应用、页面、样式、许可与清单 | — | 218,407 | 79,628 | 78 KiB |
-| **dist 合计（不含 `.gz` 副本）** | **74** | **1,437,992** | **410,159** | **401 KiB** |
+| **dist 合计（不含 `.gz` 副本）** | **83** | **7,684,222** | **2,700,630** | **2.58 MiB** |
 
-- 可执行文件 `bin/puretun`：21,837,778 B（约 20.8 MiB），内含上述原始资源及每文件 `.gz` 副本；体积主体为 Go 运行时与 SQLite。
+- 可执行文件 `bin/puretun`：30,511,010 B（约 29.1 MiB），内含上述原始资源及每文件 `.gz` 副本；相较 M14 的 21,837,778 B 增加约 8.67 MB（IronRDP 原始 + gzip + 元数据）。体积主体仍为 Go 运行时、SQLite 与远程资源。
+- RDP 资源只由 `/rdp/<id>` 路由动态加载；SSH/VNC 首屏不会下载 IronRDP。
 - 浏览器实测（本机、已登录、连接目标后）：SSH 页面 load 15 ms、JS heap 27 MB；VNC 页面 load 14 ms、JS heap 33 MB。为单次本机采样，未做网络限速、冷缓存或多次统计，正式基准在 M15 复测。
 - 许可证与来源：`dist/licenses/ghostty-web-LICENSE.txt`（MIT）、`novnc-LICENSE.txt`（MPL-2.0）、`novnc-AUTHORS.txt`；`dist/assets-manifest.json` 记录每个资源的逻辑路径、原始/压缩长度、SHA-256 与目标版本。
 - 未包含：SQLite 数据、HTTP 头、Go 代码、嵌入元数据；RDP 资源在 M16 单独测量并追加。
@@ -24,6 +28,7 @@
 2. 构建后由 `frontend/scripts/postbuild.mjs` 遍历 `dist`，逐文件 `zlib.gzipSync(level: 9)` 生成 `.gz`，复制第三方许可并生成清单；表中 gzip 为各文件压缩后长度之和。
 3. ghostty-web 的 WASM 由发布 JS 内联（base64），浏览器加载一次即可，无额外 `.wasm` 请求；noVNC 以 `dist/vendor/novnc/` 同源模块树提供，不参与 Vite 打包。
 4. 浏览器数据来自 Chrome + agent-browser 的 `performance` 与 `performance.memory` 单次采样；heap 含页面框架与远程客户端，不代表服务端内存。
+5. IronRDP 0.11.0/0.7.0 的实测值为 `@devolutions/iron-remote-desktop` 与 `-rdp` 发布 ESM（RDP 包 WASM 已 base64 内联），由 postbuild 同源复制到 `dist/vendor/rdp/`。其许可为 MIT OR Apache-2.0，`dist/licenses/ironrdp-NOTICE.txt` 记录版本与源码地址。RDP 启动/内存尚未在真实 Windows NLA 目标上实测。
 
 ## 交付要求
 

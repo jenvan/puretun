@@ -882,3 +882,28 @@ func (s Store) SaveKnownHost(ctx context.Context, h model.SSHKnownHost) error {
 		h.Username, h.MappingID, h.TargetHost, h.TargetPort, h.KeyType, h.Fingerprint, h.PublicKey, h.ConfirmedAt.UnixNano())
 	return err
 }
+
+// --- RDP 目标证书 ---
+
+func (s Store) RDPKnownCert(ctx context.Context, username, mappingID string) (model.RDPKnownCert, error) {
+	var c model.RDPKnownCert
+	var notAfter, confirmed int64
+	err := s.DB.QueryRowContext(ctx, `SELECT username,mapping_id,fingerprint,subject,issuer,not_after,confirmed_at
+ FROM rdp_known_certs WHERE username=? AND mapping_id=?`, username, mappingID).
+		Scan(&c.Username, &c.MappingID, &c.Fingerprint, &c.Subject, &c.Issuer, &notAfter, &confirmed)
+	if err != nil {
+		return c, err
+	}
+	c.NotAfter = time.Unix(0, notAfter).UTC()
+	c.ConfirmedAt = time.Unix(0, confirmed).UTC()
+	return c, nil
+}
+
+func (s Store) SaveRDPKnownCert(ctx context.Context, c model.RDPKnownCert) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO rdp_known_certs(username,mapping_id,fingerprint,subject,issuer,not_after,confirmed_at)
+ VALUES(?,?,?,?,?,?,?) ON CONFLICT(username,mapping_id) DO UPDATE SET
+ fingerprint=excluded.fingerprint, subject=excluded.subject, issuer=excluded.issuer,
+ not_after=excluded.not_after, confirmed_at=excluded.confirmed_at`,
+		c.Username, c.MappingID, c.Fingerprint, c.Subject, c.Issuer, c.NotAfter.UnixNano(), c.ConfirmedAt.UnixNano())
+	return err
+}

@@ -22,6 +22,11 @@ await mkdir(path.join(dist, "vendor", "novnc"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "core"), path.join(dist, "vendor", "novnc", "core"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "vendor"), path.join(dist, "vendor", "novnc", "vendor"), { recursive: true })
 
+// IronRDP 为自包含 ESM（wasm base64 内联），按路由加载，不参与 Vite 打包。
+await mkdir(path.join(dist, "vendor", "rdp"), { recursive: true })
+await copyFile(path.resolve("node_modules", "@devolutions", "iron-remote-desktop", "iron-remote-desktop.js"), path.join(dist, "vendor", "rdp", "iron-remote-desktop.js"))
+await copyFile(path.resolve("node_modules", "@devolutions", "iron-remote-desktop-rdp", "iron-remote-desktop-rdp.js"), path.join(dist, "vendor", "rdp", "iron-remote-desktop-rdp.js"))
+
 // 用构建内容派生 SW 缓存版本，升级后自动清理旧壳与旧资源。
 const swPath = path.join(dist, "sw.js")
 const sw = await readFile(swPath, "utf8")
@@ -40,11 +45,20 @@ for (const file of files) {
   manifest.assets[rel] = { bytes: raw.length, gzip_bytes: gz.length, sha256, gzip_sha256: createHash("sha256").update(gz).digest("hex") }
   if (rel.includes("ghostty-web")) manifest.targets.ghostty = { version: "0.4.0", path: rel, sha256 }
   if (rel === "vendor/novnc/core/rfb.js") manifest.targets.novnc = { version: "1.7.0", path: rel, sha256 }
+  if (rel === "vendor/rdp/iron-remote-desktop-rdp.js") manifest.targets.rdp = { version: "0.7.0", path: rel, sha256 }
 }
 
 await mkdir(licenses, { recursive: true })
 await copyFile(path.resolve("node_modules", "ghostty-web", "LICENSE"), path.join(licenses, "ghostty-web-LICENSE.txt"))
 await copyFile(path.resolve("node_modules", "@novnc", "novnc", "LICENSE.txt"), path.join(licenses, "novnc-LICENSE.txt"))
 await copyFile(path.resolve("node_modules", "@novnc", "novnc", "AUTHORS"), path.join(licenses, "novnc-AUTHORS.txt"))
+await writeFile(path.join(licenses, "ironrdp-NOTICE.txt"), [
+  "IronRDP browser packages",
+  "@devolutions/iron-remote-desktop 0.11.0 — MIT OR Apache-2.0",
+  "@devolutions/iron-remote-desktop-rdp 0.7.0 — MIT OR Apache-2.0",
+  "Source: https://github.com/Devolutions/IronRDP",
+  "Distributed as self-contained ESM with inlined WASM; no modifications.",
+  "",
+].join("\n"))
 await writeFile(path.join(dist, "assets-manifest.json"), JSON.stringify(manifest, null, 2))
 console.log(`postbuild: ${Object.keys(manifest.assets).length} assets gzip + licenses + manifest`)
