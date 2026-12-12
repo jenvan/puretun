@@ -2,6 +2,29 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M13 管理面、CLI 整合与审计
+
+### 动机
+
+M12 只有用户侧页面与映射管理，缺少管理员统一后台、审计、连接历史、流量趋势与保留策略；CLI 仍沿用 account/session 旧命名，出站代理也只有全局开关。按 PRD R-06、R-09、R-11–R-15、R-20、R-23、R-25、R-27、R-36、R-38–R-41 交付管理面并完成命名整合。
+
+### 变更清单
+
+- **Added：管理后台**（R-38）。根域 `/admin` 提供概览（在线用户/连接/映射、近 7 天 Top 用户、证书、版本与构建时间）、用户、映射、连接、系统设置与安全审计模块；菜单仅管理员可见，`/api/admin/*` 同时校验 `role=admin` 与全量认证，管理员不获得用户私有服务访问权。
+- **Added：审计与连接历史**（R-41）。新增 `audit_logs` 与 `connection_history`：登录/TOTP/用户/公钥/映射/连接/设置/证书/备份/解封等操作留痕，敏感字段脱敏；连接结束记录原因、绑定数、流量与来源，不含终端内容或目标凭据。CLI 新增 `audit list`、`history list`。
+- **Added：流量汇总与保留策略**。新增 `traffic_daily`，按 `traffic.flush_interval` 汇总在线绑定增量，保留 `retention.audit_days` / `connection_days` / `traffic_days`；后台周期清理。
+- **Added：证书、备份与频控管理**（R-14/R-23/R-40）。`cert list/reload`、设置页证书到期列表与热加载（失败保留旧证书）、一键一致性备份到数据库同目录 `backups/`、`ratelimit list/unban` 与后台封禁查看/解除（SSH 与 Web）。
+- **Added：出站代理双授权与安全拨号**（R-27）。用户新增 `allow_egress`（默认关闭），需与 `egress.enabled` 同时开启；解析全部候选 IP、按 `deny_cidrs` 过滤后固定 IP 拨号，重试重新解析并复查，防止 DNS 重绑定。
+- **Changed：CLI 命名与端点**（TAD §9）。`account` → `user`，`session` → `connection`；本机管理端点同步为 `/api/users`、`/api/connections`，新增 `/api/audit`、`/api/history`、`/api/ratelimit`、`/api/certs`。
+- **Changed：配置**。新增 `retention.audit_days`（90）、`connection_days`（30）、`traffic_days`（365）与 `traffic.flush_interval`（1m）。
+- **Docs**：TAD 回写管理面、审计、流量、egress 与 CLI/Web 能力表；OPERATIONS 增加管理后台、审计/历史/频控/证书/备份与 egress 说明；AGENTS 更新基线、结构、命令与约束；CODING_PLAN M13 验证；README、CHANGELOG 同步。
+
+### 影响面
+
+- 新增迁移 005、`internal/api/admin.go`、`internal/api/admin_test.go`、`internal/sshd/egress.go`、`internal/service/admin_test.go`、`cmd/puretun/cmd/adminops.go`、`frontend/src/views/AdminView.vue`。
+- 修改 `internal/{admin,api,config,model,repository,service,session,sshd,util/ratelimit,proxy/http}`、`cmd/puretun/cmd/{user,connection,root,serve,user/mapping}.go`、`frontend` 路由/导航/API 类型、`Makefile` 之外的构建输入。
+- 旧 CLI 名称 `account`/`session` 不再保留（开发阶段直接替换）；升级需重新执行迁移 005。出站代理默认仍关闭，且用户需显式授权。
+
 ## [2026-12-12] M12 用户映射与私有 HTTP 网关
 
 ### 动机

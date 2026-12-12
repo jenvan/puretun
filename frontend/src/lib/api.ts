@@ -130,3 +130,86 @@ export interface MappingUpdateResult {
   restart_required: boolean
   reason?: string
 }
+
+export interface AdminUser {
+  Username: string
+  Role: string
+  Enabled?: boolean
+  Duration: number
+  Expiry: number
+  AllowedPorts: number[]
+  MaxConnections?: number
+  MaxMappings?: number
+  AllowTCP?: boolean
+  AllowEgress?: boolean
+  TOTPEnabled: boolean
+  online_connections: number
+  mapping_count: number
+}
+
+export interface AdminOverview {
+  users_total: number
+  users_online: number
+  connections_online: number
+  mappings_total: number
+  mappings_online: number
+  top_users: { username: string; bytes_in: number; bytes_out: number }[]
+  certs: CertInfo[]
+  version: string
+  build_time: string
+  refresh_seconds: number
+}
+
+export interface AdminConnection {
+  id: string
+  username: string
+  remote_addr: string
+  started_at: string
+  expires_at?: string
+  bindings: {
+    id: string
+    mapping_id?: string
+    type: string
+    protocol: string
+    subdomain?: string
+    port?: number
+    logical_port?: number
+    enabled: boolean
+    bytes_in: number
+    bytes_out: number
+  }[]
+}
+
+export interface CertInfo {
+  subject: string
+  issuer: string
+  dns_names: string[]
+  not_before: string
+  not_after: string
+}
+
+export interface AuditLog {
+  id: number
+  at: string
+  actor: string
+  action: string
+  target_type: string
+  target_id: string
+  outcome: string
+  ip: string
+  detail?: string
+}
+
+export interface SettingsView {
+  revision: number
+  applied_revision: number
+  status: string
+  effective?: Record<string, { source: string; value?: unknown; managed: boolean; secret?: boolean; configured?: boolean }>
+  desired?: Record<string, { source: string; value?: unknown; managed: boolean; secret?: boolean; configured?: boolean }>
+}
+
+export interface BackupInfo {
+  name: string
+  size: number
+  created_at: string
+}

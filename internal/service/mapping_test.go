@@ -20,6 +20,7 @@ type fakeRuntime struct {
 	enabled     map[string]bool
 	adopted     map[string]model.Mapping
 	bindings    map[string]session.BindingView
+	snapshots   []session.TrafficBinding
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -70,6 +71,11 @@ func (f *fakeRuntime) SetMappingAnonymous(id string, anonymous bool) bool {
 	return true
 }
 func (f *fakeRuntime) BindingStats(id string) (bool, int64, int64) { return false, 0, 0 }
+func (f *fakeRuntime) BindingsSnapshot() []session.TrafficBinding {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]session.TrafficBinding(nil), f.snapshots...)
+}
 func (f *fakeRuntime) MappingBinding(id string) (session.BindingView, bool) {
 	v, ok := f.bindings[id]
 	return v, ok

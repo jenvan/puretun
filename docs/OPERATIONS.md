@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M12 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）已可用；Web SSH/VNC/RDP、管理后台与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M13 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）与管理后台（概览/用户/映射/连接/设置/审计）已可用；Web SSH/VNC/RDP 与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -8,7 +8,7 @@
 
 `APP_SECRET_KEY` 必须为 32 个随机字节的标准 Base64，使用 `puretun generate-key` 生成，初次部署后保持不变。无密钥或密钥与已有数据库不匹配时拒绝启动。空库启动时会在控制台打印一次性管理员初始化令牌，打开根域 `/setup` 创建管理员；也可运行 `puretun setup-token` 重新签发。空库不会进入开放模式。
 
-M9 不读取旧 YAML 账号及旧管理 API 配置，也不接受旧监听、日志级别或端口池覆盖 flag。可用 `init` 生成启动文件，按需重配环境变量、通过 `account add` 重建账号及凭据。要保留 SSH 服务端身份，可令 `PURETUN_HOST_KEY` 指向现有私钥。
+M9 不读取旧 YAML 账号及旧管理 API 配置，也不接受旧监听、日志级别或端口池覆盖 flag。可用 `init` 生成启动文件，按需重配环境变量、通过 `user add` 重建账号及凭据。要保留 SSH 服务端身份，可令 `PURETUN_HOST_KEY` 指向现有私钥。
 
 ## 2. 配置与生效
 
@@ -24,7 +24,7 @@ puretun settings unset session.default_duration 1
 
 `set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期。
+- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期。
 - 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
 - 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
 - `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
@@ -45,22 +45,26 @@ puretun db restore /受保护目录/puretun.snapshot.db
 
 | 命令 | 行为 |
 |---|---|
-| `account list` | 列出账号，不输出密码或散列 |
-| `account add <account> [--duration 4h] [--expiry 720h] [--subdomain alice] [--note ...]` | 新增或覆盖账密，生成随机密码并只输出一次 |
-| `account revoke <username>` | 删除用户并关闭其在线的全部连接与绑定 |
-| `account set-duration <username> <duration>` | 设置新连接时长；`0` 使用全局默认 |
-| `account set-expiry <username> <duration>` | 设置从创建时间计的有效期，`0` 为不限；创建时未指定则继承默认值 |
-| `account set-port <username> [port...]` | 设置允许显式预约/使用的公网 TCP 端口；省略端口清空列表 |
-| `account set-quota <username> [--max-connections N] [--max-mappings N] [--allow-tcp=bool] [--reset]` | 设置配额覆盖；`--reset` 回退到 `account_defaults` 默认值 |
-| `account set-password <username> [--password-stdin]` | 重置密码；默认随机生成并输出一次，标准输入方式不回显 |
-| `account key add <username> --name <name> [--key-file <path>]` | 登记具名 SSH 公钥，`--key-file` 为 `-` 时读标准输入 |
-| `account key list <username>` | 列出公钥名称、算法、指纹与启用状态 |
-| `account key remove <username> <name>` | 删除具名公钥（即时影响新连接） |
-| `session list/show/kick/extend/shrink` | 列出、查看、踢出、续期或缩短在线 SSH 连接 |
+| `user list` | 列出账号，不输出密码或散列 |
+| `user add <account> [--duration 4h] [--expiry 720h] [--subdomain alice] [--note ...]` | 新增或覆盖账密，生成随机密码并只输出一次 |
+| `user revoke <username>` | 删除用户并关闭其在线的全部连接与绑定 |
+| `user set-duration <username> <duration>` | 设置新连接时长；`0` 使用全局默认 |
+| `user set-expiry <username> <duration>` | 设置从创建时间计的有效期，`0` 为不限；创建时未指定则继承默认值 |
+| `user set-port <username> [port...]` | 设置允许显式预约/使用的公网 TCP 端口；省略端口清空列表 |
+| `user set-quota <username> [--max-connections N] [--max-mappings N] [--allow-tcp=bool] [--allow-egress=bool] [--reset]` | 设置配额覆盖；`--reset` 回退到 `account_defaults` 默认值 |
+| `user set-password <username> [--password-stdin]` | 重置密码；默认随机生成并输出一次，标准输入方式不回显 |
+| `user key add <username> --name <name> [--key-file <path>]` | 登记具名 SSH 公钥，`--key-file` 为 `-` 时读标准输入 |
+| `user key list <username>` | 列出公钥名称、算法、指纹与启用状态 |
+| `user key remove <username> <name>` | 删除具名公钥（即时影响新连接） |
+| `audit list [--limit] [--actor] [--action]` | 查看审计记录（敏感字段已脱敏） |
+| `history list [--limit] [--username]` | 查看已结束连接与结束原因 |
+| `ratelimit list` / `ratelimit unban <ip>` | 查看/解除 SSH 鉴权封禁 |
+| `cert list` | 列出证书主题、域名与到期时间 |
+| `connection list/show/kick/extend/shrink` | 列出、查看、踢出、续期或缩短在线 SSH 连接（原 `session` 命令已重命名） |
 | `stats` | 统计在线连接与按账号聚合的流量 |
 | `version` | 显示版本与构建时间 |
 
-密码以 Argon2id 散列保存。重置密码影响新登录；可通过 `session kick` 关闭已有连接。自定义密码长度为 12–1024 字节。具名公钥认证与口令认证并存，SSH 客户端默认优先进公钥。
+密码以 Argon2id 散列保存。重置密码影响新登录；可通过 `connection kick` 关闭已有连接。自定义密码长度为 12–1024 字节。具名公钥认证与口令认证并存，SSH 客户端默认优先进公钥。
 
 ## 4.1 持久映射
 
@@ -72,8 +76,8 @@ puretun mapping add alice web --protocol http --target localhost:3000 --subdomai
 
 # 公网 TCP：auto 用端口池随机，fixed 需先给用户授权端口
 puretun mapping add alice db --protocol tcp --target localhost:5432 --tcp-mode fixed --tcp-port 15432
-puretun account set-port alice 15432
-puretun account set-quota alice --allow-tcp=true --max-mappings 10
+puretun user set-port alice 15432
+puretun user set-quota alice --allow-tcp=true --max-mappings 10
 
 # Web-only 远程类型（SSH/VNC/RDP）：不分配公网端口
 puretun mapping add alice shell --protocol ssh --target localhost:22
@@ -88,11 +92,22 @@ puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止�
 
 协议、固定公网端口或声明目标变化时，命令输出 `restart_required` 提示：服务端已关闭旧绑定，需客户端重新执行 `ssh -R` 命令；同一 SSH 连接上的其他映射不受影响。声明目标只用于面板展示与命令生成，实际目标仍由客户端 `-R` 决定。
 
-把正在运行的临时隧道保存为持久映射（先 `session list` / `session show <id>` 取得连接与绑定 ID）：
+把正在运行的临时隧道保存为持久映射（先 `connection list` / `connection show <id>` 取得连接与绑定 ID）：
 
 ```bash
 puretun mapping save <conn-id> <binding-id> --username alice --name saved --target localhost:3000
 ```
+
+## 4.1.1 管理后台与审计
+
+管理员（`role=admin`）登录后访问根域 `/admin`：
+
+- **概览**：在线用户/连接/映射、近 7 天 Top 用户流量、证书到期、版本与构建时间；统计按约 30 秒刷新，流量按周期汇总，异常退出可能丢失最后一个窗口。
+- **用户**：创建、启停、删除、重置 TOTP、查看连接/映射数量；密码、有效期与配额通过本机 CLI 或后续用户编辑补全。
+- **映射/连接**：查看全部用户资源，停用/启用/删除映射，踢出、续期或缩短连接；管理员**不会**获得用户私有 HTTP 服务的访问权限。
+- **系统设置**：展示有效值、来源、期望值与 revision；保存可热生效项立即生效，其余按状态提示重启；证书列表与热加载（失败保留旧证书）；数据库备份一键生成到数据库同目录 `backups/`。
+- **安全审计**：登录、TOTP、用户/公钥/映射/连接/设置/证书/备份/解封等操作；支持按操作者/动作筛选，敏感字段脱敏。
+- 频控封禁可通过 `ratelimit list/unban` 或后续接口查看/解除；连接历史通过 `history list` 查看。
 
 ## 4.2 Web 控制台与身份
 
@@ -110,7 +125,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - `/settings`：修改密码（会撤销其他设备会话）、SSH 公钥增删、TOTP 绑定/关闭/恢复码重生成、登录设备查看与撤销、重新验证。
 - 敏感操作（改密、公钥、TOTP、撤销其他设备）需要在 `web.reauth_ttl`（默认 5 分钟）内重新输入密码；启用 TOTP 后还需动态码或恢复码。
 - TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。
-- 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun account reset-totp <username>` 救援，忘记密码用 `puretun account set-password <username>`。
+- 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun user reset-totp <username>` 救援，忘记密码用 `puretun user set-password <username>`。
 
 映射页面 `/mappings`：
 
@@ -166,9 +181,9 @@ ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 ssh -T -p 42222 -R tcp:0:localhost:5432 alice@tunnel.example.com
 ```
 
-`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。`ssh -D` 出站代理仍默认关闭，仅提供全局开关与 CIDR 控制，按用户授权在后续阶段接入。
+`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权，详见 TAD §9。
 
 ## 6. 部署
 
-- Docker Compose 先在 `.env` 或进程环境配置 `APP_SECRET_KEY`，再执行 `docker compose up -d --build`。示例发布 SSH `42222` 和 HTTP `8080`；公网部署由独立入口提供 TLS，按需发布分配给 TCP 隧道的端口。数据卷保留数据库、SSH host key 和管理 socket。容器内管理可用 `docker compose exec puretun /puretun --socket /data/puretun.sock account list`。
+- Docker Compose 先在 `.env` 或进程环境配置 `APP_SECRET_KEY`，再执行 `docker compose up -d --build`。示例发布 SSH `42222` 和 HTTP `8080`；公网部署由独立入口提供 TLS，按需发布分配给 TCP 隧道的端口。数据卷保留数据库、SSH host key 和管理 socket。容器内管理可用 `docker compose exec puretun /puretun --socket /data/puretun.sock user list`。
 - [systemd 单元](../deploy/puretun.service)在 `/var/lib/puretun` 运行，可从 `/etc/puretun/puretun.env` 注入基础配置。部署时保护密钥文件，只给服务账号相应数据目录和证书读取权限。

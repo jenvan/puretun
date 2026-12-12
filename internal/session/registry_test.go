@@ -304,3 +304,25 @@ func TestAnonymousConnectionsClosedWhenPrivate(t *testing.T) {
 		t.Fatalf("停用映射应关闭所有业务连接")
 	}
 }
+
+func TestCloseHookRecordsReasonAndTraffic(t *testing.T) {
+	r := NewRegistry()
+	var gotReason string
+	var gotBindings int
+	var gotIn, gotOut int64
+	r.SetCloseHook(func(_ *ConnSession, reason string, bindings int, in, out int64) {
+		gotReason, gotBindings, gotIn, gotOut = reason, bindings, in, out
+	})
+	c := newConn("c1", "alice")
+	_ = r.Register(c, 0)
+	b := httpBinding("b1", "alpha")
+	_ = r.AddBinding("c1", b)
+	b.BytesIn.Add(11)
+	b.BytesOut.Add(7)
+	if !r.RemoveWithReason("c1", "kicked") {
+		t.Fatal("RemoveWithReason 应成功")
+	}
+	if gotReason != "kicked" || gotBindings != 1 || gotIn != 11 || gotOut != 7 {
+		t.Fatalf("关闭钩子数据异常: %q %d %d %d", gotReason, gotBindings, gotIn, gotOut)
+	}
+}

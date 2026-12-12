@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M12 已完成，M13–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M13 已完成，M14–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -10,7 +10,9 @@ M10 已完成多用户多连接、具名 SSH 公钥、持久映射（子域/固�
 
 M11 已完成 Web 骨架与身份：Vue 3 + TypeScript + Vite + Tailwind 前端、四级静态资源来源、管理员一次性初始化、Argon2id 登录与可撤销会话、TOTP/恢复码、再认证、个人中心与最后管理员保护。
 
-M12 已完成用户映射页面与私有 HTTP 网关：紧凑列表/分组/筛选/命令复制、HTTP 默认私有并可切换匿名、根域一次性授权码、子域 host-only 网关会话、停用/切回私有即时终止既有匿名业务流。当前部署命令见[操作手册](OPERATIONS.md)。
+M12 已完成用户映射页面与私有 HTTP 网关：紧凑列表/分组/筛选/命令复制、HTTP 默认私有并可切换匿名、根域一次性授权码、子域 host-only 网关会话、停用/切回私有即时终止既有匿名业务流。
+
+M13 已完成管理面与审计：管理后台（概览/用户/映射/连接/系统设置/审计）、CLI 按用户/映射/连接语义重命名、审计与连接历史、按日流量汇总与保留策略、证书列表/热加载、备份入口、频控封禁查看与解除、每用户出站代理授权与解析后固定 IP 拨号。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -125,6 +127,10 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `web.setup_token_ttl` | `30m` | 一次性初始化令牌有效期 |
 | `web.gateway_ttl` | `2h` | 子域网关会话（host-only cookie）有效期 |
 | `web.gateway_code_ttl` | `1m` | 根域授权码一次性有效期 |
+| `retention.audit_days` | `90` | 审计保留天数 |
+| `retention.connection_days` | `30` | 连接历史保留天数 |
+| `retention.traffic_days` | `365` | 按日流量汇总保留天数 |
+| `traffic.flush_interval` | `1m` | 在线流量写入日汇总的周期 |
 
 用户级 `max_connections`、`max_mappings`、`allow_tcp` 为可空覆盖：`NULL` 继承上表默认值，显式 `false`/数值才覆盖。连接配额在 SSH 连接注册时原子校验；映射配额在创建映射的事务内按用户计数校验。用户映射创建时若未指定 HTTP 子域，由服务端按 `domain.subdomain_length` 生成并持久预约。
 
@@ -140,7 +146,7 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
@@ -238,14 +244,17 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 M11 锁定以下 Web 接口约定：
 
-- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、`/health`。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
 - Cookie：会话 cookie 在 HTTPS 监听启用时为 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax），否则开发用 `puretun_session`；CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。
 - 频控：登录、TOTP、再认证、初始化按来源 IP（登录/TOTP 含用户名）滑动窗口计数，超限返回 429 与 `Retry-After`。
 - 初始化：无管理员时启动或 `puretun setup-token` 生成一次性令牌，仅在控制台/本机 socket 输出；创建管理员在同一事务内校验“无管理员”并消费令牌，支持并发安全。
 - 敏感操作：改密、公钥增删、TOTP 启停/恢复码重生成、撤销其他设备需 `web.reauth_ttl` 内的再认证；登录、TOTP 完成与权限变化会轮换会话标识。
-- 最后管理员：停用、过期、降级或删除最后一个有效管理员返回 `forbidden`；本机 CLI 可用 `account reset-totp` 救援。
+- 最后管理员：停用、过期、降级或删除最后一个有效管理员返回 `forbidden`；本机 CLI 可用 `user reset-totp` 救援。
+- 管理面：`/api/admin/overview` 汇总在线用户/连接/映射、近 7 天 Top 用户、证书与版本；用户/映射/连接管理复用 service 与 Registry；系统设置读取有效值、来源与 revision，写入走统一 service；证书列表与热加载失败保留旧证书；备份写入数据库同目录 `backups/`（恢复仍在停服后由本机 CLI 完成）；审计与连接历史按保留期清理。
+- 审计：登录、TOTP、再认证、用户/公钥/映射/连接/设置/证书/备份/解封等操作写入 `audit_logs`，敏感字段（password/secret/token/credential/totp/recovery/code）脱敏；终端内容与目标凭据不进入审计。
+- 出站代理：`egress.enabled` 全局开关与用户 `allow_egress` 双重授权；解析全部候选 IP 后按 deny 列表过滤，拨号固定到已检查 IP，失败重试时重新解析并复查，防止 DNS 重绑定。
 
 ### 7.3 私有 HTTP 与会话隔离
 
@@ -303,13 +312,13 @@ SSH/VNC 构建时预压缩内嵌，RDP 实现后同样内嵌，全部按路由�
 
 | 现有 CLI 能力 | Web 归属及补充 |
 |---|---|
-| `account add/list/revoke` | 用户创建、列表和删除，补齐启停、公钥、TOTP 与配额 |
-| `account set-duration/set-expiry/set-password` | 用户连接时长、有效期与密码重置 |
-| `account key add/list/remove` | 个人中心公钥管理；M10 已提供 CLI |
+| `user add/list/revoke` | 用户创建、列表和删除，补齐启停、公钥、TOTP 与配额 |
+| `user set-duration/set-expiry/set-password` | 用户连接时长、有效期与密码重置 |
+| `user key add/list/remove` | 个人中心公钥管理；M10 已提供 CLI |
 | `mapping add/list/show/update/enable/disable/remove/save` | 用户映射列表与编辑、开关、子域/端口预约、在线保存临时隧道；CLI 于 M10 提供，页面于 M12 接入（分组/筛选/命令复制/匿名开关） |
-| `account set-quota` | 用户连接/映射/原生 TCP 配额（`account set-subdomain` 已移除，子域归映射管理） |
-| `account set-port` | 用户允许端口授权，映射另行选择公网暴露与固定端口 |
-| `session list/show/kick/extend/shrink` | 连接管理，展示连接所属映射和聚合流量 |
+| `user set-quota` | 用户连接/映射/原生 TCP 配额（`user set-subdomain` 已移除，子域归映射管理） |
+| `user set-port` | 用户允许端口授权，映射另行选择公网暴露与固定端口 |
+| `connection list/show/kick/extend/shrink` | 连接管理，展示连接所属映射和聚合流量 |
 | `stats` | 概览，增加时间趋势、Top 用户及资源占用 |
 | `cert reload` | 设置中的证书管理，新增列表和到期信息 |
 | `version` | 系统信息中的版本与构建时间 |

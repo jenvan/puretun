@@ -50,7 +50,7 @@ func TestServeWebM11(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for key, value := range map[string]string{
 		"APP_SECRET_KEY": auth.GenerateKey(), "PURETUN_LISTEN_HTTPS": "",
-		"PURETUN_DATABASE_PATH": "state.db", "PURETUN_HOST_KEY": "host.pem",
+		"PURETUN_TCP_POOL_WEB_ONLY_RANGE": "[6000,6099]", "PURETUN_DATABASE_PATH": "state.db", "PURETUN_HOST_KEY": "host.pem",
 		"PURETUN_LISTEN_ADMIN_SOCKET": "./server.sock", "PURETUN_DOMAIN_ROOT": "127.0.0.1",
 	} {
 		t.Setenv(key, value)

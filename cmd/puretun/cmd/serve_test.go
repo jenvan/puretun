@@ -22,7 +22,7 @@ func TestServeM9(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for key, value := range map[string]string{
 		"APP_SECRET_KEY": auth.GenerateKey(), "PURETUN_LISTEN_HTTP": "127.0.0.1:0", "PURETUN_LISTEN_HTTPS": "",
-		"PURETUN_DATABASE_PATH": "state.db", "PURETUN_HOST_KEY": "host.pem", "PURETUN_LISTEN_ADMIN_SOCKET": "./server.sock",
+		"PURETUN_TCP_POOL_WEB_ONLY_RANGE": "[6000,6099]", "PURETUN_DATABASE_PATH": "state.db", "PURETUN_HOST_KEY": "host.pem", "PURETUN_LISTEN_ADMIN_SOCKET": "./server.sock",
 	} {
 		t.Setenv(key, value)
 	}
@@ -75,7 +75,7 @@ func TestServeM9(t *testing.T) {
 		_ = conn.Close()
 		t.Fatal("空库接受了 SSH 连接")
 	}
-	if err := client.Post("/api/accounts", map[string]any{"Username": "alice", "Password": password}, nil); err != nil {
+	if err := client.Post("/api/users", map[string]any{"Username": "alice", "Password": password}, nil); err != nil {
 		t.Fatal(err)
 	}
 	sshConn, err := ssh.Dial("tcp", sshAddr, sshOptions)
@@ -88,7 +88,7 @@ func TestServeM9(t *testing.T) {
 		t.Fatalf("修改设置未进入待应用状态: %+v %v", update.State, err)
 	}
 	var listed json.RawMessage
-	if err = client.Get("/api/accounts", &listed); err != nil || bytes.Contains(listed, []byte(password)) || bytes.Contains(listed, []byte("argon2id")) {
+	if err = client.Get("/api/users", &listed); err != nil || bytes.Contains(listed, []byte(password)) || bytes.Contains(listed, []byte("argon2id")) {
 		t.Fatalf("用户列表读取失败或泄露凭据: %v", err)
 	}
 	backup, err := filepath.Abs("snapshot.db")

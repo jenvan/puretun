@@ -22,8 +22,8 @@ printf 'APP_SECRET_KEY=%s\n' "$(./bin/puretun generate-key)" > .env  # 仅初次
 服务启动后，在另一个终端创建用户，记下仅展示一次的随机密码；推荐再登记一把具名公钥。
 
 ```bash
-./bin/puretun account add alice --duration 4h --expiry 720h
-./bin/puretun account key add alice --name laptop --key-file ~/.ssh/id_ed25519.pub
+./bin/puretun user add alice --duration 4h --expiry 720h
+./bin/puretun user key add alice --name laptop --key-file ~/.ssh/id_ed25519.pub
 
 # 创建持久映射：HTTP 自动分配固定子域，命令中的端口固定写 0
 ./bin/puretun mapping add alice web --protocol http --target localhost:3000
@@ -33,7 +33,7 @@ ssh -T -i ~/.ssh/id_ed25519 -p 42222 -R mp-kvdqamut82:0:localhost:3000 alice@tun
 # HTTP tunnel: http://alice.tunnel.example.com
 
 # 公网 TCP（auto 随机、fixed 预约；fixed 需先授权端口）
-./bin/puretun account set-port alice 15432
+./bin/puretun user set-port alice 15432
 ./bin/puretun mapping add alice db --protocol tcp --target localhost:5432 --tcp-mode fixed --tcp-port 15432
 ssh -T -i ~/.ssh/id_ed25519 -p 42222 -R <映射ID>:0:localhost:5432 alice@tunnel.example.com
 

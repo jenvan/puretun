@@ -41,6 +41,8 @@ type Options struct {
 	MaxConnections func(user model.User) int
 	// AllowTCP 返回用户是否允许原生公网 TCP 暴露。
 	AllowTCP func(user model.User) bool
+	// AllowEgress 返回用户是否允许 ssh -D 出站代理（需与全局开关同时开启）。
+	AllowEgress func(user model.User) bool
 	// Mapping 按 ID 取持久映射；不存在时返回错误。
 	Mapping func(id string) (*model.Mapping, error)
 
@@ -70,7 +72,8 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, errors.New("sshd: HostKey 必填")
 	}
 	if opts.Registry == nil || opts.Limiter == nil || opts.PasswordAuth == nil || opts.KeyAuth == nil ||
-		opts.UserByUsername == nil || opts.MaxConnections == nil || opts.AllowTCP == nil || opts.Mapping == nil || opts.DefaultTTL == nil {
+		opts.UserByUsername == nil || opts.MaxConnections == nil || opts.AllowTCP == nil || opts.AllowEgress == nil ||
+		opts.Mapping == nil || opts.DefaultTTL == nil {
 		return nil, errors.New("sshd: Registry / Limiter / 认证与用户查询 / Mapping / DefaultTTL 必填")
 	}
 	if opts.Logger == nil {

@@ -17,6 +17,7 @@ type User struct {
 	MaxConnections *int
 	MaxMappings    *int
 	AllowTCP       *bool
+	AllowEgress    *bool
 
 	// TOTP 安全状态；种子仅存密文，不参与 JSON 序列化。
 	TOTPSecret        []byte `json:"-"`

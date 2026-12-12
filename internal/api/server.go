@@ -11,7 +11,10 @@ import (
 	"github.com/jenvan/puretun/internal/auth"
 	"github.com/jenvan/puretun/internal/config"
 	"github.com/jenvan/puretun/internal/model"
+	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	"github.com/jenvan/puretun/internal/service"
+	"github.com/jenvan/puretun/internal/session"
+	"github.com/jenvan/puretun/internal/util/ratelimit"
 )
 
 // Deps 是 Web API 的运行时依赖。
@@ -21,6 +24,16 @@ type Deps struct {
 	Logger       *slog.Logger
 	CookieSecure bool
 	RateLimit    config.RateLimit
+
+	Registry   *session.Registry
+	CertMgr    *httpproxy.CertManager
+	CertConf   func() []httpproxy.CertConfig
+	SSHLimiter interface {
+		Bans() []ratelimit.Ban
+		Unban(string) bool
+	}
+	Version   string
+	BuildTime string
 }
 
 type handler struct {
@@ -70,6 +83,36 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/mappings/{id}/enable", h.withSession(true, h.setMappingEnabled(true)))
 	mux.HandleFunc("POST /api/mappings/{id}/disable", h.withSession(true, h.setMappingEnabled(false)))
 	mux.HandleFunc("GET /authorize", h.authorize)
+
+	// --- 管理面 ---
+	mux.HandleFunc("GET /api/admin/overview", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminOverview(w, r) }))
+	mux.HandleFunc("GET /api/admin/users", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminUsers(w, r) }))
+	mux.HandleFunc("POST /api/admin/users", h.withAdmin(h.adminCreateUser))
+	mux.HandleFunc("PATCH /api/admin/users/{name}", h.withAdmin(h.adminPatchUser))
+	mux.HandleFunc("DELETE /api/admin/users/{name}", h.withAdmin(h.adminDeleteUser))
+	mux.HandleFunc("POST /api/admin/users/{name}/reset-totp", h.withAdmin(h.adminResetTOTP))
+	mux.HandleFunc("GET /api/admin/mappings", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminMappings(w, r) }))
+	mux.HandleFunc("POST /api/admin/mappings/{id}/enable", h.withAdmin(h.adminSetMappingEnabled(true)))
+	mux.HandleFunc("POST /api/admin/mappings/{id}/disable", h.withAdmin(h.adminSetMappingEnabled(false)))
+	mux.HandleFunc("DELETE /api/admin/mappings/{id}", h.withAdmin(h.adminDeleteMapping))
+	mux.HandleFunc("GET /api/admin/connections", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) {
+		h.adminConnections(w, r)
+	}))
+	mux.HandleFunc("DELETE /api/admin/connections/{id}", h.withAdmin(h.adminKickConnection))
+	mux.HandleFunc("POST /api/admin/connections/{id}/extend", h.adminAdjustConnection(true))
+	mux.HandleFunc("POST /api/admin/connections/{id}/shrink", h.adminAdjustConnection(false))
+	mux.HandleFunc("GET /api/admin/history", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminHistory(w, r) }))
+	mux.HandleFunc("GET /api/admin/audit", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminAudit(w, r) }))
+	mux.HandleFunc("GET /api/admin/settings", h.withAdmin(h.adminSettings))
+	mux.HandleFunc("PATCH /api/admin/settings/{key}", h.withAdmin(h.adminPatchSetting))
+	mux.HandleFunc("GET /api/admin/certs", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminCerts(w, r) }))
+	mux.HandleFunc("POST /api/admin/certs/reload", h.withAdmin(h.adminReloadCerts))
+	mux.HandleFunc("GET /api/admin/backups", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminBackups(w, r) }))
+	mux.HandleFunc("POST /api/admin/backups", h.withAdmin(h.adminCreateBackup))
+	mux.HandleFunc("GET /api/admin/rate-limits", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) {
+		h.adminRateLimits(w, r)
+	}))
+	mux.HandleFunc("DELETE /api/admin/rate-limits/{ip}", h.withAdmin(h.adminUnban))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "接口不存在")

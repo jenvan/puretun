@@ -115,6 +115,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			UserByUsername: func(name string) *model.User { return svc.ActiveUser(ctx, name) },
 			MaxConnections: svc.MaxConnections,
 			AllowTCP:       svc.AllowTCP,
+			AllowEgress:    svc.AllowEgress,
 			Mapping: func(id string) (*model.Mapping, error) {
 				m, err := svc.Mapping(ctx, id, "")
 				if err != nil {
@@ -139,6 +140,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		apiHandler := api.NewHandler(api.Deps{
 			Service: svc, Web: webSrc, Logger: logger,
 			CookieSecure: cfg.Listen.HTTPS != "", RateLimit: cfg.RateLimit,
+			Registry: registry, CertMgr: certMgr, CertConf: func() []httpproxy.CertConfig { return certConfigs },
+			SSHLimiter: limiter, Version: Version, BuildTime: BuildTime,
 		})
 		privacy := hostgateway.NewPrivacy(hostgateway.PrivacyDeps{
 			Service: svc, Root: cfg.Domain.Root, Secure: cfg.Listen.HTTPS != "", Logger: logger, Next: router,
@@ -149,7 +152,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("启动 SSH: %w", err)
 		}
 		add(ln, func() error { return ssh.Serve(ctx, ln) })
-		unix := admin.NewServer(cfg.Listen.AdminSocket, admin.NewHandler(admin.Deps{Registry: registry, Service: svc, CertMgr: certMgr, CertConf: func() []httpproxy.CertConfig { return certConfigs }}))
+		unix := admin.NewServer(cfg.Listen.AdminSocket, admin.NewHandler(admin.Deps{Registry: registry, Service: svc, CertMgr: certMgr, CertConf: func() []httpproxy.CertConfig { return certConfigs }, SSHLimiter: limiter}))
 		socket, err := unix.Listen()
 		if err != nil {
 			return err
@@ -172,6 +175,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	registry.SetCloseHook(svc.RecordConnectionClosed)
+	go svc.RunTraffic(ctx)
+	go svc.RunMaintenance(ctx)
 	if token, created, tokenErr := svc.EnsureSetupToken(ctx); tokenErr != nil {
 		return tokenErr
 	} else if created {

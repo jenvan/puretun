@@ -104,7 +104,7 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	id := uuid.NewString()
 	conn := session.NewConnSession(id, username, sshConn.RemoteAddr().String(), duration, func() {
 		s.opts.Logger.Info("会话到期", "conn", id, "username", username)
-		s.opts.Registry.Remove(id)
+		s.opts.Registry.RemoveWithReason(id, "expired")
 	})
 	conn.SetConnCloser(func() error { return sshConn.Close() })
 
@@ -117,7 +117,7 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 
 	state := &connState{server: s, sshConn: sshConn, conn: conn, username: username, bindings: map[string]string{}}
 	go state.serveGlobalRequests(ctx, reqs)
-	go state.serveChannels(chans)
+	go state.serveChannels(ctx, chans)
 
 	go func() {
 		_ = sshConn.Wait()
@@ -127,11 +127,11 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 }
 
 // serveChannels 接受 session / direct-tcpip channel；flush pending 回显消息。
-func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
+func (st *connState) serveChannels(ctx context.Context, chans <-chan ssh.NewChannel) {
 	for newCh := range chans {
 		switch newCh.ChannelType() {
 		case "direct-tcpip":
-			st.handleDirectTCPIP(newCh)
+			st.handleDirectTCPIP(ctx, newCh)
 			continue
 		case "session":
 			// 继续下方 session 处理
@@ -190,9 +190,14 @@ func (st *connState) serveSessionRequests(ch ssh.Channel, reqs <-chan *ssh.Reque
 }
 
 // handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道。
-func (st *connState) handleDirectTCPIP(newCh ssh.NewChannel) {
+func (st *connState) handleDirectTCPIP(ctx context.Context, newCh ssh.NewChannel) {
 	if !st.server.opts.EgressEnabled {
 		_ = newCh.Reject(ssh.Prohibited, "egress disabled")
+		return
+	}
+	entry := st.server.opts.UserByUsername(st.username)
+	if entry == nil || !st.server.opts.AllowEgress(*entry) {
+		_ = newCh.Reject(ssh.Prohibited, "egress not allowed for this user")
 		return
 	}
 	var p tcpproxy.ForwardedTCPIPPayload
@@ -214,7 +219,7 @@ func (st *connState) handleDirectTCPIP(newCh ssh.NewChannel) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	upstream, err := net.DialTimeout("tcp", target, timeout)
+	upstream, err := dialEgress(ctx, host, port, timeout, st.server.opts.EgressDenyPrefixes, 2)
 	if err != nil {
 		st.server.opts.Logger.Info("direct-tcpip 拨号失败", "conn", st.conn.ID, "target", target, "err", err)
 		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())

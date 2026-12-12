@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/jenvan/puretun/internal/model"
@@ -15,6 +16,7 @@ import (
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/util"
+	"github.com/jenvan/puretun/internal/util/ratelimit"
 )
 
 // Deps 汇总 handler 需要的运行时依赖。
@@ -23,6 +25,19 @@ type Deps struct {
 	Service  *service.Service
 	CertMgr  *httpproxy.CertManager // 可为 nil（无 HTTPS）
 	CertConf func() []httpproxy.CertConfig
+	// SSHLimiter 用于本机查看/解除 SSH 鉴权封禁。
+	SSHLimiter interface {
+		Bans() []ratelimit.Ban
+		Unban(string) bool
+	}
+}
+
+// audit 记录本机 CLI 操作；失败不影响业务返回。
+func (d Deps) audit(r *http.Request, action, targetType, targetID string, detail map[string]any) {
+	_ = d.Service.Audit(r.Context(), service.AuditEvent{
+		Actor: "local-cli", Action: action, TargetType: targetType, TargetID: targetID,
+		Outcome: "success", IP: "unix", Detail: detail,
+	})
 }
 
 // NewHandler 注册所有 admin 路由到 mux 并返回。
@@ -30,10 +45,10 @@ func NewHandler(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 
 	// --- Sessions ---
-	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/connections", func(w http.ResponseWriter, _ *http.Request) {
 		respondJSON(w, http.StatusOK, sessionList(deps.Registry))
 	})
-	mux.HandleFunc("GET /api/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		for _, c := range deps.Registry.Snapshot() {
 			if c.ID == id {
@@ -43,14 +58,15 @@ func NewHandler(deps Deps) http.Handler {
 		}
 		http.Error(w, "not found", http.StatusNotFound)
 	})
-	mux.HandleFunc("DELETE /api/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /api/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !deps.Registry.Kick(r.PathValue("id")) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		deps.audit(r, "connection.kick", "connection", r.PathValue("id"), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /api/sessions/{id}/extend", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/connections/{id}/extend", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Delta string }
 		if !decodeJSON(w, r, &req) {
 			return
@@ -67,7 +83,7 @@ func NewHandler(deps Deps) http.Handler {
 		}
 		respondJSON(w, http.StatusOK, map[string]any{"expires_at": expires})
 	})
-	mux.HandleFunc("POST /api/sessions/{id}/reduce", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/connections/{id}/reduce", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Delta string }
 		if !decodeJSON(w, r, &req) {
 			return
@@ -86,14 +102,14 @@ func NewHandler(deps Deps) http.Handler {
 	})
 
 	// --- Users ---
-	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/users", func(w http.ResponseWriter, r *http.Request) {
 		users, err := deps.Service.Users(r.Context())
 		if writeError(w, err) {
 			return
 		}
 		respondJSON(w, http.StatusOK, users)
 	})
-	mux.HandleFunc("POST /api/accounts", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/users", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			model.User
 			Password      string
@@ -106,16 +122,18 @@ func NewHandler(deps Deps) http.Handler {
 		if writeError(w, deps.Service.CreateUser(r.Context(), req.User, req.Password, req.InheritExpiry)) {
 			return
 		}
+		deps.audit(r, "user.create", "user", req.Username, nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("DELETE /api/accounts/{account}", func(w http.ResponseWriter, r *http.Request) {
-		if writeError(w, deps.Service.DeleteUser(r.Context(), r.PathValue("account"))) {
+	mux.HandleFunc("DELETE /api/users/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.DeleteUser(r.Context(), r.PathValue("name"))) {
 			return
 		}
+		deps.audit(r, "user.delete", "user", r.PathValue("name"), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("PATCH /api/accounts/{account}", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("account")
+	mux.HandleFunc("PATCH /api/users/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
 		var patch struct {
 			Duration       *string `json:"duration"`
 			Enabled        *bool   `json:"enabled"`
@@ -125,6 +143,7 @@ func NewHandler(deps Deps) http.Handler {
 			MaxConnections *int    `json:"max_connections"`
 			MaxMappings    *int    `json:"max_mappings"`
 			AllowTCP       *bool   `json:"allow_tcp"`
+			AllowEgress    *bool   `json:"allow_egress"`
 			ResetQuotas    bool    `json:"reset_quotas"`
 		}
 		if !decodeJSON(w, r, &patch) {
@@ -166,23 +185,28 @@ func NewHandler(deps Deps) http.Handler {
 				v := *patch.AllowTCP
 				u.AllowTCP = &v
 			}
+			if patch.AllowEgress != nil {
+				v := *patch.AllowEgress
+				u.AllowEgress = &v
+			}
 			return nil
 		}
 		if writeError(w, deps.Service.EditUser(r.Context(), name, update, patch.Password)) {
 			return
 		}
+		deps.audit(r, "user.update", "user", name, nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// --- SSH keys ---
-	mux.HandleFunc("GET /api/accounts/{account}/keys", func(w http.ResponseWriter, r *http.Request) {
-		keys, err := deps.Service.SSHKeys(r.Context(), r.PathValue("account"))
+	mux.HandleFunc("GET /api/users/{name}/keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, err := deps.Service.SSHKeys(r.Context(), r.PathValue("name"))
 		if writeError(w, err) {
 			return
 		}
 		respondJSON(w, http.StatusOK, keys)
 	})
-	mux.HandleFunc("POST /api/accounts/{account}/keys", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/users/{name}/keys", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Name      string `json:"name"`
 			PublicKey string `json:"public_key"`
@@ -190,23 +214,25 @@ func NewHandler(deps Deps) http.Handler {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		key, err := deps.Service.AddSSHKey(r.Context(), r.PathValue("account"), req.Name, []byte(req.PublicKey))
+		key, err := deps.Service.AddSSHKey(r.Context(), r.PathValue("name"), req.Name, []byte(req.PublicKey))
 		if writeError(w, err) {
 			return
 		}
+		deps.audit(r, "key.add", "user", r.PathValue("name"), map[string]any{"key": req.Name})
 		respondJSON(w, http.StatusCreated, key)
 	})
-	mux.HandleFunc("DELETE /api/accounts/{account}/keys/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if writeError(w, deps.Service.DeleteSSHKey(r.Context(), r.PathValue("account"), r.PathValue("name"))) {
+	mux.HandleFunc("DELETE /api/users/{name}/keys/{key}", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.DeleteSSHKey(r.Context(), r.PathValue("name"), r.PathValue("key"))) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("POST /api/accounts/{account}/totp/reset", func(w http.ResponseWriter, r *http.Request) {
-		if writeError(w, deps.Service.ResetTOTP(r.Context(), r.PathValue("account"))) {
+	mux.HandleFunc("POST /api/users/{name}/totp/reset", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.ResetTOTP(r.Context(), r.PathValue("name"))) {
 			return
 		}
+		deps.audit(r, "user.reset_totp", "user", r.PathValue("name"), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -227,6 +253,7 @@ func NewHandler(deps Deps) http.Handler {
 		if writeError(w, err) {
 			return
 		}
+		deps.audit(r, "mapping.create", "mapping", m.ID, map[string]any{"owner": m.Username, "protocol": m.Protocol})
 		respondJSON(w, http.StatusCreated, m)
 	})
 	mux.HandleFunc("GET /api/mappings/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +272,7 @@ func NewHandler(deps Deps) http.Handler {
 		if writeError(w, err) {
 			return
 		}
+		deps.audit(r, "mapping.update", "mapping", r.PathValue("id"), nil)
 		respondJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("POST /api/mappings/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +280,7 @@ func NewHandler(deps Deps) http.Handler {
 		if writeError(w, err) {
 			return
 		}
+		deps.audit(r, "mapping.enable", "mapping", m.ID, nil)
 		respondJSON(w, http.StatusOK, m)
 	})
 	mux.HandleFunc("POST /api/mappings/{id}/disable", func(w http.ResponseWriter, r *http.Request) {
@@ -259,12 +288,14 @@ func NewHandler(deps Deps) http.Handler {
 		if writeError(w, err) {
 			return
 		}
+		deps.audit(r, "mapping.disable", "mapping", m.ID, nil)
 		respondJSON(w, http.StatusOK, m)
 	})
 	mux.HandleFunc("DELETE /api/mappings/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if writeError(w, deps.Service.DeleteMapping(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"))) {
 			return
 		}
+		deps.audit(r, "mapping.delete", "mapping", r.PathValue("id"), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/mappings/save-temp", func(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +314,50 @@ func NewHandler(deps Deps) http.Handler {
 			return
 		}
 		respondJSON(w, http.StatusCreated, m)
+	})
+
+	// --- 审计、历史、封禁与证书（本机管理） ---
+	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		items, total, err := deps.Service.AuditLogs(r.Context(), repository.AuditFilter{
+			Actor: r.URL.Query().Get("actor"), Action: r.URL.Query().Get("action"),
+			Limit: limit, Offset: offset,
+		})
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"audit": items, "total": total})
+	})
+	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		items, total, err := deps.Service.ConnectionHistory(r.Context(), r.URL.Query().Get("username"), limit, offset)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"history": items, "total": total})
+	})
+	mux.HandleFunc("GET /api/ratelimit", func(w http.ResponseWriter, _ *http.Request) {
+		bans := []ratelimit.Ban{}
+		if deps.SSHLimiter != nil {
+			bans = deps.SSHLimiter.Bans()
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"bans": bans})
+	})
+	mux.HandleFunc("DELETE /api/ratelimit/{ip}", func(w http.ResponseWriter, r *http.Request) {
+		if deps.SSHLimiter != nil {
+			deps.SSHLimiter.Unban(r.PathValue("ip"))
+		}
+		deps.audit(r, "ratelimit.unban", "ip", r.PathValue("ip"), nil)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/certs", func(w http.ResponseWriter, _ *http.Request) {
+		if deps.CertMgr == nil {
+			respondJSON(w, http.StatusOK, map[string]any{"certs": []any{}})
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"certs": deps.CertMgr.List()})
 	})
 
 	// --- 初始化令牌（仅 Unix socket，本地救援用） ---
@@ -316,6 +391,7 @@ func NewHandler(deps Deps) http.Handler {
 		}
 		view, err := deps.Service.UpdateSetting(r.Context(), *req.Revision, r.PathValue("key"), req.Value)
 		if !writeError(w, err) {
+			deps.audit(r, "settings.update", "setting", r.PathValue("key"), nil)
 			respondJSON(w, http.StatusOK, view)
 		}
 	})
@@ -333,6 +409,7 @@ func NewHandler(deps Deps) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		deps.audit(r, "backup.create", "database", filepath.Base(req.Path), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -367,15 +444,17 @@ func NewHandler(deps Deps) http.Handler {
 	})
 
 	// --- Cert ---
-	mux.HandleFunc("POST /api/certs/reload", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /api/certs/reload", func(w http.ResponseWriter, r *http.Request) {
 		if deps.CertMgr == nil {
 			http.Error(w, "TLS not configured", http.StatusNotFound)
 			return
 		}
 		if err := deps.CertMgr.Reload(deps.CertConf()); err != nil {
+			deps.audit(r, "cert.reload", "cert", "", nil)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		deps.audit(r, "cert.reload", "cert", "", nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 

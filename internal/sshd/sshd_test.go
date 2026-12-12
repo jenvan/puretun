@@ -73,16 +73,17 @@ func openWrite(path string) (io.WriteCloser, error) {
 
 // 测试启动框架：返回 server addr + cleanup + 用户/公钥/映射条目（运行时可改）。
 type harness struct {
-	addr     string
-	registry *session.Registry
-	router   *httpproxy.Router
-	users    map[string]*model.User
-	keys     map[string]map[string]bool
-	mappings map[string]*model.Mapping
-	maxConns int
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	done     chan struct{}
+	addr        string
+	registry    *session.Registry
+	router      *httpproxy.Router
+	users       map[string]*model.User
+	keys        map[string]map[string]bool
+	mappings    map[string]*model.Mapping
+	maxConns    int
+	allowEgress bool
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func newHarness(t *testing.T, rl ratelimit.Config) *harness {
@@ -96,14 +97,15 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 		t.Fatalf("hostkey: %v", err)
 	}
 	h := &harness{
-		addr:     freeAddr(t),
-		registry: session.NewRegistry(),
-		router:   httpproxy.NewRouter(),
-		users:    map[string]*model.User{},
-		keys:     map[string]map[string]bool{},
-		mappings: map[string]*model.Mapping{},
-		maxConns: 8,
-		done:     make(chan struct{}),
+		addr:        freeAddr(t),
+		registry:    session.NewRegistry(),
+		router:      httpproxy.NewRouter(),
+		users:       map[string]*model.User{},
+		keys:        map[string]map[string]bool{},
+		mappings:    map[string]*model.Mapping{},
+		maxConns:    8,
+		allowEgress: true,
+		done:        make(chan struct{}),
 	}
 	limiter := ratelimit.New(rl)
 	pool := tcpproxy.New(40000, 40500, []int{80, 443, 8080, 8443})
@@ -144,6 +146,11 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 			return h.maxConns
 		},
 		AllowTCP: func(model.User) bool { return true },
+		AllowEgress: func(model.User) bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.allowEgress
+		},
 		Mapping: func(id string) (*model.Mapping, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -800,5 +807,21 @@ func TestConnectionQuota(t *testing.T) {
 	}
 	if n := h.registry.ConnectionCount("quota"); n != 1 {
 		t.Fatalf("配额应只保留 1 条连接，实际 %d", n)
+	}
+}
+
+func TestDirectTCPIPRequiresUserAuthorization(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.mu.Lock()
+	h.allowEgress = false
+	h.mu.Unlock()
+	h.addUser("no-egress-user", 0)
+	client, err := dialClient(t, h.addr, "no-egress-user")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	if _, err := client.Dial("tcp", "127.0.0.1:1"); err == nil {
+		t.Fatalf("用户未获出站授权时 direct-tcpip 应被拒绝")
 	}
 }

@@ -26,6 +26,8 @@ type Config struct {
 	Egress                 EgressConfig    `yaml:"egress" managed:"true"`
 	AccountDefaults        AccountDefaults `yaml:"account_defaults" managed:"true"`
 	Web                    WebConfig       `yaml:"web" managed:"true"`
+	Retention              Retention       `yaml:"retention" managed:"true"`
+	Traffic                TrafficConfig   `yaml:"traffic" managed:"true"`
 	AssetsBaseURL          string          `yaml:"assets_base_url" managed:"true"`
 	NotificationCredential string          `yaml:"notification_credential" managed:"true" secret:"true"`
 }
@@ -92,6 +94,18 @@ type WebConfig struct {
 	GatewayCodeTTL time.Duration `yaml:"gateway_code_ttl"`
 }
 
+// Retention 控制审计、连接历史与流量汇总的保留天数。
+type Retention struct {
+	AuditDays      int `yaml:"audit_days"`
+	ConnectionDays int `yaml:"connection_days"`
+	TrafficDays    int `yaml:"traffic_days"`
+}
+
+// TrafficConfig 控制流量汇总周期。
+type TrafficConfig struct {
+	FlushInterval time.Duration `yaml:"flush_interval"`
+}
+
 type AccountDefaults struct {
 	DefaultExpiry  time.Duration `yaml:"default_expiry"`  // 新建用户默认有效期；0=永不过期
 	MaxConnections int           `yaml:"max_connections"` // 每用户并发 SSH 连接上限
@@ -114,6 +128,8 @@ func Defaults() Config {
 			SessionTTL: 12 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
 			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
 		},
+		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
+		Traffic:   TrafficConfig{FlushInterval: time.Minute},
 	}
 }
 
@@ -187,6 +203,9 @@ func (c *Config) Validate() error {
 	if c.Web.SessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 ||
 		c.Web.GatewayTTL <= 0 || c.Web.GatewayCodeTTL <= 0 {
 		return errors.New("config: web 的会话、再认证、初始化令牌与网关有效期必须大于零")
+	}
+	if c.Retention.AuditDays < 1 || c.Retention.ConnectionDays < 1 || c.Retention.TrafficDays < 1 || c.Traffic.FlushInterval <= 0 {
+		return errors.New("config: retention 与 traffic.flush_interval 必须大于零")
 	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {

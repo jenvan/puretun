@@ -256,3 +256,12 @@ var (
 	ErrSessionNotFound = errors.New("session: 连接不存在")
 	ErrBindingNotFound = errors.New("session: 隧道不存在")
 )
+
+// TrafficBinding 是流量汇总所需的绑定快照。
+type TrafficBinding struct {
+	BindingID string
+	Username  string
+	MappingID string
+	BytesIn   int64
+	BytesOut  int64
+}

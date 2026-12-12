@@ -23,6 +23,14 @@ type Registry struct {
 	byBinding   map[string]*TunnelBinding
 	logicalMin  int
 	logicalMax  int
+	closeHook   func(conn *ConnSession, reason string, bindings int, bytesIn, bytesOut int64)
+}
+
+// SetCloseHook 注入连接关闭后的历史记录钩子；应在接受连接前调用。
+func (r *Registry) SetCloseHook(h func(conn *ConnSession, reason string, bindings int, bytesIn, bytesOut int64)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closeHook = h
 }
 
 // NewRegistry 构造空注册表；逻辑端口区间默认 [60000, 60999]，可由配置覆盖。
@@ -188,8 +196,11 @@ func (r *Registry) RemoveBinding(connID, bindingID string) error {
 	return nil
 }
 
-// Remove 关闭并移除整条连接；返回是否真正执行了销毁。
-func (r *Registry) Remove(connID string) bool {
+// Remove 关闭并移除整条连接，原因记为断线。
+func (r *Registry) Remove(connID string) bool { return r.RemoveWithReason(connID, "disconnect") }
+
+// RemoveWithReason 关闭并移除整条连接；返回是否真正执行了销毁。
+func (r *Registry) RemoveWithReason(connID, reason string) bool {
 	r.mu.Lock()
 	conn, ok := r.conns[connID]
 	if !ok {
@@ -211,14 +222,21 @@ func (r *Registry) Remove(connID string) bool {
 	for _, b := range bindings {
 		r.detachBindingLocked(b)
 	}
+	hook := r.closeHook
 	r.mu.Unlock()
 
 	conn.stopTimer()
+	var bytesIn, bytesOut int64
 	for _, b := range bindings {
+		bytesIn += b.BytesIn.Load()
+		bytesOut += b.BytesOut.Load()
 		_ = b.Close()
 	}
 	if closer := conn.loadConnCloser(); closer != nil {
 		_ = closer()
+	}
+	if hook != nil {
+		hook(conn, reason, len(bindings), bytesIn, bytesOut)
 	}
 	return true
 }
@@ -244,7 +262,7 @@ func (r *Registry) CloseUser(username string) int {
 	r.mu.RUnlock()
 	n := 0
 	for _, id := range ids {
-		if r.Remove(id) {
+		if r.RemoveWithReason(id, "user_disabled") {
 			n++
 		}
 	}
@@ -263,6 +281,24 @@ func (r *Registry) SetMappingAnonymous(mappingID string, anonymous bool) bool {
 		b.CloseAnonymous()
 	}
 	return true
+}
+
+// BindingsSnapshot 返回全部在线绑定的流量快照，供周期汇总使用。
+func (r *Registry) BindingsSnapshot() []TrafficBinding {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]TrafficBinding, 0, len(r.byBinding))
+	for _, b := range r.byBinding {
+		username := ""
+		if conn, ok := r.conns[b.ConnID]; ok {
+			username = conn.Username
+		}
+		out = append(out, TrafficBinding{
+			BindingID: b.ID, Username: username, MappingID: b.MappingID,
+			BytesIn: b.BytesIn.Load(), BytesOut: b.BytesOut.Load(),
+		})
+	}
+	return out
 }
 
 // MappingBinding 返回映射当前在线绑定快照。
@@ -485,7 +521,7 @@ func (r *Registry) Snapshot() []*ConnSession {
 }
 
 // Kick 通过 connID 立即关闭对应连接。
-func (r *Registry) Kick(connID string) bool { return r.Remove(connID) }
+func (r *Registry) Kick(connID string) bool { return r.RemoveWithReason(connID, "kicked") }
 
 // Extend 把指定连接的剩余时长延长 delta。
 func (r *Registry) Extend(connID string, delta time.Duration) (time.Time, bool) {
@@ -520,7 +556,7 @@ func (r *Registry) adjustDuration(connID string, delta time.Duration) (time.Time
 	}
 	remaining := time.Until(conn.ExpiresAt) + delta
 	if remaining <= 0 {
-		r.Remove(connID)
+		r.RemoveWithReason(connID, "shrunk")
 		return time.Now(), true
 	}
 	return conn.Reschedule(remaining, func() { r.Remove(connID) }), true

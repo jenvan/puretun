@@ -61,9 +61,11 @@ func (h *handler) changePassword(w http.ResponseWriter, r *http.Request, sess mo
 		return
 	}
 	if err := h.Service.ChangePassword(r.Context(), sess.Username, req.CurrentPassword, req.NewPassword, sess.ID); err != nil {
+		h.audit(r, sess.Username, "user.password", "user", sess.Username, "failure", nil)
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "user.password", "user", sess.Username, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -92,6 +94,7 @@ func (h *handler) addKey(w http.ResponseWriter, r *http.Request, sess model.WebS
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "key.add", "user", sess.Username, "success", map[string]any{"key": key.Name})
 	writeJSON(w, http.StatusCreated, key)
 }
 
@@ -103,6 +106,7 @@ func (h *handler) deleteKey(w http.ResponseWriter, r *http.Request, sess model.W
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "key.delete", "user", sess.Username, "success", map[string]any{"key": r.PathValue("name")})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -190,6 +194,7 @@ func (h *handler) totpEnable(w http.ResponseWriter, r *http.Request, sess model.
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "totp.enable", "user", sess.Username, "success", nil)
 	// 权限变化轮换会话标识。
 	rotated, token, err := h.Service.RotateWebSession(r.Context(), sess, model.AuthFull)
 	if err == nil {
@@ -212,6 +217,7 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request, sess model
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "totp.disable", "user", sess.Username, "success", nil)
 	if _, token, err := h.Service.RotateWebSession(r.Context(), sess, model.AuthFull); err == nil {
 		h.setSessionCookie(w, token)
 	}
@@ -233,5 +239,6 @@ func (h *handler) regenerateRecoveryCodes(w http.ResponseWriter, r *http.Request
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "totp.recovery", "user", sess.Username, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes})
 }

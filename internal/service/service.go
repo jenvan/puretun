@@ -70,6 +70,7 @@ type Runtime interface {
 	SetMappingAnonymous(mappingID string, anonymous bool) bool
 	BindingStats(mappingID string) (online bool, bytesIn, bytesOut int64)
 	MappingBinding(mappingID string) (session.BindingView, bool)
+	BindingsSnapshot() []session.TrafficBinding
 }
 
 // VerifyKey 不写入数据库，供离线恢复核对。
@@ -290,6 +291,14 @@ func (s *Service) MaxMappings(u model.User) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current.Config.AccountDefaults.MaxMappings
+}
+
+// AllowEgress 返回用户是否允许出站代理（需全局开关同时开启）。
+func (s *Service) AllowEgress(u model.User) bool {
+	if u.AllowEgress != nil {
+		return *u.AllowEgress
+	}
+	return false
 }
 
 // AllowTCP 返回用户是否允许原生公网 TCP 暴露。
@@ -1445,6 +1454,18 @@ func truncate(s string, n int) string {
 // GatewayTTL 返回子域网关会话有效期。
 func (s *Service) GatewayTTL() time.Duration { return s.webConfigLocked().GatewayTTL }
 
+// MappingCount 返回用户的映射数量。
+func (s *Service) MappingCount(ctx context.Context, username string) (int, error) {
+	return s.store.CountMappings(ctx, username)
+}
+
+// DatabasePath 返回当前数据库路径，供备份入口使用。
+func (s *Service) DatabasePath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.DatabasePath
+}
+
 // MappingStats 返回映射在线状态与绑定累计流量。
 func (s *Service) MappingStats(mappingID string) (online bool, bytesIn, bytesOut int64) {
 	if s.runtime == nil {
@@ -1589,4 +1610,169 @@ func (s *Service) GatewayAccess(ctx context.Context, token string) (model.Mappin
 		return model.Mapping{}, model.User{}, ErrUnauthorized
 	}
 	return m, *user, nil
+}
+
+// --- 审计、连接历史与流量汇总 ---
+
+// AuditEvent 描述一次需要留痕的操作；Detail 入库前会脱敏。
+type AuditEvent struct {
+	Actor      string
+	Action     string
+	TargetType string
+	TargetID   string
+	Outcome    string
+	IP         string
+	Detail     map[string]any
+}
+
+var sensitiveKeys = []string{"password", "secret", "token", "credential", "totp", "recovery", "code"}
+
+func redactDetail(detail map[string]any) string {
+	if len(detail) == 0 {
+		return ""
+	}
+	clean := make(map[string]any, len(detail))
+	for k, v := range detail {
+		lower := strings.ToLower(k)
+		secret := false
+		for _, s := range sensitiveKeys {
+			if strings.Contains(lower, s) {
+				secret = true
+				break
+			}
+		}
+		if secret {
+			clean[k] = "[redacted]"
+			continue
+		}
+		if str, ok := v.(string); ok && len(str) > 512 {
+			v = str[:512]
+		}
+		clean[k] = v
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// Audit 记录一次操作；失败仅返回错误，不影响主流程（调用方自行决定是否忽略）。
+func (s *Service) Audit(ctx context.Context, e AuditEvent) error {
+	if e.Actor == "" {
+		e.Actor = "system"
+	}
+	if e.Outcome == "" {
+		e.Outcome = "success"
+	}
+	return s.store.InsertAudit(ctx, model.AuditLog{
+		At: time.Now().UTC(), Actor: e.Actor, Action: e.Action, TargetType: e.TargetType,
+		TargetID: e.TargetID, Outcome: e.Outcome, IP: e.IP, Detail: redactDetail(e.Detail),
+	})
+}
+
+// AuditLogs 查询审计记录。
+func (s *Service) AuditLogs(ctx context.Context, f repository.AuditFilter) ([]model.AuditLog, int, error) {
+	return s.store.AuditLogs(ctx, f)
+}
+
+// RecordConnectionClosed 写入连接历史（不包含终端内容与目标凭据）。
+func (s *Service) RecordConnectionClosed(conn *session.ConnSession, reason string, bindings int, bytesIn, bytesOut int64) {
+	err := s.store.InsertConnectionHistory(context.Background(), model.ConnectionHistory{
+		ID: conn.ID, Username: conn.Username, RemoteAddr: conn.RemoteAddr,
+		StartedAt: conn.StartedAt, EndedAt: time.Now().UTC(), Reason: reason,
+		Bindings: bindings, BytesIn: bytesIn, BytesOut: bytesOut,
+	})
+	if err != nil {
+		return // 历史记录失败不影响连接关闭
+	}
+}
+
+// ConnectionHistory 查询连接历史。
+func (s *Service) ConnectionHistory(ctx context.Context, username string, limit, offset int) ([]model.ConnectionHistory, int, error) {
+	return s.store.ConnectionHistory(ctx, username, limit, offset)
+}
+
+// TrafficTop 返回指定天数内按用户聚合的流量。
+func (s *Service) TrafficTop(ctx context.Context, days, limit int) ([]model.TrafficDaily, error) {
+	from := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	return s.store.TrafficTop(ctx, from, limit)
+}
+
+// RunTraffic 周期把在线绑定的增量流量写入日汇总，直至 ctx 取消。
+func (s *Service) RunTraffic(ctx context.Context) {
+	last := map[string]session.TrafficBinding{}
+	interval := time.Minute
+	if cfg, err := s.SettingsCached(); err == nil {
+		interval = cfg.Traffic.FlushInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.flushTraffic(last)
+			return
+		case <-ticker.C:
+			s.flushTraffic(last)
+		}
+	}
+}
+
+func (s *Service) flushTraffic(last map[string]session.TrafficBinding) {
+	if s.runtime == nil {
+		return
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	current := s.runtime.BindingsSnapshot()
+	seen := make(map[string]struct{}, len(current))
+	for _, b := range current {
+		seen[b.BindingID] = struct{}{}
+		prev := last[b.BindingID]
+		din, dout := b.BytesIn-prev.BytesIn, b.BytesOut-prev.BytesOut
+		if din < 0 {
+			din = 0
+		}
+		if dout < 0 {
+			dout = 0
+		}
+		if din > 0 || dout > 0 {
+			if err := s.store.UpsertTraffic(context.Background(), day, b.Username, b.MappingID, din, dout); err == nil {
+				last[b.BindingID] = b
+			}
+			continue
+		}
+		last[b.BindingID] = b
+	}
+	for id := range last {
+		if _, ok := seen[id]; !ok {
+			delete(last, id)
+		}
+	}
+}
+
+// RunMaintenance 周期清理超过保留期的审计、连接历史与流量汇总。
+func (s *Service) RunMaintenance(ctx context.Context) {
+	clean := func() {
+		cfg, err := s.SettingsCached()
+		if err != nil {
+			return
+		}
+		now := time.Now().UTC()
+		_ = s.store.CleanupRetention(ctx,
+			now.AddDate(0, 0, -cfg.Retention.AuditDays),
+			now.AddDate(0, 0, -cfg.Retention.ConnectionDays),
+			now.AddDate(0, 0, -cfg.Retention.TrafficDays))
+	}
+	clean()
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			clean()
+		}
+	}
 }

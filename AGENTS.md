@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M12，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web 控制台（初始化、Argon2id 登录、可撤销会话、TOTP/恢复码、映射页面、私有 HTTP 网关、个人中心）。
+当前实现完成 M0–M13，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总）。
 
-M13–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M14–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -16,7 +16,7 @@ M13–M16 待开发，需求与架构以第 3 节文档为准。以下速览描�
 
 - **SSH 接入层**（`internal/sshd`）：用户名走 username 位置，口令与具名公钥认证；`tcpip-forward` 按 `BindAddr` 分流命名映射（`mp-<id>`）、临时 HTTP 与临时 TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
-- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin`）：根域同一监听分发页面、API 与预留 WS；映射子域经私有/匿名网关再反代。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite；Web 远程入口尚未开放。
+- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin`）：根域同一监听分发页面、API、管理后台与预留 WS；映射子域经私有/匿名网关再反代。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite；Web 远程入口尚未开放。
 
 ## 2. 协作规则（项目强制）
 
@@ -97,7 +97,7 @@ make web-dev                 # Vite 开发服务器（127.0.0.1:5173）
 PURETUN_LOG_LEVEL=debug ./bin/puretun serve -c config.yaml
 ```
 
-`serve -c` 指定 YAML 来源，不改变配置优先级；`--web-dev[=URL]` 与 `--web-dir=DIR` 选择前端来源。`settings`、`db`、账号、映射、会话、证书及统计命令见[操作手册](docs/OPERATIONS.md)。
+`serve -c` 指定 YAML 来源，不改变配置优先级；`--web-dev[=URL]` 与 `--web-dir=DIR` 选择前端来源。`settings`、`db`、用户、映射、连接、审计、历史、频控、证书及统计命令见[操作手册](docs/OPERATIONS.md)。
 
 ## 7. 当前仓库结构
 
@@ -110,10 +110,11 @@ cmd/puretun/
     ├── serve.go               # 服务装配（config → sshd / http / tcp / admin）
     ├── init.go                # puretun init 生成默认配置
     ├── logger.go              # slog 日志构造
-    ├── account.go             # account add / list / revoke / set-* / key * / reset-totp
+    ├── user.go                # user add / list / revoke / set-* / key * / reset-totp
     ├── setup.go               # setup-token 一次性管理员令牌
     ├── mapping.go             # mapping add / list / show / update / enable / disable / remove / save
-    ├── session.go             # session list / show / kick / extend / shrink
+    ├── connection.go          # connection list / show / kick / extend / shrink
+    ├── adminops.go            # audit / history / ratelimit 子命令
     ├── storage.go             # settings / db / generate-key
     ├── tls.go                 # 创建 TLS 监听
     └── stats.go               # stats / cert reload
@@ -127,7 +128,7 @@ internal/
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体（user / mapping / ssh_key / web_session）
+├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
@@ -152,7 +153,8 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
 - **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
 - **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
-- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。
+- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
+- **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户/映射/连接/设置/证书/备份/频控复用 service 与 Registry；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
 - **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，公网 TCP 回复预约或池端口，Web-only（SSH/VNC/RDP）回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。

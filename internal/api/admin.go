@@ -1,0 +1,481 @@
+package api
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jenvan/puretun/internal/model"
+	"github.com/jenvan/puretun/internal/repository"
+	"github.com/jenvan/puretun/internal/service"
+	"github.com/jenvan/puretun/internal/session"
+	"github.com/jenvan/puretun/internal/util"
+)
+
+func (h *handler) withAdmin(fn func(http.ResponseWriter, *http.Request, model.WebSession, model.User)) http.HandlerFunc {
+	return h.withSession(true, func(w http.ResponseWriter, r *http.Request, sess model.WebSession, user model.User) {
+		if !user.IsAdmin() {
+			writeError(w, http.StatusForbidden, codeForbidden, "需要管理员权限")
+			return
+		}
+		fn(w, r, sess, user)
+	})
+}
+
+func (h *handler) audit(r *http.Request, actor, action, targetType, targetID, outcome string, detail map[string]any) {
+	_ = h.Service.Audit(r.Context(), service.AuditEvent{
+		Actor: actor, Action: action, TargetType: targetType, TargetID: targetID, Outcome: outcome,
+		IP: clientIP(r), Detail: detail,
+	})
+}
+
+type adminUserView struct {
+	model.User
+	OnlineConnections int `json:"online_connections"`
+	MappingCount      int `json:"mapping_count"`
+}
+
+func (h *handler) adminUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := h.Service.Users(r.Context())
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	out := make([]adminUserView, 0, len(users))
+	for _, u := range users {
+		count, _ := h.Service.MappingCount(r.Context(), u.Username)
+		out = append(out, adminUserView{User: u, OnlineConnections: h.Registry.ConnectionCount(u.Username), MappingCount: count})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
+func (h *handler) adminCreateUser(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	var req struct {
+		model.User
+		Password      string `json:"password"`
+		InheritExpiry bool   `json:"inherit_expiry"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	req.Role = "user"
+	if err := h.Service.CreateUser(r.Context(), req.User, req.Password, req.InheritExpiry); err != nil {
+		h.audit(r, sess.Username, "user.create", "user", req.Username, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "user.create", "user", req.Username, "success", map[string]any{"role": "user"})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminPatchUser(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	name := r.PathValue("name")
+	var patch struct {
+		Duration       *string `json:"duration"`
+		Expiry         *string `json:"expiry"`
+		Enabled        *bool   `json:"enabled"`
+		AllowedPorts   []int   `json:"allowed_ports"`
+		Password       *string `json:"password"`
+		MaxConnections *int    `json:"max_connections"`
+		MaxMappings    *int    `json:"max_mappings"`
+		AllowTCP       *bool   `json:"allow_tcp"`
+		AllowEgress    *bool   `json:"allow_egress"`
+		ResetQuotas    bool    `json:"reset_quotas"`
+	}
+	if !decodeJSON(w, r, &patch) {
+		return
+	}
+	update := func(u *model.User) error {
+		if patch.Duration != nil {
+			d, err := util.ParseDuration(*patch.Duration)
+			if err != nil {
+				return service.ErrInvalid
+			}
+			u.Duration = d
+		}
+		if patch.Expiry != nil {
+			d, err := util.ParseDuration(*patch.Expiry)
+			if err != nil {
+				return service.ErrInvalid
+			}
+			u.Expiry = d
+		}
+		if patch.Enabled != nil {
+			u.Enabled = patch.Enabled
+		}
+		if patch.AllowedPorts != nil {
+			u.AllowedPorts = patch.AllowedPorts
+		}
+		if patch.ResetQuotas {
+			u.MaxConnections, u.MaxMappings, u.AllowTCP = nil, nil, nil
+		}
+		if patch.MaxConnections != nil {
+			v := *patch.MaxConnections
+			u.MaxConnections = &v
+		}
+		if patch.MaxMappings != nil {
+			v := *patch.MaxMappings
+			u.MaxMappings = &v
+		}
+		if patch.AllowTCP != nil {
+			v := *patch.AllowTCP
+			u.AllowTCP = &v
+		}
+		if patch.AllowEgress != nil {
+			v := *patch.AllowEgress
+			u.AllowEgress = &v
+		}
+		return nil
+	}
+	if err := h.Service.EditUser(r.Context(), name, update, patch.Password); err != nil {
+		h.audit(r, sess.Username, "user.update", "user", name, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "user.update", "user", name, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminDeleteUser(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	name := r.PathValue("name")
+	if err := h.Service.DeleteUser(r.Context(), name); err != nil {
+		h.audit(r, sess.Username, "user.delete", "user", name, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "user.delete", "user", name, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	name := r.PathValue("name")
+	if err := h.Service.ResetTOTP(r.Context(), name); err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "user.reset_totp", "user", name, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminMappings(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Service.Mappings(r.Context(), r.URL.Query().Get("username"))
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	cards := make([]mappingCard, 0, len(list))
+	for _, item := range list {
+		cards = append(cards, h.mappingCard(item.Mapping))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mappings": cards})
+}
+
+func (h *handler) adminSetMappingEnabled(enabled bool) func(http.ResponseWriter, *http.Request, model.WebSession, model.User) {
+	return func(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+		id := r.PathValue("id")
+		m, err := h.Service.SetMappingEnabled(r.Context(), id, "", enabled)
+		if err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+		action := "mapping.disable"
+		if enabled {
+			action = "mapping.enable"
+		}
+		h.audit(r, sess.Username, action, "mapping", id, "success", map[string]any{"owner": m.Username})
+		writeJSON(w, http.StatusOK, h.mappingCard(m))
+	}
+}
+
+func (h *handler) adminDeleteMapping(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	id := r.PathValue("id")
+	if err := h.Service.DeleteMapping(r.Context(), id, ""); err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "mapping.delete", "mapping", id, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type adminConnectionView struct {
+	ID         string          `json:"id"`
+	Username   string          `json:"username"`
+	RemoteAddr string          `json:"remote_addr"`
+	StartedAt  time.Time       `json:"started_at"`
+	ExpiresAt  time.Time       `json:"expires_at,omitempty"`
+	Bindings   []adminBindView `json:"bindings"`
+}
+
+type adminBindView struct {
+	ID          string `json:"id"`
+	MappingID   string `json:"mapping_id,omitempty"`
+	Type        string `json:"type"`
+	Protocol    string `json:"protocol"`
+	Subdomain   string `json:"subdomain,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	LogicalPort int    `json:"logical_port,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	BytesIn     int64  `json:"bytes_in"`
+	BytesOut    int64  `json:"bytes_out"`
+}
+
+func buildAdminConnection(s *session.ConnSession) adminConnectionView {
+	binds := s.Bindings()
+	out := adminConnectionView{ID: s.ID, Username: s.Username, RemoteAddr: s.RemoteAddr, StartedAt: s.StartedAt, ExpiresAt: s.ExpiresAt}
+	for _, b := range binds {
+		out.Bindings = append(out.Bindings, adminBindView{
+			ID: b.ID, MappingID: b.MappingID, Type: b.Type.String(), Protocol: b.Protocol,
+			Subdomain: b.Subdomain, Port: b.Port, LogicalPort: b.LogicalPort, Enabled: b.Enabled(),
+			BytesIn: b.BytesIn.Load(), BytesOut: b.BytesOut.Load(),
+		})
+	}
+	return out
+}
+
+func (h *handler) adminConnections(w http.ResponseWriter, _ *http.Request) {
+	snap := h.Registry.Snapshot()
+	out := make([]adminConnectionView, 0, len(snap))
+	for _, s := range snap {
+		out = append(out, buildAdminConnection(s))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
+}
+
+func (h *handler) adminKickConnection(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	id := r.PathValue("id")
+	if !h.Registry.Kick(id) {
+		writeError(w, http.StatusNotFound, codeNotFound, "连接不存在")
+		return
+	}
+	h.audit(r, sess.Username, "connection.kick", "connection", id, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminAdjustConnection(delta bool) http.HandlerFunc {
+	return h.withAdmin(func(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+		var req struct {
+			Duration string `json:"duration"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		d, err := util.ParseDuration(req.Duration)
+		if err != nil || d <= 0 {
+			writeError(w, http.StatusBadRequest, codeInvalidRequest, "时长无效")
+			return
+		}
+		id := r.PathValue("id")
+		var expires time.Time
+		var ok bool
+		action := "connection.extend"
+		if delta {
+			expires, ok = h.Registry.Extend(id, d)
+		} else {
+			expires, ok = h.Registry.Reduce(id, d)
+			action = "connection.shrink"
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, codeNotFound, "连接不存在")
+			return
+		}
+		h.audit(r, sess.Username, action, "connection", id, "success", map[string]any{"duration": req.Duration})
+		writeJSON(w, http.StatusOK, map[string]any{"expires_at": expires})
+	})
+}
+
+func (h *handler) adminHistory(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	items, total, err := h.Service.ConnectionHistory(r.Context(), r.URL.Query().Get("username"), limit, offset)
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"history": items, "total": total})
+}
+
+func (h *handler) adminAudit(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	items, total, err := h.Service.AuditLogs(r.Context(), repository.AuditFilter{
+		Actor: q.Get("actor"), Action: q.Get("action"), TargetType: q.Get("target_type"),
+		Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit": items, "total": total})
+}
+
+func (h *handler) adminSettings(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	view, err := h.Service.Settings(r.Context())
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *handler) adminPatchSetting(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	var req struct {
+		Revision *int64  `json:"revision"`
+		Value    *string `json:"value"`
+		Unset    bool    `json:"unset"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Revision == nil || req.Unset == (req.Value != nil) {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "必须提供 revision 且 value/unset 二选一")
+		return
+	}
+	key := r.PathValue("key")
+	view, err := h.Service.UpdateSetting(r.Context(), *req.Revision, key, req.Value)
+	if err != nil {
+		h.audit(r, sess.Username, "settings.update", "setting", key, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	h.audit(r, sess.Username, "settings.update", "setting", key, "success", map[string]any{"revision": view.Revision})
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *handler) adminCerts(w http.ResponseWriter, _ *http.Request) {
+	if h.CertMgr == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"certs": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"certs": h.CertMgr.List()})
+}
+
+func (h *handler) adminReloadCerts(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	if h.CertMgr == nil {
+		writeError(w, http.StatusNotFound, codeNotFound, "未配置 TLS")
+		return
+	}
+	if err := h.CertMgr.Reload(h.CertConf()); err != nil {
+		h.audit(r, sess.Username, "cert.reload", "cert", "", "failure", nil)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "证书加载失败，已保留旧证书")
+		return
+	}
+	h.audit(r, sess.Username, "cert.reload", "cert", "", "success", nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) adminOverview(w http.ResponseWriter, r *http.Request) {
+	users, err := h.Service.Users(r.Context())
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	snap := h.Registry.Snapshot()
+	onlineUsers := map[string]struct{}{}
+	for _, s := range snap {
+		onlineUsers[s.Username] = struct{}{}
+	}
+	allMappings, _ := h.Service.Mappings(r.Context(), "")
+	onlineMappings := 0
+	for _, m := range allMappings {
+		if m.Online {
+			onlineMappings++
+		}
+	}
+	top, _ := h.Service.TrafficTop(r.Context(), 7, 5)
+	certs := []any{}
+	if h.CertMgr != nil {
+		for _, c := range h.CertMgr.List() {
+			certs = append(certs, c)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"users_total":        len(users),
+		"users_online":       len(onlineUsers),
+		"connections_online": len(snap),
+		"mappings_total":     len(allMappings),
+		"mappings_online":    onlineMappings,
+		"top_users":          top,
+		"certs":              certs,
+		"version":            h.Version,
+		"build_time":         h.BuildTime,
+		"refresh_seconds":    30,
+	})
+}
+
+func (h *handler) adminBackups(w http.ResponseWriter, _ *http.Request) {
+	dir := h.backupDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"backups": []any{}})
+		return
+	}
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".db") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, map[string]any{"name": e.Name(), "size": info.Size(), "created_at": info.ModTime()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": out})
+}
+
+func (h *handler) adminCreateBackup(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	dir := h.backupDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		writeError(w, http.StatusInternalServerError, codeInternal, "无法创建备份目录")
+		return
+	}
+	name := "puretun-" + time.Now().UTC().Format("20060102T150405Z") + ".db"
+	path := filepath.Join(dir, name)
+	if err := h.Service.Backup(r.Context(), path); err != nil {
+		h.audit(r, sess.Username, "backup.create", "database", name, "failure", nil)
+		writeError(w, http.StatusInternalServerError, codeInternal, "备份失败")
+		return
+	}
+	h.audit(r, sess.Username, "backup.create", "database", name, "success", nil)
+	writeJSON(w, http.StatusCreated, map[string]string{"name": name, "path": path})
+}
+
+func (h *handler) backupDir() string {
+	dir := filepath.Dir(h.Service.DatabasePath())
+	if dir == "." || dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "backups")
+}
+
+func (h *handler) adminRateLimits(w http.ResponseWriter, _ *http.Request) {
+	type ban struct {
+		Source    string    `json:"source"`
+		IP        string    `json:"ip"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	out := []ban{}
+	if h.SSHLimiter != nil {
+		for _, b := range h.SSHLimiter.Bans() {
+			out = append(out, ban{Source: "ssh", IP: b.IP, ExpiresAt: b.ExpiresAt})
+		}
+	}
+	for _, b := range h.limit.bans() {
+		out = append(out, ban{Source: "web", IP: b.ip, ExpiresAt: b.expiresAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bans": out})
+}
+
+func (h *handler) adminUnban(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	ip := r.PathValue("ip")
+	if h.SSHLimiter != nil {
+		h.SSHLimiter.Unban(ip)
+	}
+	h.limit.unban(ip)
+	h.audit(r, sess.Username, "ratelimit.unban", "ip", ip, "success", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ip": ip})
+}

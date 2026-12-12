@@ -130,3 +130,36 @@ func trim(w []time.Time, cutoff time.Time) []time.Time {
 	}
 	return w[idx:]
 }
+
+// Ban 是当前封禁项的快照。
+type Ban struct {
+	IP        string    `json:"ip"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Bans 返回尚未过期的封禁列表，供管理员查看。
+func (l *Limiter) Bans() []Ban {
+	if !l.cfg.Enabled {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	out := make([]Ban, 0, len(l.bans))
+	for ip, until := range l.bans {
+		if now.Before(until) {
+			out = append(out, Ban{IP: ip, ExpiresAt: until})
+		}
+	}
+	return out
+}
+
+// Unban 解除指定来源的封禁并清空其窗口；返回是否确实存在封禁。
+func (l *Limiter) Unban(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, existed := l.bans[ip]
+	delete(l.bans, ip)
+	delete(l.windows, ip)
+	return existed
+}

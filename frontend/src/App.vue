@@ -21,6 +21,7 @@ async function signOut() {
           <RouterLink to="/" class="text-base font-semibold tracking-tight">PureTun</RouterLink>
           <nav v-if="signedIn" class="flex items-center gap-1 text-sm">
             <RouterLink class="rounded-md px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" to="/">面板</RouterLink>
+            <RouterLink v-if="state.me?.role === 'admin'" class="rounded-md px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" to="/admin">管理</RouterLink>
             <RouterLink class="rounded-md px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" to="/mappings">映射</RouterLink>
             <RouterLink class="rounded-md px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" to="/settings">个人中心</RouterLink>
           </nav>

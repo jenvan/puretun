@@ -8,12 +8,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var sessionCmd = &cobra.Command{
-	Use:   "session",
-	Short: "在线会话管理",
+var connectionCmd = &cobra.Command{
+	Use:   "connection",
+	Short: "在线连接管理",
 }
 
-type sessionItem struct {
+type connectionItem struct {
 	ID         string `json:"id"`
 	Username   string `json:"username"`
 	RemoteAddr string `json:"remote_addr"`
@@ -33,12 +33,12 @@ type sessionItem struct {
 	} `json:"bindings"`
 }
 
-var sessionListCmd = &cobra.Command{
+var connectionListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "列出在线会话",
+	Short: "列出在线连接",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var sessions []sessionItem
-		if err := adminClient().Get("/api/sessions", &sessions); err != nil {
+		var sessions []connectionItem
+		if err := adminClient().Get("/api/connections", &sessions); err != nil {
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
@@ -51,13 +51,13 @@ var sessionListCmd = &cobra.Command{
 	},
 }
 
-var sessionShowCmd = &cobra.Command{
+var connectionShowCmd = &cobra.Command{
 	Use:   "show <id>",
-	Short: "查看会话详情",
+	Short: "查看连接详情",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var s sessionItem
-		if err := adminClient().Get("/api/sessions/"+args[0], &s); err != nil {
+		var s connectionItem
+		if err := adminClient().Get("/api/connections/"+args[0], &s); err != nil {
 			return err
 		}
 		fmt.Printf("ID: %s\nUsername: %s\nRemote: %s\nStarted: %s\nExpires: %s\n",
@@ -70,36 +70,36 @@ var sessionShowCmd = &cobra.Command{
 	},
 }
 
-var sessionKickCmd = &cobra.Command{
+var connectionKickCmd = &cobra.Command{
 	Use:   "kick <id>",
-	Short: "强制断开会话",
+	Short: "强制断开连接",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Delete("/api/sessions/"+args[0], nil)
+		return adminClient().Delete("/api/connections/"+args[0], nil)
 	},
 }
 
-var sessionExtendCmd = &cobra.Command{
+var connectionExtendCmd = &cobra.Command{
 	Use:   "extend <id> <duration>",
-	Short: "延长会话剩余时长",
+	Short: "延长连接剩余时长",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Post("/api/sessions/"+args[0]+"/extend",
+		return adminClient().Post("/api/connections/"+args[0]+"/extend",
 			map[string]string{"Delta": args[1]}, nil)
 	},
 }
 
-var sessionShrinkCmd = &cobra.Command{
+var connectionShrinkCmd = &cobra.Command{
 	Use:   "shrink <id> <duration>",
-	Short: "缩短会话剩余时长",
+	Short: "缩短连接剩余时长",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Post("/api/sessions/"+args[0]+"/reduce",
+		return adminClient().Post("/api/connections/"+args[0]+"/reduce",
 			map[string]string{"Delta": args[1]}, nil)
 	},
 }
 
 func init() {
-	sessionCmd.AddCommand(sessionListCmd, sessionShowCmd, sessionKickCmd,
-		sessionExtendCmd, sessionShrinkCmd)
+	connectionCmd.AddCommand(connectionListCmd, connectionShowCmd, connectionKickCmd,
+		connectionExtendCmd, connectionShrinkCmd)
 }

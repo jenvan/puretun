@@ -21,17 +21,21 @@ var (
 type Store struct{ DB *sql.DB }
 type rowScanner interface{ Scan(...any) error }
 
-const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp,totp_secret,totp_secret_version,totp_enabled,totp_last_step"
+const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp,allow_egress,totp_secret,totp_secret_version,totp_enabled,totp_last_step"
 
 func scanUser(s rowScanner) (model.User, error) {
 	var u model.User
 	var enabled bool
 	var ports string
 	var created int64
-	var maxConns, maxMaps, allowTCP sql.NullInt64
+	var maxConns, maxMaps, allowTCP, allowEgress sql.NullInt64
 	var secret []byte
-	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP, &secret, &u.TOTPSecretVersion, &u.TOTPEnabled, &u.TOTPLastStep); err != nil {
+	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP, &allowEgress, &secret, &u.TOTPSecretVersion, &u.TOTPEnabled, &u.TOTPLastStep); err != nil {
 		return u, err
+	}
+	if allowEgress.Valid {
+		v := allowEgress.Int64 != 0
+		u.AllowEgress = &v
 	}
 	u.TOTPSecret = secret
 	u.Enabled = &enabled
@@ -101,14 +105,14 @@ func (s Store) PutUser(ctx context.Context, u model.User) error {
 	if len(u.TOTPSecret) > 0 {
 		secret = u.TOTPSecret
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, role=excluded.role, enabled=excluded.enabled,
  duration_ns=excluded.duration_ns, allowed_ports=excluded.allowed_ports, expiry_ns=excluded.expiry_ns, note=excluded.note,
  created_at=excluded.created_at, max_connections=excluded.max_connections, max_mappings=excluded.max_mappings,
- allow_tcp=excluded.allow_tcp, totp_secret=excluded.totp_secret, totp_secret_version=excluded.totp_secret_version,
- totp_enabled=excluded.totp_enabled, totp_last_step=excluded.totp_last_step`,
+ allow_tcp=excluded.allow_tcp, allow_egress=excluded.allow_egress, totp_secret=excluded.totp_secret,
+ totp_secret_version=excluded.totp_secret_version, totp_enabled=excluded.totp_enabled, totp_last_step=excluded.totp_last_step`,
 		u.Username, u.PasswordHash, u.Role, u.IsEnabled(), u.Duration, string(jsonPorts), u.Expiry, u.Note, u.CreatedAt.UnixNano(),
-		nullableInt(u.MaxConnections), nullableInt(u.MaxMappings), nullableBool(u.AllowTCP),
+		nullableInt(u.MaxConnections), nullableInt(u.MaxMappings), nullableBool(u.AllowTCP), nullableBool(u.AllowEgress),
 		secret, u.TOTPSecretVersion, u.TOTPEnabled, u.TOTPLastStep)
 	return err
 }
@@ -702,4 +706,155 @@ func (s Store) ConsumeGatewayCode(ctx context.Context, codeHash string, now time
 		return "", "", "", "", err
 	}
 	return mappingID, username, sessionID, returnPath, tx.Commit()
+}
+
+// --- 审计、连接历史与流量 ---
+
+func (s Store) InsertAudit(ctx context.Context, a model.AuditLog) error {
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO audit_logs(at,actor,action,target_type,target_id,outcome,ip,detail) VALUES(?,?,?,?,?,?,?,?)",
+		a.At.UnixNano(), a.Actor, a.Action, a.TargetType, a.TargetID, a.Outcome, a.IP, a.Detail)
+	return err
+}
+
+type AuditFilter struct {
+	Actor, Action, TargetType string
+	Since, Until              time.Time
+	Limit, Offset             int
+}
+
+func (s Store) AuditLogs(ctx context.Context, f AuditFilter) ([]model.AuditLog, int, error) {
+	where := " WHERE 1=1"
+	args := []any{}
+	if f.Actor != "" {
+		where += " AND actor=?"
+		args = append(args, f.Actor)
+	}
+	if f.Action != "" {
+		where += " AND action=?"
+		args = append(args, f.Action)
+	}
+	if f.TargetType != "" {
+		where += " AND target_type=?"
+		args = append(args, f.TargetType)
+	}
+	if !f.Since.IsZero() {
+		where += " AND at>=?"
+		args = append(args, f.Since.UnixNano())
+	}
+	if !f.Until.IsZero() {
+		where += " AND at<=?"
+		args = append(args, f.Until.UnixNano())
+	}
+	var total int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_logs"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT id,at,actor,action,target_type,target_id,outcome,ip,detail FROM audit_logs"+where+" ORDER BY at DESC,id DESC LIMIT ? OFFSET ?", append(args, limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []model.AuditLog{}
+	for rows.Next() {
+		var a model.AuditLog
+		var at int64
+		if err = rows.Scan(&a.ID, &at, &a.Actor, &a.Action, &a.TargetType, &a.TargetID, &a.Outcome, &a.IP, &a.Detail); err != nil {
+			return nil, 0, err
+		}
+		a.At = time.Unix(0, at).UTC()
+		out = append(out, a)
+	}
+	return out, total, rows.Err()
+}
+
+func (s Store) InsertConnectionHistory(ctx context.Context, h model.ConnectionHistory) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO connection_history(id,username,remote_addr,started_at,ended_at,reason,bindings,bytes_in,bytes_out)
+ VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, h.ID, h.Username, h.RemoteAddr, h.StartedAt.UnixNano(), h.EndedAt.UnixNano(), h.Reason, h.Bindings, h.BytesIn, h.BytesOut)
+	return err
+}
+
+func (s Store) ConnectionHistory(ctx context.Context, username string, limit, offset int) ([]model.ConnectionHistory, int, error) {
+	where := " WHERE 1=1"
+	args := []any{}
+	if username != "" {
+		where += " AND username=?"
+		args = append(args, username)
+	}
+	var total int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM connection_history"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT id,username,remote_addr,started_at,ended_at,reason,bindings,bytes_in,bytes_out FROM connection_history"+where+" ORDER BY ended_at DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []model.ConnectionHistory{}
+	for rows.Next() {
+		var h model.ConnectionHistory
+		var started, ended int64
+		if err = rows.Scan(&h.ID, &h.Username, &h.RemoteAddr, &started, &ended, &h.Reason, &h.Bindings, &h.BytesIn, &h.BytesOut); err != nil {
+			return nil, 0, err
+		}
+		h.StartedAt, h.EndedAt = time.Unix(0, started).UTC(), time.Unix(0, ended).UTC()
+		out = append(out, h)
+	}
+	return out, total, rows.Err()
+}
+
+func (s Store) UpsertTraffic(ctx context.Context, day, username, mappingID string, bytesIn, bytesOut int64) error {
+	if bytesIn == 0 && bytesOut == 0 {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO traffic_daily(day,username,mapping_id,bytes_in,bytes_out) VALUES(?,?,?,?,?)
+ ON CONFLICT(day,username,mapping_id) DO UPDATE SET bytes_in=bytes_in+excluded.bytes_in, bytes_out=bytes_out+excluded.bytes_out`,
+		day, username, mappingID, bytesIn, bytesOut)
+	return err
+}
+
+// TrafficTop 返回自 fromDay（含）以来按用户聚合的流量，用于概览 Top 用户。
+func (s Store) TrafficTop(ctx context.Context, fromDay string, limit int) ([]model.TrafficDaily, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT username, '' AS mapping_id, SUM(bytes_in) AS bytes_in, SUM(bytes_out) AS bytes_out
+ FROM traffic_daily WHERE day>=? GROUP BY username ORDER BY (SUM(bytes_in)+SUM(bytes_out)) DESC LIMIT ?`, fromDay, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.TrafficDaily{}
+	for rows.Next() {
+		var t model.TrafficDaily
+		if err = rows.Scan(&t.Username, &t.MappingID, &t.BytesIn, &t.BytesOut); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CleanupRetention 删除超过保留期的审计、连接历史与流量汇总。
+func (s Store) CleanupRetention(ctx context.Context, auditBefore, connBefore, trafficBefore time.Time) error {
+	if _, err := s.DB.ExecContext(ctx, "DELETE FROM audit_logs WHERE at<?", auditBefore.UnixNano()); err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(ctx, "DELETE FROM connection_history WHERE ended_at<?", connBefore.UnixNano()); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, "DELETE FROM traffic_daily WHERE day<?", trafficBefore.Format("2006-01-02"))
+	return err
 }

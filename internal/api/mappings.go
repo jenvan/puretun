@@ -83,6 +83,7 @@ func (h *handler) createMapping(w http.ResponseWriter, r *http.Request, sess mod
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "mapping.create", "mapping", m.ID, "success", map[string]any{"protocol": m.Protocol})
 	writeJSON(w, http.StatusCreated, h.mappingCard(m))
 }
 
@@ -96,6 +97,7 @@ func (h *handler) updateMapping(w http.ResponseWriter, r *http.Request, sess mod
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "mapping.update", "mapping", r.PathValue("id"), "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mapping":          h.mappingCard(result.Mapping),
 		"restart_required": result.RestartRequired,
@@ -110,6 +112,11 @@ func (h *handler) setMappingEnabled(enabled bool) func(http.ResponseWriter, *htt
 			h.writeServiceError(w, err)
 			return
 		}
+		action := "mapping.disable"
+		if enabled {
+			action = "mapping.enable"
+		}
+		h.audit(r, sess.Username, action, "mapping", m.ID, "success", nil)
 		writeJSON(w, http.StatusOK, h.mappingCard(m))
 	}
 }
@@ -119,6 +126,7 @@ func (h *handler) deleteMapping(w http.ResponseWriter, r *http.Request, sess mod
 		h.writeServiceError(w, err)
 		return
 	}
+	h.audit(r, sess.Username, "mapping.delete", "mapping", r.PathValue("id"), "success", nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

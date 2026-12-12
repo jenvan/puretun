@@ -19,14 +19,20 @@ import (
 	"github.com/jenvan/puretun/internal/database"
 	"github.com/jenvan/puretun/internal/model"
 	"github.com/jenvan/puretun/internal/service"
+	"github.com/jenvan/puretun/internal/session"
 )
 
 const testPassword = "test-long-password-123"
 
-func newTestAPI(t *testing.T, rl config.RateLimit) (*httptest.Server, *service.Service, *database.Database) {
+func newTestAPI(t *testing.T, rl config.RateLimit) (*httptest.Server, *service.Service, *database.Database, *session.Registry) {
+	return newTestAPIWith(t, rl, nil)
+}
+
+func newTestAPIWith(t *testing.T, rl config.RateLimit, mutate func(*Deps)) (*httptest.Server, *service.Service, *database.Database, *session.Registry) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,18 +41,26 @@ func newTestAPI(t *testing.T, rl config.RateLimit) (*httptest.Server, *service.S
 	base.Config.AppSecretKey = auth.GenerateKey()
 	base.Config.Listen.HTTP = "127.0.0.1:0"
 	base.Config.RateLimit = rl
+	base.Config.DatabasePath = dbPath
 	svc, err := service.New(ctx, db.DB, base)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reg := session.NewRegistry()
+	svc.SetRuntime(reg)
+	reg.SetCloseHook(svc.RecordConnectionClosed)
 	if err = svc.Start(ctx, func(config.Config) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	web := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "web-shell") })
-	api := NewHandler(Deps{Service: svc, Web: web, CookieSecure: false, RateLimit: rl})
+	deps := Deps{Service: svc, Web: web, CookieSecure: false, RateLimit: rl, Registry: reg, Version: "test", BuildTime: "now"}
+	if mutate != nil {
+		mutate(&deps)
+	}
+	api := NewHandler(deps)
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	return srv, svc, db
+	return srv, svc, db, reg
 }
 
 func createUser(t *testing.T, svc *service.Service, name string) {
@@ -133,7 +147,7 @@ func setupAdmin(t *testing.T, svc *service.Service) (string, string) {
 }
 
 func TestSetupFlow(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	c := newClient(t, srv.URL)
 	token, _ := setupAdmin(t, svc)
 
@@ -162,7 +176,7 @@ func TestSetupFlow(t *testing.T) {
 }
 
 func TestSetupTokenExpiryAndConcurrency(t *testing.T) {
-	srv, svc, db := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, db, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	token, _ := setupAdmin(t, svc)
 	if _, err := db.Exec("UPDATE setup_tokens SET expires_at=0"); err != nil {
 		t.Fatal(err)
@@ -204,7 +218,7 @@ func TestSetupTokenExpiryAndConcurrency(t *testing.T) {
 }
 
 func TestLoginEnumerationAndCSRF(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	c := newClient(t, srv.URL)
 	_, unknown := c.login("nobody", testPassword)
@@ -233,7 +247,7 @@ func TestLoginEnumerationAndCSRF(t *testing.T) {
 }
 
 func TestRateLimitLogin(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 2, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 2, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	c := newClient(t, srv.URL)
 	for i := 0; i < 2; i++ {
@@ -265,7 +279,7 @@ func enableTOTP(t *testing.T, svc *service.Service, username string) (string, []
 }
 
 func TestTOTPLoginAndReplay(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	code, _ := enableTOTP(t, svc, "alice")
 
@@ -295,7 +309,7 @@ func TestTOTPLoginAndReplay(t *testing.T) {
 }
 
 func TestRecoveryCodeSingleUse(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	_, codes := enableTOTP(t, svc, "alice")
 
@@ -312,7 +326,7 @@ func TestRecoveryCodeSingleUse(t *testing.T) {
 }
 
 func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	c1 := newClient(t, srv.URL)
 	c2 := newClient(t, srv.URL)
@@ -335,7 +349,7 @@ func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
 }
 
 func TestReauthRequiredAndKeys(t *testing.T) {
-	srv, svc, db := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, db, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	c := newClient(t, srv.URL)
 	_, _ = c.login("alice", testPassword)
@@ -360,7 +374,7 @@ func TestReauthRequiredAndKeys(t *testing.T) {
 }
 
 func TestDisabledUserSessionInvalid(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	c := newClient(t, srv.URL)
 	_, _ = c.login("alice", testPassword)
@@ -374,7 +388,7 @@ func TestDisabledUserSessionInvalid(t *testing.T) {
 }
 
 func TestAPINotFoundAndHealth(t *testing.T) {
-	srv, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, _, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	c := newClient(t, srv.URL)
 	if resp, _ := c.do(http.MethodGet, "/api/nope", nil, nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("未知 API 应 404: %d", resp.StatusCode)
@@ -395,7 +409,7 @@ func TestAPINotFoundAndHealth(t *testing.T) {
 }
 
 func TestMappingAPILifecycle(t *testing.T) {
-	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")
 	createUser(t, svc, "bob")
 	c := newClient(t, srv.URL)

@@ -26,9 +26,9 @@ func Execute(template []byte) error {
 func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(accountCmd)
+	rootCmd.AddCommand(userCmd)
 	rootCmd.AddCommand(mappingCmd)
-	rootCmd.AddCommand(sessionCmd)
+	rootCmd.AddCommand(connectionCmd)
 }
 
 var versionCmd = &cobra.Command{

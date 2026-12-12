@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jenvan/puretun/internal/model"
+	"github.com/jenvan/puretun/internal/repository"
 	"github.com/jenvan/puretun/internal/service"
 )
 
@@ -45,6 +46,7 @@ func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.limit.reset("setup:" + ip)
+	h.audit(r, user.Username, "auth.setup", "user", user.Username, "success", nil)
 	h.setSessionCookie(w, token)
 	h.Logger.Info("管理员初始化完成", "username", user.Username, "ip", ip)
 	writeJSON(w, http.StatusCreated, map[string]any{"username": user.Username, "role": "admin", "session_id": sess.ID})
@@ -68,6 +70,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, service.ErrInvalidCredentials):
 			h.limit.fail(key)
+			h.audit(r, strings.TrimSpace(req.Username), "auth.login", "user", strings.TrimSpace(req.Username), "failure", nil)
 			writeError(w, http.StatusUnauthorized, codeInvalidCreds, "用户名或密码错误")
 		case errors.Is(err, service.ErrUnauthorized):
 			h.limit.fail(key)
@@ -79,6 +82,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.limit.reset(key)
+	h.audit(r, user.Username, "auth.login", "user", user.Username, "success", map[string]any{"totp_required": !sess.IsFull()})
 	h.setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username": user.Username, "totp_required": !sess.IsFull(), "session_id": sess.ID,
@@ -114,6 +118,7 @@ func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.Service.VerifySecondFactor(r.Context(), sess.Username, req.Code); err != nil {
 		h.limit.fail(key)
+		h.audit(r, sess.Username, "auth.totp", "user", sess.Username, "failure", nil)
 		writeError(w, http.StatusUnauthorized, codeInvalidTOTP, "验证码无效或已使用")
 		return
 	}
@@ -123,6 +128,7 @@ func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.limit.reset(key)
+	h.audit(r, sess.Username, "auth.totp", "user", sess.Username, "success", nil)
 	h.setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]any{"username": rotated.Username, "session_id": rotated.ID})
 }
@@ -163,6 +169,7 @@ func (h *handler) reauth(w http.ResponseWriter, r *http.Request, sess model.WebS
 		return
 	}
 	h.limit.reset(key)
+	h.audit(r, sess.Username, "auth.reauth", "user", sess.Username, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reauth_at": time.Now().UTC()})
 }
 
@@ -186,6 +193,8 @@ func (h *handler) writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, codeConflict, "尚未启用两步验证")
 	case errors.Is(err, service.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, codeUnauthorized, "会话已失效")
+	case errors.Is(err, repository.ErrConflict):
+		writeError(w, http.StatusConflict, codeConflict, "版本冲突，请刷新后重试")
 	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, codeNotFound, "目标不存在")
 	default:

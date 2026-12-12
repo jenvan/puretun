@@ -1,9 +1,15 @@
 package api
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
+
+type webBan struct {
+	ip        string
+	expiresAt time.Time
+}
 
 // limiter 是按业务键的滑动窗口频控；登录、TOTP 与初始化分别计数。
 type limiter struct {
@@ -70,4 +76,39 @@ func (l *limiter) reset(key string) {
 	defer l.mu.Unlock()
 	delete(l.hits, key)
 	delete(l.banned, key)
+}
+
+// bans 返回 Web 侧当前封禁，按来源 IP 归并。
+func (l *limiter) bans() []webBan {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	out := make([]webBan, 0, len(l.banned))
+	for key, until := range l.banned {
+		if !now.Before(until) {
+			continue
+		}
+		ip := key
+		if parts := strings.SplitN(key, ":", 3); len(parts) >= 2 {
+			ip = parts[1]
+		}
+		out = append(out, webBan{ip: ip, expiresAt: until})
+	}
+	return out
+}
+
+// unban 清除某来源 IP 在全部 Web 业务键上的封禁与计数。
+func (l *limiter) unban(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key := range l.banned {
+		if parts := strings.SplitN(key, ":", 3); len(parts) >= 2 && parts[1] == ip {
+			delete(l.banned, key)
+		}
+	}
+	for key := range l.hits {
+		if parts := strings.SplitN(key, ":", 3); len(parts) >= 2 && parts[1] == ip {
+			delete(l.hits, key)
+		}
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // CertConfig 描述一对证书 / 私钥路径。
@@ -65,6 +66,31 @@ func (m *CertManager) GetCertificate(info *tls.ClientHelloInfo) (*tls.Certificat
 		}
 	}
 	return certs[0], nil
+}
+
+// CertInfo 是已加载证书的公开信息。
+type CertInfo struct {
+	Subject   string    `json:"subject"`
+	Issuer    string    `json:"issuer"`
+	DNSNames  []string  `json:"dns_names"`
+	NotBefore time.Time `json:"not_before"`
+	NotAfter  time.Time `json:"not_after"`
+}
+
+// List 返回当前有效证书信息，供管理端列出到期时间。
+func (m *CertManager) List() []CertInfo {
+	certs := *m.certs.Load()
+	out := make([]CertInfo, 0, len(certs))
+	for _, c := range certs {
+		if c.Leaf == nil {
+			continue
+		}
+		out = append(out, CertInfo{
+			Subject: c.Leaf.Subject.String(), Issuer: c.Leaf.Issuer.String(),
+			DNSNames: c.Leaf.DNSNames, NotBefore: c.Leaf.NotBefore, NotAfter: c.Leaf.NotAfter,
+		})
+	}
+	return out
 }
 
 // TLSConfig 构造供 tls.NewListener 使用的 *tls.Config。
