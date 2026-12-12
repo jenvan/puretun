@@ -1,16 +1,18 @@
 # AGENTS.md
 
-本文件是本仓库唯一的**工作规则**来源，面向所有编码 Agent（Claude Code / Codex / DSH 等）。通用协作准则继承全局 `~/.agents/AGENTS.md`（由 `~/.agents/sync-agents.sh` 分发）；项目需求、架构、变更历史**不在本文件重复**，见第 3 节文档地图。
+本文件是本仓库唯一的**工作规则**来源，面向所有编码 Agent（Claude Code / Codex / DSH 等）。同一环境存在全局 `~/.agents/AGENTS.md` 时一并遵循（由 `~/.agents/sync-agents.sh` 分发）。仓库内应保留开发所需的项目约定，其他同事或 Agent 可从本文件和第 3 节文档地图开始工作。
 
 ## 1. 项目速览
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-功能已完整（M0–M8）：SSH 接入、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、账号管理、Admin CLI、鉴权频控、证书热加载。
+当前实现完成 M0–M8，功能包括 SSH 接入、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、账号管理、Admin CLI、鉴权频控、证书热加载。
 
-默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
+Web 应用升级目标已形成文档，M9–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
-架构速览（细节见 `docs/TAD.md` §1–§4）：
+当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
+
+当前架构速览（目标架构见 `docs/TAD.md`）：
 
 - **SSH 接入层**（`internal/sshd`）：账号走 username 位置；`tcpip-forward` 按 `BindAddr`/`BindPort` 分流 HTTP / TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
@@ -32,6 +34,7 @@
 | 工作规则 | `AGENTS.md` | 本文件：协作规则、开发命令、仓库结构、实现约束 |
 | 需求 | [`docs/PRD.md`](docs/PRD.md) | 产品定位与编号化需求（R-01 起） |
 | 架构 | [`docs/TAD.md`](docs/TAD.md) | 架构总览、模块划分、数据结构、关键流程、配置示例 |
+| 资源评估 | [`docs/ASSETS.md`](docs/ASSETS.md) | 远程前端资源体积、测量口径、内嵌与镜像交付约束 |
 | 编码计划 | [`docs/CODING_PLAN.md`](docs/CODING_PLAN.md) | 里程碑历史与测试策略 |
 | 操作手册 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | CLI 子命令与参数、客户端 OpenSSH 用法 |
 | 变更历史 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 所有代码相关变更的动机与影响面 |
@@ -39,6 +42,7 @@
 
 - 各文档各司其职：跨文档只做链接与一句话摘要，**不复制正文**。
 - 行为或选型变化必须同步更新对应文档章节，禁止只改一边造成分裂。
+- 开发交接按 [CODING_PLAN §4](docs/CODING_PLAN.md#4-开发交接与任务指派) 执行，使用其中的需求覆盖表、阶段依赖和待验证事项。README、OPERATIONS 及本文件标明的当前基线随阶段完成更新。
 
 ## 4. 文档更新决策
 
@@ -58,12 +62,14 @@
 ```
 ## [YYYY-MM-DD] 简述
 
+条目包含 Added / Changed / Fixed / Removed 中适用的类型及关联需求编号。
+
 ### 动机
 ### 变更清单
 ### 影响面
 ```
 
-## 6. 开发命令
+## 6. 当前开发命令
 
 > 模块路径 `github.com/jenvan/puretun`。新增构建 / 测试入口时同步更新本节。
 
@@ -88,7 +94,7 @@ make run                     # 用 configs/puretun.yaml 启动
 
 账号 / 会话 / 证书 / 统计子命令清单见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
 
-## 7. 仓库结构
+## 7. 当前仓库结构
 
 ```
 cmd/puretun/
@@ -121,22 +127,24 @@ Makefile                       # build / build-linux / test / vet / run / clean
 
 ## 8. 实现约束（改动前必读）
 
-- **零客户端**：所有协商必须能用标准 OpenSSH 表达——账号走鉴权阶段 username 位置，资源类型走 `tcpip-forward` 的 `BindAddr`（`"http"/"https"` 触发 HTTP 模式）与 `BindPort`。不要发明需要自定义客户端才能发出的扩展请求。
-- **会话请求策略**：session channel 只为 stderr 回显与保活存在——`pty-req` / `exec` 一律拒绝，`shell` 回成功但不提供 I/O（客户端 `-t` / `-tt` 会因 pty 失败而退出，需 `-T` / `-N`）；改这里需同步 PRD R-21、TAD §4.1/§8。
-- **HTTP 模式不做应用层解析**：只按 `Host` 头路由，body / header 透传；WebSocket / SSE / Upgrade 依赖 `httputil.ReverseProxy` 自动透传，不要手写转发。
-- **双层会话模型**：一条 SSH 连接 = 一个 `ConnSession`（账号 / sshConn / 到期定时器），其下可挂多个 `TunnelBinding`（子域 / 端口 / listener / 流量）。`ConnSession.Close()` 必须幂等，到期 / kick / 客户端断开三条路径都收敛到它。
-- **账号与端口**：一个账号同时只允许一条 SSH 连接（R-02）；`BindPort=0` 一律走全局端口池随机并忽略 `AllowedPorts`，非 0 必须命中账号 `AllowedPorts`。
-- **配置 = 唯一可信源**：所有可变状态（账号、时长、到期、证书路径）落在单个 YAML，**不引入数据库**；写入用 tmp + rename + 进程内 mutex，写完立即热加载；会话状态纯内存、不持久化。
-- **配置优先级**：`serve` CLI flag > YAML > 内置默认，新增配置项必须同时支持这三层。
-- **并发模型**：每条 SSH 连接、每个外部连接各一个 goroutine，`context.Context` 统一生命周期；注册表读多写少用 `sync.RWMutex`。
-- **鉴权与安全**：频控在 `PasswordCallback` 之前按来源 IP 滑动窗口计数并短暂封禁；密码只落 `sha256` hash，明文仅创建/改密时打印一次；管理面 token 与业务账号完全隔离，HTTP 管理 API 默认关闭，Unix socket 权限 `0600`。
-- **egress（`ssh -D`）**：`direct-tcpip` 受 `egress.enabled`、`egress.dial_timeout`、`egress.deny_cidrs`（防 SSRF）约束，流量计入该连接的聚合 egress binding。
+目标规则在对应里程碑实施时生效，交付顺序见 [CODING_PLAN](docs/CODING_PLAN.md)。现有行为及调用约束按代码核对，涉及替换的设计见 [TAD](docs/TAD.md)。
+
+- **标准 OpenSSH**。隧道协商通过 username、`tcpip-forward` 和 `forwarded-tcpip` 表达，命名映射语法先经真实客户端验证。服务端只能获得 BindAddr/BindPort，类型推荐依据用户声明的目标。
+- **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
+- **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。新增私有访问授权时隔离网关 cookie 与内部身份头，保留应用所需业务数据。
+- **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
+- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。
+- **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
+- **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
+- **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。
+- **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 
 ## 9. 技术栈与依赖
 
-- Go 1.25（见 `go.mod`），产物为单二进制。
+- 当前 Go 1.25.5（见 `go.mod`），产物为单二进制。
 - `golang.org/x/crypto/ssh`：SSH 服务端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- 新增依赖或替换选型必须写回本节与 `docs/TAD.md`。
+- 计划引入 SQLite、Vue 3 / TypeScript / Vite 与远程前端库，选型和交付见 `docs/TAD.md` 与 `docs/ASSETS.md`，对应依赖待实施阶段加入。
+- 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查
 

@@ -1,5 +1,7 @@
 # PureTun 操作手册
 
+> 本手册对应当前 M0–M8 实现，包括现有 YAML、CLI 参数和认证行为。Web、SQLite 与多用户升级按 [PRD](PRD.md)、[TAD](TAD.md) 和 [编码计划](CODING_PLAN.md) 分阶段开发，届时逐项更新操作步骤。开发任务按 [编码计划的交接约定](CODING_PLAN.md#4-开发交接与任务指派) 指派，目标配置与认证行为以 PRD/TAD 为准。
+
 本手册面向**运维 / 使用者**，覆盖 PureTun 的部署、配置、CLI 子命令与客户端使用。面向开发的架构细节见 `TAD.md`，需求清单见 `PRD.md`。
 
 ## 目录

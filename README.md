@@ -1,5 +1,7 @@
 # PureTun（纯洞）
 
+> 本文描述当前 M0–M8 实现与操作。2026-12-12 已整理 Web 应用升级方案，M9–M16 待开发，目标需求见 [PRD](docs/PRD.md)，技术方案见 [TAD](docs/TAD.md)，交付顺序及开发交接见 [编码计划](docs/CODING_PLAN.md#4-开发交接与任务指派)。正文中的开放模式、YAML 账号和现有监听参数属于当前基线，目标升级以 PRD/TAD 为准。
+
 零客户端 SSH 内网穿透服务。用户只需系统自带的 `ssh` 命令，无需安装任何客户端二进制。
 
 ## 特性
@@ -240,5 +242,6 @@ docker run -d \
 - [产品需求（PRD）](docs/PRD.md)：产品定位与编号化需求清单
 - [技术架构（TAD）](docs/TAD.md)：模块职责、关键流程、配置示例
 - [编码计划（CODING_PLAN）](docs/CODING_PLAN.md)：里程碑式编码计划与测试策略
+- [资源评估（ASSETS）](docs/ASSETS.md)：ghostty-web、noVNC、IronRDP 体积与交付方案
 - [操作手册（OPERATIONS）](docs/OPERATIONS.md)：CLI 子命令与参数文档、客户端使用
 - [变更日志（CHANGELOG）](docs/CHANGELOG.md)：所有代码相关变更追溯

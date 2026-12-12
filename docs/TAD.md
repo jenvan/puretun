@@ -1,319 +1,266 @@
 # PureTun 技术架构文档（TAD）
 
-## 1. 架构总览
+**2026-12-12 已批准的目标架构，M9–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
-```
-                     ┌──────────────────────────────────────────┐
-  外部用户 (HTTP/S) ─▶│ :80/:443  HTTP 反向代理（按 Host 路由）   │
-                     └────────────────┬─────────────────────────┘
-                                      │
-  外部用户 (TCP)  ──▶ :动态端口 ─────┤   会话注册表
-                                      │   (sessionID ⇄ subdomain/port,
-                                      │    account, channel, traffic, expiresAt)
-  ssh -R 客户端  ──▶ :22  SSH 服务 ──┘
-                     (account 鉴权 + tcpip-forward 处理)
+## 1. 当前基线与演进边界
 
-  ssh -D 客户端  ──▶ SSH 服务 ──▶ 目标公网（SOCKS 出站代理 / direct-tcpip）
+当前 M0–M8 使用 Go、标准 OpenSSH 反向转发、内存连接注册表、YAML 账号配置、本机 Unix socket CLI，以及可选的 HTTP 管理 API。默认 SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、socket `/tmp/puretun.sock`。实际命令和旧配置见[操作手册](OPERATIONS.md)。
 
-  CLI / HTTP API ──▶ Unix Socket / :管理端口 ──▶ 同一组 Handler
-```
+目标引入 SQLite、多用户多连接、持久映射、统一业务服务、Web/PWA 与浏览器远程访问。旧实现的一账号一连接、SHA-256 密码、空账号开放模式、可变业务状态写 YAML 和 CLI 配置最高优先级，随对应里程碑直接替换。项目处于开发阶段，删除失效字段、路径和分支。若开发前确认存在需要保留的数据，另行确定一次性离线导入步骤。
 
-单进程 Go 程序，对外暴露 5 类监听：SSH (默认 :42222)、HTTP (:80)、HTTPS (:443)、TCP 动态池（默认 [40000, 42222]）、管理 API（Unix socket + 可选 HTTP）。
+xtun 提供面板交互、远程前端与 RDP 协议实现参考。PureTun 的远程连接建立在现有 SSH 反向通道上，保持标准 OpenSSH 接入。参考范围限于本需求涉及的 Web 功能，按 PRD 范围实施。
 
-## 2. 模块划分
+## 2. 架构与技术选型
 
-| 包路径 | 职责 |
-|--------|------|
-| `cmd/puretun` | 主入口；CLI 解析；区分 `serve` / `init` 与客户端子命令 |
-| `internal/config` | YAML 加载（无文件时 fallback 默认值）、原子写、字段校验、默认值填充 |
-| `internal/sshd` | SSH 服务端、账号认证、`tcpip-forward` 处理、`forwarded-tcpip` 桥接、`direct-tcpip` 出站代理 |
-| `internal/proxy/http` | 80/443 监听、`CertManager`（SNI 多证 + 热加载）、Host 路由 |
-| `internal/proxy/tcp` | 端口池、TCP 监听器生命周期 |
-| `internal/session` | `AccountEntry` / `ConnSession` / `TunnelBinding` / `Registry` 定时器 |
-| `internal/admin` | CLI ↔ daemon RPC（Unix socket）、HTTP API、handler 复用 |
-| `internal/util` | 子域生成器、滑动窗口频控 |
-
-## 3. 核心数据结构
-
-一条 SSH 连接（一次账号鉴权）下可承载多个 `tcpip-forward` 隧道（R-24），故模型拆为 `ConnSession`（连接级）+ `TunnelBinding`（隧道级）两层。
-
-```go
-type AccountEntry struct {
-    Account        string        `yaml:"account"`         // SSH 登录用户名（唯一）
-    ValueHash      string        `yaml:"value_hash"`      // sha256(明文密码) hex
-    Enabled        *bool         `yaml:"enabled"`         // nil 视为 true
-    Duration       time.Duration `yaml:"duration"`        // 0 = 不过期；覆盖全局默认
-    FixedSubdomain string        `yaml:"fixed_subdomain"` // 空 = 随机分配
-    AllowedPorts   []int         `yaml:"allowed_ports"`   // 允许客户端使用的 TCP 端口列表
-    Expiry         time.Duration `yaml:"expiry"`          // 账号有效期；0 = 永不过期
-    Note           string        `yaml:"note"`
-    CreatedAt      time.Time     `yaml:"created_at"`
-}
-
-type ConnSession struct {
-    ID         string
-    Account    string             // 登录账号名
-    RemoteAddr string
-    StartedAt  time.Time
-    ExpiresAt  time.Time          // 零值 = 不过期；作用于整条 SSH 连接
-    sshConn    ssh.Conn
-    cancel     context.CancelFunc
-    timer      *time.Timer
-    bindings   []*TunnelBinding   // 该连接持有的所有隧道
-    mu         sync.Mutex         // 保护 bindings 与 Close 幂等
-}
-
-type TunnelBinding struct {
-    ID        string
-    ConnID    string
-    Type      TunnelType          // HTTP | TCP | Egress
-    Subdomain string              // HTTP 模式
-    Port      int                 // TCP 模式
-    BytesIn   atomic.Int64
-    BytesOut  atomic.Int64
-    listener  net.Listener        // 仅 TCP 模式持有
-}
-
-type Registry struct {
-    mu          sync.RWMutex
-    conns       map[string]*ConnSession
-    byAccount   map[string]*ConnSession   // 一账号一连接（R-02）
-    bySubdomain map[string]*TunnelBinding // 全局唯一
-    byPort      map[int]*TunnelBinding    // 全局唯一
-}
+```mermaid
+flowchart TB
+    Browser[浏览器 / PWA] --> Web[统一 Web 入口]
+    Web --> API[认证 / API / WebSocket / webhook]
+    Web --> Static[前端资源 / SPA 路由]
+    Web --> HTTP[子域 HTTP 访问网关]
+    CLI[本机 CLI] --> Socket[Unix socket]
+    API --> Service[业务服务层]
+    Socket --> Service
+    Service --> DB[(SQLite)]
+    Service --> Runtime[连接 / 绑定 / 远程会话注册表]
+    SSHClient[标准 OpenSSH 客户端] --> SSHD[SSH 接入]
+    SSHD --> Service
+    SSHD --> Runtime
+    HTTP --> Runtime
+    API --> Remote[SSH / VNC / RDP 适配器]
+    Remote --> Runtime
+    Runtime --> Channel[forwarded-tcpip 反向通道]
+    Channel --> SSHClient
+    SSHClient --> Target[用户内网目标服务]
 ```
 
-`ConnSession.Close()` 必须幂等：停定时器 → 关闭所有 binding 的 listener → 关闭 sshConn → 从注册表所有索引中摘除 binding 与 conn。所有清理路径（到期、kick、客户端断开）汇总到此函数。
+| 层次 | 选型与职责 |
+|---|---|
+| 服务端 | Go、`net/http`、`httputil.ReverseProxy`、`golang.org/x/crypto/ssh`，沿用现有生命周期与代理逻辑 |
+| 业务服务 | 身份、用户、映射、连接、设置、证书、统计和审计，Web 与 CLI 共用 |
+| 数据层 | `database/sql` + `modernc.org/sqlite` + 有版本迁移，SQL repository，保持纯 Go 构建 |
+| 前端 | Vue 3 + TypeScript + Vite + Tailwind CSS + shadcn-vue，Lucide 图标，路由级分包 |
+| 发行 | 构建时生成前端及预压缩资源，Go embed 单二进制，仓库忽略 dist |
+| 浏览器远程 | ghostty-web 终端、noVNC、IronRDP WASM，版本和资源规则见[资源评估](ASSETS.md) |
 
-## 4. 关键流程
+映射编辑、管理员表格、终端状态与 PWA 共用前端状态和组件，采用 Vue SPA。生产同一服务的一个 Web 端口承载页面、API、WebSocket 和 webhook。SSH 监听与用户授权的公网 TCP 端口独立。生产可在外部反向代理统一 TLS，也可由服务端在该 Web 监听上终止 TLS，不要求为页面另开端口。
 
-### 4.1 SSH 鉴权与连接建立
+### 目标目录
 
-1. **频控前置**：连接到达 sshd 监听端口，先经 `internal/util/ratelimit` 检查 IP 是否在封禁期内（R-23）。
-2. **`PublicKeyCallback`**：一律返回失败，强制客户端回退到 password 认证。
-3. **`PasswordCallback`**：从 `conn.User()` 取账号名，从 password 字段取明文密码：
-   - 频控计数 +1。
-   - **空账号列表 = 开放模式**：任意账号密码均通过（方便本地开发）。
-   - 否则查找账号：`AccountAuth(account, password)` 校验 `enabled / sha256(password)==value_hash / !IsExpired()`。
-   - 该账号已有在线 `ConnSession` → 拒绝（R-02）。
-   - 通过则记录账号上下文（通过 `Permissions.Extensions["puretun-account"]`）。
-4. **不注册** `KeyboardInteractiveCallback`，避免协议层探测。
-5. 连接握手完成后，通过 `AccountByName(account)` 查找账号配置（不再校验密码），创建 `ConnSession`，计算 `ExpiresAt = now + (account.Duration or globalDefault)`，启动 `time.AfterFunc` 关闭整条 sshConn。
-6. 拒绝该连接发起的 `pty-req` / `exec` 等交互式请求，但**接受 session channel 与空 `shell` 请求**（不提供 I/O，仅用于 stderr 回显并让客户端保持连接，R-21）；监听 stdin 的 0x03/0x04 字节，触发整条连接关闭以支持 Ctrl+C / Ctrl+D。
-
-### 4.2 隧道建立（每个 tcpip-forward）
-
-1. 客户端发送 `tcpip-forward` 全局请求：`{BindAddr, BindPort}`。
-2. **HTTP 模式判定**：
-   - 优先：`BindAddr == "http"` 或 `BindAddr == "https"` → HTTP 模式（支持 `ssh -R http:0:...` / `ssh -R https:0:...` 语法）
-   - 兼容：`BindPort` 命中 `listen.http` 或 `listen.https` 的端口号 → HTTP 模式
-3. **HTTP 模式**：
-   - 分配随机子域（或使用 账号的 `FixedSubdomain`）
-   - 注册到 `httpproxy.Router`，DialFunc 中每次外部请求到达时 `OpenChannel("forwarded-tcpip", payload)` 建立通道
-   - **关键**：`forwarded-tcpip` payload 的 `ConnectedAddr` 使用客户端原始 `BindAddr`（"http" 或 "https"），`ConnectedPort` 使用服务端实际监听端口（80 或 443），确保 OpenSSH 客户端转发表匹配成功
-   - Reply 返回实际监听端口（80 或 443），客户端打印 "Allocated port X"
-   - 通过 session channel stderr 输出 `HTTP tunnel: http://subdomain.example.com`
-4. **TCP 模式**：
-   - 从端口池分配（`BindPort=0` 走全局池随机，`BindPort!=0` 需在 账号 `AllowedPorts` 内）
-   - `net.Listen` 启动监听器，每个外部连接触发回调 → `OpenChannel("forwarded-tcpip", payload)` → 双向 `io.Copy`
-   - **关键**：`forwarded-tcpip` payload 的 `ConnectedAddr` 使用客户端原始 `BindAddr`（如 "tcp" 或 "localhost"），`ConnectedPort` 使用分配的实际端口
-   - Reply 返回分配的端口号
-   - 通过 session channel stderr 输出 `TCP tunnel: example.com:port`
-5. 创建 `TunnelBinding` 注册到 `Registry`，关联到当前 `ConnSession`。
-6. 任一资源分配失败 → reply `false`，回滚已分配资源。
-
-### 4.3 HTTP / HTTPS 请求转发
-
-**TLS 在服务端终止，客户端只需提供本地明文 HTTP 服务**（R-06）。80 与 443 共用同一套 L7 反代：
-
-1. 80 监听器：明文 HTTP；443 监听器：外层套 `crypto/tls`，按 SNI 选证书。
-2. `httputil.ReverseProxy` + 自定义 `Director`：取 `r.Host` → 注册表查 `bySubdomain` → 拿到对应 `TunnelBinding` 与 `ConnSession`。
-3. `Transport.DialContext` 自定义为 `ssh.Conn.OpenChannel("forwarded-tcpip", payload)`，把 SSH 通道当 `net.Conn` 用。
-4. WebSocket / SSE / `Upgrade` 由 `ReverseProxy` 自动透传（Go 1.20+ 支持）。
-5. 字节计入 `TunnelBinding.BytesIn/Out`。
-6. 客户端 → 服务端段保留 HTTPS / HTTP/2，服务端 → 客户端段降级为明文 HTTP/1.1（这是与 ngrok 一致的标准模型）。
-
-### 4.4 TCP 转发
-
-1. 动态/固定端口监听器 `Accept` 新连接。
-2. 每个外部连接发起 `OpenChannel("forwarded-tcpip", payload)` 并双向 `io.Copy`，支持 half-close。
-3. 字节计入 `TunnelBinding.BytesIn/Out`。
-
-### 4.4.1 SOCKS 出站代理（direct-tcpip）
-
-`ssh -D` 动态转发在客户端本地起 SOCKS5，每次代理请求触发服务端收到 `direct-tcpip` channel（RFC 4254 §7.2，payload 与 `forwarded-tcpip` 同构，含目标 `host/port` 与 originator）：
-
-1. `serveChannels` 分发 `direct-tcpip` 分支（区别于 `session`）。
-2. 校验 `egress.enabled`：关闭则 `ssh.Prohibited` 拒绝（"administratively prohibited"）。
-3. 解析目标 `host:port` → 若命中 `egress.deny_cidrs`（先 `LookupIP` 再前缀匹配）则在拨号前 `Prohibited` 拒绝。
-4. `net.DialTimeout("tcp", target, egress.dial_timeout)` 拨号目标；失败 `ConnectionFailed`。
-5. `Accept` 通道 → 复用 `tcpproxy.Forward` 双向 `io.Copy`（half-close）。
-6. 流量计入当前连接唯一一条聚合 `egress` TunnelBinding（懒创建，`getEgressBinding`），`session show` / `stats` 可见。
-
-`egress` 隧道不占用端口/子域，无索引冲突；生命周期随 SSH 连接结束由 `ConnSession.Close()` 一并清理。
-
-### 4.5 时长控制
-
-- 全局默认在 YAML 中：`session.default_duration: 2h`。
-- 账号级覆盖：`accounts[*].duration: 4h`（`0` 不过期）。
-- 优先级：`account.duration > global.default`。
-- 定时器作用于整条 `ConnSession`（含其所有 binding）；CLI/API 修改账号 duration 仅影响新建连接。
-- 续期 / 缩短：调整定时器与 `ExpiresAt`，作用于在线连接。
-- 账号有效期（`Expiry`）独立于会话时长：每次连接前校验 `time.Since(CreatedAt) > Expiry`，过期账号无法再次登录但已建立连接不强制断开。
-
-### 4.6 资源释放
-
-`ConnSession.Close()` 幂等执行：
-1. CAS 进入 closing 状态，第二次调用直接 return。
-2. 停止定时器。
-3. 遍历 `bindings`：关闭 listener（TCP）、从 `bySubdomain/byPort` 摘除。
-4. 关闭 sshConn，触发 in-flight `forwarded-tcpip` 通道收尾（half-close + 等待 `io.Copy` 退出）。
-5. 从 `conns / byAccount` 摘除，释放账号独占。
-
-到期、`session kick`、客户端主动断开 三路径均收敛到此函数。
-
-## 5. 配置文件示例
-
-```yaml
-# /etc/puretun/config.yaml（可由 `puretun init` 生成）
-listen:
-  ssh: ":42222"
-  http: ":80"
-  https: ":443"
-  admin_socket: "/tmp/puretun.sock"   # 默认开发友好；生产建议 /run/puretun/puretun.sock
-
-host_key: "/tmp/puretun_host_ed25519"  # 首次启动自动生成
-
-domain:
-  root: "tunnel.example.com"
-  subdomain_length: 7
-
-# 客户端 BindPort 命中 listen.http / listen.https 解析端口 → HTTP 模式（R-03）。
-# tcp_pool.exclude 是普通用户自动分配的排除项；账号 AllowedPorts 不受此约束。
-
-tcp_pool:
-  range: [40000, 42222]
-  exclude: []
-
-tls:
-  certs:
-    - cert: "/etc/puretun/certs/wildcard.pem"
-      key:  "/etc/puretun/certs/wildcard.key"
-
-session:
-  default_duration: 2h
-
-ratelimit:
-  enabled: true
-  window: 1m
-  max_attempts: 10
-  ban_duration: 5m
-
-# ssh -D 动态转发（SOCKS 出站代理，R-27）
-egress:
-  enabled: true         # 全局开关，默认开启
-  dial_timeout: 10s     # 出站拨号超时
-  deny_cidrs: []        # 拒绝访问的目标 CIDR；空 = 不限制
-
-admin:
-  http_enabled: false
-  http_listen: "127.0.0.1:9000"
-  admin_token_hash: ""   # 管理 token 的 sha256 hex；与业务账号完全隔离
-  ip_allowlist: ["127.0.0.1/32"]
-
-account_defaults:
-  default_expiry: 0s     # 新建账号默认有效期；0=永不过期
-
-# 空 accounts 列表 = 开放模式（任意账号密码可登录），适合本地开发
-accounts:
-  - account: "alice"
-    value_hash: "<sha256-hex>"           # 由 `puretun account add alice` 自动生成；明文仅显示一次
-    enabled: true
-    duration: 4h                          # 0 表示不过期
-    fixed_subdomain: "alice"              # 可选；为空则随机
-    allowed_ports: []                     # 允许客户端使用的 TCP 端口；空 = 仅允许 BindPort=0 随机分配
-    expiry: 720h                          # 30 天有效；0 = 永不过期
-    note: "Alice 演示"
-    created_at: 2026-06-04T10:00:00+08:00
-  - account: "bob"
-    value_hash: "<sha256-hex>"
-    duration: 0
-    allowed_ports: [15432, 15433]         # Bob 仅允许使用 15432/15433
-    expiry: 0
-    note: "Bob 数据库直连"
-    created_at: 2026-06-04T11:00:00+08:00
+```text
+cmd/puretun/
+  main.go
+  config.default.yaml          # 唯一纳入版本管理的默认模板
+  cmd/                         # cobra 入口与本机管理客户端
+internal/
+  config/                      # 基础配置、来源和有效配置合成
+  database/                    # 打开、迁移、备份
+  model/                       # 持久领域类型
+  repository/                  # SQL 访问
+  service/                     # Web / CLI / SSH 接入共用业务规则
+  auth/                        # 密码、会话、TOTP、授权
+  api/                         # HTTP API、WebSocket、webhook 路由
+  admin/                       # 本机 Unix socket 适配与救援
+  web/                         # 静态资源、开发代理、SPA、embed
+    dist/                      # 构建生成并忽略
+  remote/{ssh,vnc,rdp}/         # 浏览器协议适配
+  sshd/                        # 标准 OpenSSH 接入
+  session/                     # 运行时连接、绑定和索引
+  proxy/{http,tcp}/             # HTTP 网关、公网 TCP
+  util/
+frontend/                      # 前端源码、锁文件及 Vite 配置
+  src/
+  public/
+docs/
+Dockerfile
+compose.yaml
+.env.example
+.env                           # 可选、忽略
+config.yaml                    # 可选、忽略
+go.mod / go.sum / Makefile / AGENTS.md / README.md
 ```
 
-## 6. CLI ↔ Daemon 通信
+根目录配置整理针对部署文件，正常 Go 文件和项目文档继续保留。删除旧 `configs/puretun.yaml` 默认副本。默认 YAML 在 `cmd/puretun` 包中 embed，再注入配置加载器，遵守 Go embed 路径范围。运行目录 `web/` 是部署覆盖目录，前端源码统一放 `frontend/`。
 
-- 走本地 Unix socket（默认 `/tmp/puretun.sock`，可由 `--admin-socket` flag 或 `listen.admin_socket` 配置覆盖；生产建议 `/run/puretun/puretun.sock` 配合 systemd），权限 `0600`。
-- 协议采用 JSON over HTTP，handler 与对外 HTTP API 复用同一套实现，CLI 只是另一个调用方。
-- CLI 子命令清单：
-  - 进程：`serve` / `init [path]` / `version`
-  - 账号：`account add <name>`（自动生成密码 + sha256 hash 写入）/ `list` / `revoke` / `set-duration` / `set-subdomain` / `set-port` / `set-expiry` / `set-password <name> [--password <明文>]`
-  - 会话：`session list` / `show` / `kick` / `extend` / `shrink`
-  - 证书：`cert reload`
-  - 统计：`stats`
+## 3. 配置分层与生效
 
-## 7. 配置原子写策略
+### 3.1 优先级与边界
 
-1. 读取当前 YAML 到内存。
-2. 修改后序列化到同目录 `config.yaml.tmp`。
-3. `os.Rename` 原子替换。
-4. 持有进程内 `sync.Mutex`，避免并发写竞争。
-5. 与运行中状态同步：写完成后立即热加载（无需 SIGHUP）。
+可后台管理业务配置的有效值按以下顺序选取。
 
-## 8. 安全与边界
+1. SQLite 中管理员明确保存的覆盖值，包含需加密的业务凭据。
+2. 进程环境变量。
+3. `.env` 补充的环境变量。
+4. 进程工作目录中的 `config.yaml`，或 `--config` 指定的同层文件。
+5. 唯一的 `config.default.yaml`。
+6. 代码默认值。
 
-- SSH 服务**接受 session channel**（用于 stderr 回显，R-21）：拒绝 `pty-req` / `exec`，`shell` 请求回成功但不提供终端与命令执行。交互终端下客户端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），可用 `ssh -T` / `-N` 规避；显式 `-t` / `-tt` 会因 pty 失败被客户端视为致命错误而退出。
-- **预鉴权防护**：握手超时（10s）、单 IP 并发握手数上限、全局 in-flight 连接上限，避免握手洪水耗尽。
-- **账号密码落盘存 hash**（sha256 hex，由 `puretun account add` 自动生成 24 字节随机明文 + 计算 hash），创建时由 CLI 打印一次明文，原文不入磁盘。
-- **管理面 token 与业务账号 完全隔离**：`admin.admin_token_hash` 独立配置；HTTP 管理 API 默认关闭，开启时强制 token + IP 白名单。
-- 管理 socket 默认 `0600`，仅本机访问。
-- 子域池避免易混淆字符（去掉 `0/o/1/l/I`）。
-- TCP 端口分配「随机 + 探测可用」，自动分配跳过 `listen.http/https` 端口与 `tcp_pool.exclude` 列表，账号 `AllowedPorts` 不受此约束（`BindPort=0` 始终走全局池随机）。
+`.env` 只补未设置的进程变量。已设置为空的环境变量也算已设置，交由字段校验判断。使用可选值表示区分 unset、`false`、`0` 和空字符串。后台删除覆盖值时重新使用低层值，不能把删除解释为零值。后台展示有效值、来源、配置版本及生效状态，敏感值仅显示是否已配置。运行时的“根目录”指部署工作目录。`.env` 固定从工作目录加载，`--config` 只替换 YAML 来源。显式配置文件缺失或格式错误应报错，未显式指定且缺少可选文件时使用下层默认。`init` 默认在工作目录生成 `config.yaml`，沿用已有文件先备份的行为。
 
-## 9. 鉴权频控
+| 类别 | 典型配置 | 生效与管理 |
+|---|---|---|
+| 启动基础设施 | DB 路径、Web/SSH 监听、管理 socket、SSH host key 路径、根域名、APP_SECRET_KEY、Web 静态资源位置 | env/YAML 与默认层提供，后台只读，修改后重启 |
+| 可管理业务配置 | 默认连接时长、配额、端口池、频控、TOTP/匿名访问策略、egress、assets 镜像、审计/统计保留、通知凭据、证书登记 | DB 可覆盖，按能力热生效，保存前完整校验 |
+| 持久业务实体 | 用户、公钥、映射、会话、主机指纹、审计 | SQLite 维护，使用专门业务操作 |
+| 运行时状态 | SSH 连接、绑定、打开的远程通道、即时计数 | 内存维护，重启后由客户端重连恢复 |
 
-`internal/sshd` 在 `PasswordCallback` 之前接入 `internal/util/ratelimit`：
+`APP_SECRET_KEY` 使用同名环境变量。其他变量统一使用 `PURETUN_` 前缀，具体键名在 M9 对照配置类型和 `.env.example` 锁定。CLI 保留 `--config`、`--web-dir`、`--web-dev` 等操作参数。现有重复覆盖监听、端口和业务配置的 flag 随配置重构删除，避免形成另一层业务优先级。CLI 客户端的 `--socket` 继续选择本机服务端。Web 静态参数只选择资源来源，按 §7.1 处理。
 
-- 数据结构：`map[string]*window`，key 为 `RemoteAddr().IP`（去端口）。
-- 窗口算法：滑动窗口计数（`time.Time` 列表 + 旧值剔除），无外部依赖；过期窗口由懒清理 + 后台 goroutine 定期 GC 兜底。
-- 配置：
-  ```yaml
-  ratelimit:
-    enabled: true
-    window: 1m
-    max_attempts: 10
-    ban_duration: 5m   # 触发封禁后的拒绝时长
-  ```
-- 命中策略：当前窗口内尝试数 ≥ `max_attempts` → 直接拒绝认证（返回认证失败），并写入 `bans[ip] = expireAt`；后续连接若 `now < expireAt` 立即拒绝。
-- 成功认证不重置计数（避免破解者用一次成功掩盖多次失败），但封禁期满后窗口自然衰减。
-- 仅作用于 SSH 服务端口；HTTP / TCP 反向代理路径不计入。
+### 3.2 写入与运行时一致性
 
-## 10. 启动参数与配置优先级
+后台与 CLI 通过 service 写数据库，不回写 `.env` 或 YAML。设置保存带 revision，冲突返回可理解的错误。业务变更先校验、检查占用并预留所需资源，再在事务中提交期望状态，更新不可变有效配置快照并应用运行时变更。资源变更串行化，网络操作避免持有注册表全局锁。
 
-`serve` CLI flag > YAML 配置 > 内置默认值。受影响字段（覆盖 R-22）：
+数据库事务与监听器/连接关闭之间存在失败窗口。持久记录期望版本和应用状态，应用失败显示失败或待重试，保留可恢复信息，重试操作幂等。启动时从 DB 重建期望状态。接口只有确认实际生效后才报告已生效。禁用、过期、撤权先在授权入口阻止新访问，再收敛已有连接的清理，避免旧快照继续放行。
 
-| flag | YAML key | 默认值 |
-|------|----------|--------|
-| `--ssh-listen` | `listen.ssh` | `:42222` |
-| `--http-listen` | `listen.http` | `:80` |
-| `--https-listen` | `listen.https` | `:443` |
-| `--tcp-port-min` | `tcp_pool.range[0]` | `40000` |
-| `--tcp-port-max` | `tcp_pool.range[1]` | `42222` |
-| `--root-domain` | `domain.root` | `tunnel.com` |
-| `--admin-socket` | `listen.admin_socket` | `/tmp/puretun.sock` |
+时长 `0` 表示无限，unset 表示继承。端口池修改需检查启动监听、已有预约和在线占用，冲突时拒绝保存并返回冲突项。证书先完整解析校验，再原子替换有效证书集，失败保留可用证书。
 
-`internal/config` 加载流程：load YAML（文件缺失则纯默认值）→ `ApplyDefaults` → apply CLI flags → `Validate`。
+## 4. 数据与密钥
 
-## 11. 风险与未决项
+| 表 | 关键数据与约束 |
+|---|---|
+| `users` | username 唯一、角色、Argon2id 密码、启用状态、到期时间、时长/配额覆盖、允许端口及权限 |
+| `ssh_keys` | user_id、名称、公钥、指纹、启用状态，归属和重复约束 |
+| `mappings` | user_id、名称、分组、协议、声明目标、enabled、anonymous、子域、公网 TCP 模式/预约、revision |
+| `web_sessions` | 用户、随机 token 摘要、创建/到期/最近活动、设备信息、撤销状态、认证级别 |
+| `totp_recovery_codes` | 用户、一次性恢复码摘要、使用状态，TOTP 种子及最后成功时间步随用户安全状态保存 |
+| `ssh_known_hosts` | 用户/映射、目标标识、算法与主机公钥指纹、确认时间 |
+| `settings` | 业务键、类型、值或密文、密钥版本、revision、应用状态 |
+| `connection_history` | 连接/远程会话元信息、起止时间、结束原因及归属 |
+| `traffic_daily` | 用户/映射/日期维度汇总，带可幂等更新的统计位置 |
+| `audit_logs` | 操作者、动作、目标、时间、来源及脱敏结果 |
+| `schema_migrations` | schema 版本与执行记录 |
 
-- **HTTPS 证书来源**：MVP 仅支持本地文件，ACME / Let's Encrypt 留作后续。
-- **HTTP 反代采用 L7 模型**（`httputil.ReverseProxy` + 自定义 `DialContext`）：客户端 → 服务端段保留 HTTPS / HTTP/2，服务端 → 客户端段降级为明文 HTTP/1.1，与 ngrok 模式一致。客户端无需自带 TLS 证书。
-- **多实例**：当前为单进程；横向扩展需引入分布式注册表，暂不规划。
-- **热加载行为矩阵**（待 M7 落地时细化）：
-  - `account revoke / disable` → 立即关闭对应在线 `ConnSession`。
-  - `fixed_subdomain / fixed_port` 变更 → 仅影响下一次连接，在线连接不动。
-  - `tcp_pool.range / tcp_pool.exclude` 缩容 / 扩展 → 缩容后**已分配的端口不回收**，避免误杀；新分配遵循新规则。
-  - `tls.certs` 替换失败 → 保留旧证书在内存中，记录错误日志。
+持久映射和运行时绑定分离。子域和显式固定公网端口在 DB 设唯一预约约束，避免断线抢占。用户与映射等关联使用外键和显式删除策略，审计保留稳定目标标识及必要快照。删除用户时先撤权清理运行资源，再按保留策略删除相关私有数据。
+
+SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写入，备份使用 SQLite 一致性备份能力或受控停写快照，恢复在停服状态完成。迁移失败终止提供写服务，避免 schema 混用。不能直接复制正在写入的单个主数据库文件作为备份。
+
+密码使用带盐、带参数的 Argon2id 编码，参数在目标硬件上评估并限制并发校验成本。会话 token、恢复码使用高熵随机数并保存摘要。TOTP 种子、通知凭据使用 APP_SECRET_KEY 派生的 AES-GCM 密钥，保存独立 nonce、版本及绑定记录用途/ID 的 AAD。密钥启动校验，受控轮换事务化重加密。数据库与密钥分开备份，密钥丢失会影响既有密文恢复。
+
+公钥和主机指纹可明文保存。目标主机密码、用户会话临时私钥仅在当前远程连接生命周期内使用，清理可控内存引用，不写 DB、日志、浏览器持久存储或资源服务器。
+
+## 5. 身份、授权与初始化
+
+- 首次缺少管理员时进入受限初始化状态，通过本机控制台生成的短时一次性 token 创建管理员，验证完成后使 token 失效。生产要求显式配置 APP_SECRET_KEY，初始化接口有来源频控和并发防重复创建。
+- Web 登录用户名和密码，TOTP 绑定经成功验证才启用。更换/解绑、改密、恢复码重发和密钥管理需要近期再认证。TOTP 成功时间步与恢复码消费原子更新，防止并发重放。策略可要求管理员或全部用户启用，用户在完成绑定前只能访问必要的安全设置。
+- 服务端维护可撤销会话。登录、再认证和权限变化轮换会话标识，区分待完成 TOTP 的临时状态。退出、改密后的其他设备撤销、禁用和过期立即生效。
+- Web 密码/TOTP、SSH 接入公钥与目标主机 SSH 凭据各有用途。隧道优先公钥，可由策略允许密码，无人值守连接独立执行隧道认证策略。
+- 每次业务操作校验用户状态、角色、对象归属和资源权限。管理员可管理其他用户资源，访问私有服务仍执行所有者检查。服务端进程和运维人员属于可信边界。
+- 最后有效管理员的停用、删除、过期和降级需保护。CLI 通过权限 `0600` 的 Unix socket 提供本机重置密码/TOTP及救援，经过同一业务层并记录审计。服务停机且 socket 不可用时提供受独占数据库锁保护的离线救援路径。
+- 审计记录认证、安全配置、用户/映射/连接管理及远程会话元信息。日志脱敏，限制保留周期，终端内容与目标凭据不进入审计。
+
+## 6. SSH、持久映射与资源生命周期
+
+### 6.1 标准协议边界
+
+现有 `internal/sshd` 可复用 `forwarded-tcpip` 通道创建、HTTP 自定义 DialFunc 和双向桥接。用户拥有多个 ConnSession，每个连接拥有多个 TunnelBinding。Mapping 是持久实体，绑定仅描述本次在线接入。
+
+`tcpip-forward` 只携带 BindAddr 和 BindPort。客户端保存实际目标主机和端口，服务端无法读取 `-R` 中的内网目标。面板中的 22/3389/5900 推荐来自用户声明，类型可更改，连接成功仍由真实协议握手验证。
+
+命名映射通过标准 `-R` 的 BindAddr 关联映射 ID，具体编码和 Web-only 虚拟端口规则在 M10 用真实 OpenSSH 原型验证后锁定。原型须验证 BindPort 为 0 时的分配回复、非 0 的精确匹配、同连接多映射和取消转发。`forwarded-tcpip` 的 ConnectedAddr 保留客户端原始 BindAddr，ConnectedPort 必须与客户端转发表及分配回复一致。Web-only 可用内部逻辑端口标识，不能据此额外创建公网 listener。
+
+临时快捷隧道仍可申请 HTTP/公网 TCP，在线保存为持久映射时原子转移资源归属。命名映射的协议和权限以 DB 为准。当前依靠 BindPort 命中 HTTP 监听端口的歧义分流随协议整理删除，生成的命令在原型通过后进入操作手册。
+
+穿透入口拒绝 `pty-req` 和 `exec`，空 `shell` 仅用于保活及 stderr 回显。`-T` 保留回显，`-N` 纯隧道。Web SSH 通过目标端独立 SSH 连接申请 PTY。
+
+### 6.2 绑定、开关与并发
+
+1. 鉴权验证用户、公钥/密码、有效期和连接配额，原子登记连接。
+2. 转发请求验证映射归属、协议和配额，原子预约映射及必要子域/端口。
+3. 一个 Mapping 同时最多一个有效 Binding，重复绑定返回明确失败。listener 创建或 SSH reply 失败回滚本次预约和资源。
+4. 公网 TCP 显式授权。端口 0 在全局可用池随机，受用户配额约束。非 0 必须命中用户 AllowedPorts，同时避开系统监听和已有预约。
+5. enabled 与 online 分开表示。停用拒绝新流量并结束该映射现有 HTTP/WS/远程/TCP 业务会话，保留 SSH 连接与绑定。开启时若绑定在线即恢复，否则等待重连。
+6. ConnSession.Close 幂等处理到期、kick 和断线，移除其绑定和业务会话，持久映射保留。自动公网端口可释放，固定端口继续预约。删除映射才释放其持久预约。
+7. 所有解除注册操作按连接/绑定 ID 比较后删除，旧连接延迟清理不得删除新连接绑定。运行资源使用 context 取消、关闭和等待回收，禁止持全局锁等待网络 I/O。
+
+用户过期/禁用关闭其全部 Web 会话、SSH 连接和远程会话。多条连接并发分配、保存临时映射、改协议、踢出和重连通过事务约束与运行时锁保持一致。名称、分组和备注可直接更新。协议变更须终止旧协议业务会话，重新校验权限和资源分配，保留同一反向绑定须确认其仍能承载新类型。子域或公网端口变更按新配置重建资源，失败显示期望/实际状态。需要改变 SSH 转发请求的地址、端口或客户端内网目标时，面板更新命令并提示客户端取消旧转发后重新建立，或重连整个 SSH 连接。后台无法修改客户端已经运行的 `-R` 目标。单个映射重建避免踢出同连接的其他映射，UI 明确显示影响和结果。
+
+## 7. Web 路由、HTTP 网关与 PWA
+
+### 7.1 路由与资源选择
+
+先校验 Host，再区分根域、映射子域和未知域。规范化大小写、可选端口及尾点，严格检查根域后缀与单层子域格式，拒绝非法 Host、保留子域、未知子域。TLS SNI 与 Host 校验兼顾已登记域名及可信反向代理部署。仅信任显式配置代理的转发头，来源 IP 及安全协议判断不能直接采信外来 X-Forwarded-*。
+
+| 路径/域名 | 处理 |
+|---|---|
+| 根域 `/`、`/admin`、`/settings` | 用户面板、管理面板、个人中心 |
+| 根域 `/ssh/{id}`、`/vnc/{id}`、`/rdp/{id}` | 协议页面，按需加载对应资源 |
+| 根域 `/api/*`、`/ws/*`、`/webhooks/*`、`/health` | 服务端保留路由，包含根路径本身及未知子路由的独立错误 |
+| 已登记子域 | HTTP 映射访问网关和认证回调 |
+| 未知域名/子域 | 明确拒绝或返回 404 |
+
+根域先处理后端路由，再解析静态资源及前端导航。SPA fallback 只接收 GET/HEAD 的合法前端 HTML 导航，限定前端路由范围。不存在的 JS/CSS/图片等资源返回 404，API 方法错误保留 405，不能返回 index.html。
+
+静态来源顺序为 `--web-dev[=URL]` > `--web-dir=DIR` > 进程工作目录 `web/` > embed。dev 无值使用 `http://127.0.0.1:5173`，有值使用指定 URL，代理页面和 HMR WebSocket。业务 `/ws` 始终由后端优先处理。选定来源承载整套前端，缺失文件返回错误，避免按文件混合不同构建。显式指定目录不可读或缺少入口则启动报错，工作目录 `web/` 存在时同样校验，目录不存在才使用 embed。代理不可达显示开发代理错误。`--web-dev` 本身即显式选择开发代理运行方式。生产部署入口关闭该参数，发布检查核验 compose、systemd 与启动示例，镜像及二进制运行无需 Vite。开发 HTTPS、cookie 和 HMR 联调步骤在 M11 验证并写入操作手册。
+
+### 7.2 私有 HTTP 与会话隔离
+
+根域登录 cookie 使用 `__Host-` 前缀、Secure、HttpOnly、Path=/ 且无 Domain。私有映射默认仅所有者可访问，允许匿名时才放行未登录请求。管理员管理权限不绕过归属校验。
+
+跨子域访问时，先进入根域授权，再签发短时一次性 code，绑定用户、映射、目标 host 和经校验的站内返回路径。子域消费 code 后设置本 host 的网关会话 cookie，立即跳转清除 URL 中的 code。禁止重放和开放重定向，认证响应禁止缓存并限制 Referrer。子域网关会话同样受用户禁用、过期、根会话撤销和映射权限变化约束。收回匿名访问时取消既有匿名 HTTP 流、WebSocket/SSE 和其他升级连接，新请求重新走私有授权。
+
+代理前剥离 PureTun 网关 cookie、认证回调参数及内部身份头，保留业务服务自身 cookie 与内容。响应也隔离网关保留 cookie 名称，防止用户服务覆盖访问凭据。沿用 ReverseProxy 对 Upgrade/WebSocket/SSE 的转发，补充映射级取消与会话追踪以实现即时停用。
+
+同一根域下子域属于 same-site。写 API 使用 CSRF token 与严格 Origin 校验，WebSocket 握手检查 Origin、用户及映射状态。CORS 默认只允许明确登记来源。HTTP 映射与根域隔离，不把用户服务挂到根路径。
+
+### 7.3 PWA 与用户交互
+
+manifest 的 start_url/scope 位于根域，display 使用 standalone，包含图标、名称和主题色。可安装窗口内的面板及远程页面保持根域导航。用户 HTTP 服务位于其他 origin，浏览器可能展示额外导航 UI，scope_extensions 仅作为受支持浏览器的增强。各平台安装与窗口行为单独验收。
+
+Service Worker 只缓存公共静态外壳与指纹资源，更新时清理旧版本。不缓存认证 API、用户服务 HTML、远程会话、凭据或私有数据。离线展示可理解状态，恢复网络后重新鉴权。
+
+映射页采用紧凑列表、设备/自定义分组、搜索与类型/状态筛选，在线优先，移动端单列。HTTP 打开服务，SSH/VNC/RDP 打开对应页面，TCP 复制地址。表单包含名称、分组、声明目标/端口、类型、子域、匿名策略、公网 TCP 选项、开关和备注，按权限显示可编辑项。个人中心包含密码、公钥、TOTP/恢复码、会话设备、活动及配额。管理模块依照 PRD R-38，复用表格、筛选、确认和状态反馈组件。
+
+## 8. 浏览器远程访问
+
+统一流程为根域认证、映射归属与 enabled/online 校验、并发配额检查、短时会话建立、WebSocket 握手，再从 Binding 打开已有 SSH 连接的反向通道。认证凭据不放 URL。每次握手检查 Origin 和会话，运行中订阅撤权/断线并取消。设置帧大小、写缓冲、空闲/总时限和并发上限，保持背压与半关闭语义，失败清理全部关联 goroutine。
+
+### 8.1 SSH
+
+ghostty-web 负责终端显示和键盘输入。Go SSH client 经反向通道连接目标 SSH 服务，用户显式输入目标用户名、密码或本次临时私钥，PTY、尺寸变化、UTF-8 和断连状态通过约定的 WebSocket 消息交互。
+
+首次连接显示目标主机指纹并确认，按用户/映射归属保存 known_hosts。主机密钥变化阻断握手，更换需要重新认证、明确确认和审计。服务端参与目标认证与 SSH 解密，可信边界包含 PureTun 服务端。
+
+### 8.2 VNC
+
+noVNC 通过二进制 WebSocket 接收 RFB 字节，服务端直接桥接反向通道，复用既有网络与取消机制。支持目标自身的 VNC 认证、缩放、全屏和显式剪贴板操作，验证二进制帧、分片和大帧边界。新映射默认 Web-only，原生 TCP 入口需另行授权。
+
+### 8.3 RDP
+
+IronRDP 的 WASM 客户端需要 RDCleanPath、目标 TLS/NLA 与证书交互的服务端配合。M16 先参考 xtun 的协议适配完成最小互操作原型，底层拨号切换为 PureTun 反向通道，明确用户名/域、凭据、证书确认、TLS/NLA、安全类型及浏览器限制。
+
+原型验收后冻结首批支持的 Windows/服务端版本、键盘、剪贴板与显示缩放能力，写入产品验收与操作手册，再完成正式接入。M14 交付 SSH/VNC，M16 独立交付 RDP。RDCleanPath 适配在 PureTun 侧终止目标 TLS，服务端会接触目标认证材料及解密后的协议数据，沿用 §4 的凭据处理约束。
+
+### 8.4 资源交付
+
+SSH/VNC 构建时预压缩内嵌，RDP 实现后同样内嵌，全部按路由懒加载。assets 镜像可选，静态目录覆盖与远程库镜像各有明确职责。版本锁定、完整性校验、编码协商、离线回退及实测口径统一见[资源评估](ASSETS.md)。
+
+## 9. 管理、代理与可观测
+
+| 现有 CLI 能力 | Web 归属及补充 |
+|---|---|
+| `account add/list/revoke` | 用户创建、列表和删除，补齐启停、公钥、TOTP 与配额 |
+| `account set-duration/set-expiry/set-password` | 用户连接时长、有效期与密码重置 |
+| `account set-subdomain` | 移至映射的固定子域/预约管理，按映射归属操作 |
+| `account set-port` | 用户允许端口授权，映射另行选择公网暴露与固定端口 |
+| `session list/show/kick/extend/shrink` | 连接管理，展示连接所属映射和聚合流量 |
+| `stats` | 概览，增加时间趋势、Top 用户及资源占用 |
+| `cert reload` | 设置中的证书管理，新增列表和到期信息 |
+| `version` | 系统信息中的版本与构建时间 |
+| `init` 与配置读取 | Web 管理员初始化、设置有效值/来源展示，本机命令生成基础文件 |
+| `serve` 与监听/配置参数 | 后台展示运行状态与启动配置，业务设置按 §3 管理，进程启动和启动文件生成由本机 CLI、systemd 或容器执行 |
+
+表中以现有命令核对能力覆盖。目标 CLI 在 M13 按用户、映射、连接的语义整理命令名并更新操作手册，遵循开发阶段的命名替换规则。webhook 的业务事件和载荷尚未定义，本轮交付约束是同端口路由及后端路径隔离。通知发送协议和第三方集成应先补充需求，现有通知凭据条目只定义受保护配置的存储边界。
+
+CLI RPC 与 Web handler 只适配输入/输出，禁止直接改配置对象或数据库绕过 service。认证频控覆盖来源 IP、账号和敏感动作，后台可查看封禁并解除。目标凭据、token、恢复码和初始化令牌从日志/错误/审计中脱敏。
+
+`ssh -D` 默认关闭，需要全局与用户授权。解析域名后检查全部候选 IP，实际拨号固定到已检查 IP，连接重试重新检查，防止 DNS 重绑定绕过 deny_cidrs。设置拨号时限和并发/流量配额，计入连接的出站统计。
+
+即时流量在内存原子计数，按周期、按幂等位置汇总到 DB。概览标注刷新周期，异常退出可能丢最后一个汇总窗口，不作为无损计费数据。连接历史、审计、日汇总按保留策略清理，审计查询受管理员权限控制。
+
+## 10. 构建、部署与验证边界
+
+构建阶段安装锁定前端依赖、生成 UI 和第三方远程资源、gzip 后放入 `internal/web/dist`，再编译 Go。普通发行构建具备完整嵌入目录。开发构建使用最小可编译占位外壳并通过 `--web-dev`，缺少正式资源的产物标记为开发产物，发布校验拒绝。具体脚本与命令在 M11/M15 实现时同步 AGENTS 和操作手册。
+
+Docker 多阶段构建使用匹配 go.mod 的 Go 工具链及锁定 Node 工具链，运行镜像包含单二进制，持久卷保存 DB、host key 及必要证书。compose 生产仅发布一个 Web 端口、一个 SSH 端口和显式启用的 TCP 范围，秘密值从环境或受控文件注入。健康检查不泄露配置和凭据。
+
+M9–M16 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。性能与最终二进制体积在实际构建后测量，验收矩阵见[编码计划](CODING_PLAN.md)。
