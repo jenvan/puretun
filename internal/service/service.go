@@ -24,10 +24,19 @@ import (
 )
 
 var (
-	ErrInvalid       = errors.New("输入无效")
-	ErrForbidden     = errors.New("无权限")
-	ErrQuota         = errors.New("配额已用尽")
-	ErrMappingOnline = errors.New("映射已有在线绑定")
+	ErrInvalid            = errors.New("输入无效")
+	ErrForbidden          = errors.New("无权限")
+	ErrQuota              = errors.New("配额已用尽")
+	ErrMappingOnline      = errors.New("映射已有在线绑定")
+	ErrInvalidCredentials = errors.New("用户名或密码错误")
+	ErrUnauthorized       = errors.New("未认证或会话已失效")
+	ErrReauthRequired     = errors.New("需要重新验证身份")
+	ErrSetupClosed        = errors.New("已完成初始化，不能再次初始化")
+	ErrSetupTokenInvalid  = errors.New("初始化令牌无效或已过期")
+	ErrTOTPRequired       = errors.New("需要完成两步验证")
+	ErrTOTPInvalid        = errors.New("验证码无效或已使用")
+	ErrTOTPEnabled        = errors.New("已启用两步验证，请先关闭再重新绑定")
+	ErrTOTPNotEnabled     = errors.New("尚未启用两步验证")
 )
 
 var cryptoRandRead = rand.Read
@@ -83,6 +92,7 @@ type Service struct {
 	mu            sync.Mutex
 	started       bool
 	passwordSlots chan struct{}
+	dummyHash     string
 }
 
 func New(ctx context.Context, db *sql.DB, base config.Layer) (*Service, error) {
@@ -97,7 +107,11 @@ func New(ctx context.Context, db *sql.DB, base config.Layer) (*Service, error) {
 	if err = VerifyKey(ctx, db, sealer); err != nil {
 		return nil, err
 	}
-	return &Service{store: repository.Store{DB: db}, base: base, sealer: sealer, passwordSlots: make(chan struct{}, 4)}, nil
+	dummy, err := auth.HashPassword("puretun-dummy-password-for-timing")
+	if err != nil {
+		return nil, err
+	}
+	return &Service{store: repository.Store{DB: db}, base: base, sealer: sealer, passwordSlots: make(chan struct{}, 4), dummyHash: dummy}, nil
 }
 
 // SetRuntime 注入在线运行时；须在 Start 前调用。
@@ -233,6 +247,16 @@ func (s *Service) UpdateSetting(ctx context.Context, rev int64, key string, valu
 		s.current = l
 	}
 	return s.settings(ctx)
+}
+
+// SettingsCached 返回当前已生效的配置快照（Web 会话有效期等使用）。
+func (s *Service) SettingsCached() (config.Config, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started {
+		return config.Config{}, errors.New("服务尚未完成启动")
+	}
+	return s.current.Config, nil
 }
 
 // DefaultSessionDuration 返回新连接使用的当前默认时长。
@@ -383,6 +407,9 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	if password != nil {
 		u.PasswordHash = hash
 	}
+	if err = s.ensureAdminRemains(ctx, name, u); err != nil {
+		return err
+	}
 	if err = s.store.PutUser(ctx, u); err != nil {
 		return err
 	}
@@ -391,9 +418,55 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	}
 	return nil
 }
+
+// ensureAdminRemains 阻止停用、过期、降级或删除最后一个有效管理员。
+func (s *Service) ensureAdminRemains(ctx context.Context, name string, next model.User) error {
+	old, err := s.store.User(ctx, name)
+	if err != nil {
+		return err
+	}
+	if old.Role != "admin" {
+		return nil
+	}
+	if next.Role == "admin" && next.IsEnabled() && !next.IsExpired() {
+		return nil
+	}
+	admins, err := s.store.CountAdmins(ctx)
+	if err != nil {
+		return err
+	}
+	if admins <= 1 {
+		return fmt.Errorf("%w: 至少保留一个有效管理员", ErrForbidden)
+	}
+	return nil
+}
+
+// ResetTOTP 由本机 CLI 救援：清除 TOTP 种子与恢复码。
+func (s *Service) ResetTOTP(ctx context.Context, username string) error {
+	if _, err := s.store.User(ctx, username); err != nil {
+		return err
+	}
+	if err := s.store.DisableTOTP(ctx, username); err != nil {
+		return err
+	}
+	return s.store.ReplaceRecoveryCodes(ctx, username, nil, time.Now().UTC())
+}
 func (s *Service) DeleteUser(ctx context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	u, err := s.store.User(ctx, name)
+	if err != nil {
+		return err
+	}
+	if u.Role == "admin" {
+		admins, err := s.store.CountAdmins(ctx)
+		if err != nil {
+			return err
+		}
+		if admins <= 1 {
+			return fmt.Errorf("%w: 至少保留一个有效管理员", ErrForbidden)
+		}
+	}
 	if s.runtime != nil {
 		s.runtime.CloseUserConnections(name)
 	}
@@ -979,4 +1052,383 @@ func RotateKey(ctx context.Context, db *sql.DB, previous, next string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// --- Web 身份与会话 ---
+
+// LoginWeb 校验口令并创建 Web 会话；启用 TOTP 的用户先得到 pending_totp 会话。
+func (s *Service) LoginWeb(ctx context.Context, username, password, ip, userAgent string) (model.WebSession, model.User, string, error) {
+	select {
+	case s.passwordSlots <- struct{}{}:
+		defer func() { <-s.passwordSlots }()
+	default:
+		return model.WebSession{}, model.User{}, "", errors.New("密码校验繁忙")
+	}
+	user, err := s.store.User(ctx, username)
+	if err != nil || !user.IsEnabled() || user.IsExpired() {
+		auth.VerifyPassword(s.dummyHash, password) // 等化耗时，避免用户名枚举
+		return model.WebSession{}, model.User{}, "", ErrInvalidCredentials
+	}
+	if !auth.VerifyPassword(user.PasswordHash, password) {
+		return model.WebSession{}, model.User{}, "", ErrInvalidCredentials
+	}
+	level := model.AuthFull
+	if user.TOTPEnabled {
+		level = model.AuthPendingTOTP
+	}
+	sess, token, err := s.CreateWebSession(ctx, username, level, ip, userAgent)
+	if err != nil {
+		return model.WebSession{}, model.User{}, "", err
+	}
+	return sess, user, token, nil
+}
+
+// CreateWebSession 创建可撤销会话，返回明文 token（仅浏览器 cookie 持有）。
+func (s *Service) CreateWebSession(ctx context.Context, username, level, ip, userAgent string) (model.WebSession, string, error) {
+	now := time.Now().UTC()
+	ttl := s.webConfigLocked().SessionTTL
+	id, _, err := auth.NewToken()
+	if err != nil {
+		return model.WebSession{}, "", err
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		return model.WebSession{}, "", err
+	}
+	sess := model.WebSession{
+		ID: id, Username: username, CreatedAt: now, ExpiresAt: now.Add(ttl), LastSeenAt: now,
+		IP: ip, UserAgent: truncate(userAgent, 256), AuthLevel: level,
+	}
+	if level == model.AuthFull {
+		sess.ReauthAt = now
+	}
+	if err := s.store.CreateWebSession(ctx, sess, hash); err != nil {
+		return model.WebSession{}, "", err
+	}
+	return sess, token, nil
+}
+
+func (s *Service) webConfigLocked() config.WebConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.Web
+}
+
+// WebSession 按 cookie token 解析会话并校验用户状态；失效时撤销会话。
+func (s *Service) WebSession(ctx context.Context, token string) (model.WebSession, model.User, error) {
+	if token == "" {
+		return model.WebSession{}, model.User{}, ErrUnauthorized
+	}
+	sess, err := s.store.WebSessionByTokenHash(ctx, auth.TokenDigest(token))
+	if err != nil || sess.Revoked || time.Now().After(sess.ExpiresAt) {
+		return model.WebSession{}, model.User{}, ErrUnauthorized
+	}
+	user := s.ActiveUser(ctx, sess.Username)
+	if user == nil {
+		_ = s.store.RevokeWebSession(ctx, sess.ID)
+		return model.WebSession{}, model.User{}, ErrUnauthorized
+	}
+	if err := s.store.TouchWebSession(ctx, sess.ID, time.Now().UTC()); err == nil {
+		sess.LastSeenAt = time.Now().UTC()
+	}
+	return sess, *user, nil
+}
+
+// RotateWebSession 轮换会话标识与 token，返回新 token。
+func (s *Service) RotateWebSession(ctx context.Context, sess model.WebSession, level string) (model.WebSession, string, error) {
+	newID, _, err := auth.NewToken()
+	if err != nil {
+		return model.WebSession{}, "", err
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		return model.WebSession{}, "", err
+	}
+	now := time.Now().UTC()
+	reauth := time.Time{}
+	if level == model.AuthFull {
+		reauth = now
+	}
+	if err := s.store.RotateWebSession(ctx, sess.ID, newID, hash, level, reauth); err != nil {
+		return model.WebSession{}, "", ErrUnauthorized
+	}
+	sess.ID, sess.AuthLevel, sess.ReauthAt = newID, level, reauth
+	return sess, token, nil
+}
+
+func (s *Service) RevokeWebSession(ctx context.Context, id string) error {
+	return s.store.RevokeWebSession(ctx, id)
+}
+
+// RevokeOtherSessions 撤销该用户除 keepID 外的全部 Web 会话。
+func (s *Service) RevokeOtherSessions(ctx context.Context, username, keepID string) error {
+	return s.store.RevokeUserSessions(ctx, username, keepID)
+}
+
+// WebSessions 列出用户设备会话。
+func (s *Service) WebSessions(ctx context.Context, username string) ([]model.WebSession, error) {
+	list, err := s.store.UserWebSessions(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	out := list[:0]
+	for _, sess := range list {
+		if sess.Revoked || now.After(sess.ExpiresAt) {
+			continue
+		}
+		out = append(out, sess)
+	}
+	return out, nil
+}
+
+// MarkReauth 记录当前会话的再认证时间。
+func (s *Service) MarkReauth(ctx context.Context, id string) error {
+	return s.store.SetSessionReauth(ctx, id, time.Now().UTC())
+}
+
+// ReauthFresh 报告会话是否在 reauth_ttl 内完成过再认证。
+func (s *Service) ReauthFresh(sess model.WebSession) bool {
+	if sess.ReauthAt.IsZero() {
+		return false
+	}
+	return time.Since(sess.ReauthAt) <= s.webConfigLocked().ReauthTTL
+}
+
+// ChangePassword 校验当前口令后更新密码，并撤销其他 Web 会话。
+func (s *Service) ChangePassword(ctx context.Context, username, current, next, keepSessionID string) error {
+	select {
+	case s.passwordSlots <- struct{}{}:
+		defer func() { <-s.passwordSlots }()
+	default:
+		return errors.New("密码校验繁忙")
+	}
+	u, err := s.store.User(ctx, username)
+	if err != nil {
+		return err
+	}
+	if !auth.VerifyPassword(u.PasswordHash, current) {
+		return ErrInvalidCredentials
+	}
+	if err = s.EditUser(ctx, username, func(*model.User) error { return nil }, &next); err != nil {
+		return err
+	}
+	return s.RevokeOtherSessions(ctx, username, keepSessionID)
+}
+
+// --- 初始化令牌与管理员 ---
+
+// NeedsSetup 报告系统是否还没有管理员。
+func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
+	n, err := s.store.CountAdmins(ctx)
+	return n == 0, err
+}
+
+// EnsureSetupToken 在没有管理员且没有有效令牌时生成一次性令牌；仅返回本次新生成的明文。
+func (s *Service) EnsureSetupToken(ctx context.Context) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	needs, err := s.NeedsSetup(ctx)
+	if err != nil || !needs {
+		return "", false, err
+	}
+	now := time.Now().UTC()
+	if valid, err := s.store.ValidSetupToken(ctx, now); err != nil || valid {
+		return "", false, err
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		return "", false, err
+	}
+	ttl := s.current.Config.Web.SetupTokenTTL
+	if err := s.store.PutSetupToken(ctx, hash, now, now.Add(ttl)); err != nil {
+		return "", false, err
+	}
+	return token, true, nil
+}
+
+// IssueSetupToken 由本机 CLI 重新签发初始化令牌（覆盖旧令牌）。
+func (s *Service) IssueSetupToken(ctx context.Context) (string, time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	needs, err := s.NeedsSetup(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !needs {
+		return "", time.Time{}, ErrSetupClosed
+	}
+	now := time.Now().UTC()
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	expires := now.Add(s.current.Config.Web.SetupTokenTTL)
+	if err = s.store.PutSetupToken(ctx, hash, now, expires); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
+}
+
+// SetupAdmin 消费初始化令牌并创建首个管理员。
+func (s *Service) SetupAdmin(ctx context.Context, token, username, password string) (model.User, error) {
+	if !accountName.MatchString(username) {
+		return model.User{}, ErrInvalid
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return model.User{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if need, err := s.NeedsSetup(ctx); err != nil {
+		return model.User{}, err
+	} else if !need {
+		return model.User{}, ErrSetupClosed
+	}
+	now := time.Now().UTC()
+	u := model.User{Username: username, PasswordHash: hash, Role: "admin", CreatedAt: now}
+	if err = s.store.CreateFirstAdmin(ctx, u, auth.TokenDigest(strings.TrimSpace(token)), now); err != nil {
+		if errors.Is(err, repository.ErrInvalidSetupToken) {
+			return model.User{}, ErrSetupTokenInvalid
+		}
+		if errors.Is(err, repository.ErrConflict) {
+			return model.User{}, ErrSetupClosed
+		}
+		return model.User{}, err
+	}
+	return u, nil
+}
+
+// --- TOTP ---
+
+func (s *Service) totpPurpose(username string) string { return "user:" + username + ":totp:v1" }
+
+func (s *Service) decryptTOTP(u model.User) ([]byte, error) {
+	if len(u.TOTPSecret) == 0 {
+		return nil, ErrTOTPNotEnabled
+	}
+	return s.sealer.Open(s.totpPurpose(u.Username), u.TOTPSecret, u.TOTPSecretVersion)
+}
+
+// BeginTOTPSetup 生成 TOTP 种子（未启用），返回 base32 与 otpauth URL。
+func (s *Service) BeginTOTPSetup(ctx context.Context, username string) (string, string, error) {
+	u, err := s.store.User(ctx, username)
+	if err != nil {
+		return "", "", err
+	}
+	if u.TOTPEnabled {
+		return "", "", ErrTOTPEnabled
+	}
+	raw, encoded, err := auth.NewTOTPSecret()
+	if err != nil {
+		return "", "", err
+	}
+	sealed := s.sealer.Seal(s.totpPurpose(username), raw)
+	clear(raw)
+	if err := s.store.SetTOTPSecret(ctx, username, sealed, auth.KeyVersion); err != nil {
+		return "", "", err
+	}
+	return encoded, auth.TOTPURL("PureTun", username, encoded), nil
+}
+
+// EnableTOTP 校验首次验证码，启用 TOTP 并返回一次性恢复码。
+func (s *Service) EnableTOTP(ctx context.Context, username, code string) ([]string, error) {
+	u, err := s.store.User(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	if u.TOTPEnabled {
+		return nil, ErrTOTPEnabled
+	}
+	secret, err := s.decryptTOTP(u)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(secret)
+	if _, ok := auth.VerifyTOTP(secret, code, time.Now(), 1); !ok {
+		return nil, ErrTOTPInvalid
+	}
+	if err = s.store.EnableTOTP(ctx, username, 0); err != nil {
+		return nil, err
+	}
+	codes, hashes, err := auth.GenerateRecoveryCodes(10)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.store.ReplaceRecoveryCodes(ctx, username, hashes, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+// VerifySecondFactor 校验 TOTP 或恢复码；TOTP 时间步与恢复码消费均原子防重放。
+func (s *Service) VerifySecondFactor(ctx context.Context, username, code string) error {
+	u, err := s.store.User(ctx, username)
+	if err != nil {
+		return ErrTOTPInvalid
+	}
+	if !u.TOTPEnabled {
+		return ErrTOTPNotEnabled
+	}
+	secret, err := s.decryptTOTP(u)
+	if err != nil {
+		return ErrTOTPInvalid
+	}
+	step, ok := auth.VerifyTOTP(secret, code, time.Now(), 1)
+	clear(secret)
+	if ok {
+		if err := s.store.AdvanceTOTPStep(ctx, username, step); err != nil {
+			return ErrTOTPInvalid // 重放或并发使用同一时间步
+		}
+		return nil
+	}
+	if strings.Contains(code, "-") || len(strings.TrimSpace(code)) >= 8 {
+		used, err := s.store.ConsumeRecoveryCode(ctx, username, auth.RecoveryCodeDigest(code), time.Now().UTC())
+		if err != nil {
+			return ErrTOTPInvalid
+		}
+		if used {
+			return nil
+		}
+	}
+	return ErrTOTPInvalid
+}
+
+// DisableTOTP 校验二级验证后关闭 TOTP 并清空恢复码。
+func (s *Service) DisableTOTP(ctx context.Context, username, code string) error {
+	if err := s.VerifySecondFactor(ctx, username, code); err != nil {
+		return err
+	}
+	if err := s.store.DisableTOTP(ctx, username); err != nil {
+		return err
+	}
+	return s.store.ReplaceRecoveryCodes(ctx, username, nil, time.Now().UTC())
+}
+
+// RecoveryCodeCount 返回未使用的恢复码数量。
+func (s *Service) RecoveryCodeCount(ctx context.Context, username string) (int, error) {
+	return s.store.RecoveryCodeCount(ctx, username)
+}
+
+// RegenerateRecoveryCodes 校验二级验证后重新生成恢复码。
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, username, code string) ([]string, error) {
+	if err := s.VerifySecondFactor(ctx, username, code); err != nil {
+		return nil, err
+	}
+	codes, hashes, err := auth.GenerateRecoveryCodes(10)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.store.ReplaceRecoveryCodes(ctx, username, hashes, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }

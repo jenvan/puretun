@@ -1,6 +1,6 @@
 # PureTun 编码计划
 
-**2026-12-12 M10 已完成，M11 起待实施。** 需求见 [PRD](PRD.md)，实现决策见 [TAD](TAD.md)，远程前端体积及交付约束见[资源评估](ASSETS.md)。每阶段完成后更新实际状态、操作说明和变更历史，记录验证命令及结果。
+**2026-12-12 M11 已完成，M12 起待实施。** 需求见 [PRD](PRD.md)，实现决策见 [TAD](TAD.md)，远程前端体积及交付约束见[资源评估](ASSETS.md)。每阶段完成后更新实际状态、操作说明和变更历史，记录验证命令及结果。
 
 ## 1. 已完成基线
 
@@ -59,11 +59,21 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 ### M11 Web 骨架、身份与个人中心
 
+状态：已完成。交付 Vue 3 + TypeScript + Vite + Tailwind 前端与四级静态来源、管理员一次性初始化、Argon2id 登录与可撤销会话、TOTP/恢复码、再认证与频控、个人中心（密码/公钥/设备/TOTP）及最后管理员保护；API/Cookie/CSRF/错误码约定已回写 TAD §7.2。
+
 - 引入 Vue 3、TypeScript、Vite、Tailwind 和组件体系，建立统一 Web 路由、嵌入资源及开发代理。
 - 完成管理员初始化、Argon2id 登录、可撤销会话、TOTP/恢复码、再认证和频控。
 - 完成密码、公钥、TOTP、会话设备管理及本机救援，保护最后有效管理员。
 - 验收覆盖初始化并发与过期 token、用户名枚举、TOTP/恢复码并发重放、会话轮换与撤销、越权、CSRF、Origin、敏感信息脱敏。
 - 检查四级静态来源、无值/有值 `--web-dev`、HMR 与业务 WS 并存、后端路径独立错误、缺失资源 404、整套静态来源选择和前端路由刷新，验证开发登录/HTTPS 联调及生产部署入口关闭代理。
+
+验证（2026-12-12，Go 1.26.0 / Node 26.0 / pnpm 10.32 / OpenSSH 无关）：
+
+- `go build ./...`、`go vet ./...`、`go test -race ./...` 通过；新增 API 用例覆盖初始化并发与过期令牌、登录用户名枚举、登录频控、CSRF/Origin、TOTP 重放、恢复码一次性、会话轮换与撤销、再认证窗口、禁用用户会话失效、最后管理员保护与 TOTP 救援。
+- `frontend` 下 `vue-tsc --noEmit && vite build` 通过，产物写入 `internal/web/dist` 并嵌入二进制；`go test` 覆盖 dev/dir/workdir/embed/占位壳、SPA 回退、缺失资源 404 与 Host 分流。
+- 浏览器实测（agent-browser）：`/` 未初始化时跳 `/setup`；一次性令牌创建管理员后自动登录；个人中心登记公钥、5 分钟后触发再认证并按提示重新验证后成功；绑定 TOTP 展示 10 个恢复码；退出后用户名口令 + TOTP 完成登录；直接刷新 `/settings` 不 403。
+- 开发代理：Vite 固定 `127.0.0.1:5173`；`serve --web-dev` 下页面由 Vite 提供、`@vite/client` HMR 连接建立（console `[vite] connected`），`/api` 仍由 Go 处理。
+- 剩余：映射页面与私有 HTTP 授权（M12）、管理模块/审计/证书列表（M13）、Web SSH/VNC（M14）、PWA 与正式构建（M15）、RDP（M16）；生产 TLS/cookie 的 HTTPS 联调需在具备证书的环境复测。
 
 ### M12 用户映射与私有 HTTP 网关
 

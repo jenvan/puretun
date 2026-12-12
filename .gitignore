@@ -22,3 +22,11 @@ bin/
 /.env
 /puretun.db*
 /puretun_host_ed25519
+
+# 前端构建产物（保留占位目录供 go:embed）
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+frontend/node_modules/
+frontend/dist/
+.pnpm-store/
+.gocache/

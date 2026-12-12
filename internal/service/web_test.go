@@ -1,0 +1,66 @@
+package service
+
+import (
+	"context"
+	"encoding/base32"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jenvan/puretun/internal/auth"
+	"github.com/jenvan/puretun/internal/model"
+)
+
+func TestLastAdminProtection(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := context.Background()
+	admin := model.User{Username: "root", Role: "admin"}
+	if err := svc.CreateUser(ctx, admin, "root-long-password-1", false); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if err := svc.EditUser(ctx, "root", func(u *model.User) error { u.Enabled = &disabled; return nil }, nil); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("停用最后管理员应被拒绝: %v", err)
+	}
+	if err := svc.DeleteUser(ctx, "root"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("删除最后管理员应被拒绝: %v", err)
+	}
+	// 增加第二个管理员后可停用第一个。
+	if err := svc.CreateUser(ctx, model.User{Username: "root2", Role: "admin"}, "root2-long-password-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EditUser(ctx, "root", func(u *model.User) error { u.Enabled = &disabled; return nil }, nil); err != nil {
+		t.Fatalf("非最后管理员应可停用: %v", err)
+	}
+}
+
+func TestResetTOTP(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := context.Background()
+	createUser(t, svc, "alice", nil)
+	secretB32, _, err := svc.BeginTOTPSetup(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretB32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.TOTPCodeAt(raw, auth.TOTPStep(time.Now()))
+	if _, err = svc.EnableTOTP(ctx, "alice", code); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.ResetTOTP(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := svc.store.User(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.TOTPEnabled || len(u.TOTPSecret) != 0 {
+		t.Fatalf("救援后 TOTP 未清除: %+v", u)
+	}
+	if n, _ := svc.RecoveryCodeCount(ctx, "alice"); n != 0 {
+		t.Fatalf("救援后恢复码未清除: %d", n)
+	}
+}

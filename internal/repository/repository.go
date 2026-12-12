@@ -21,7 +21,7 @@ var (
 type Store struct{ DB *sql.DB }
 type rowScanner interface{ Scan(...any) error }
 
-const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp"
+const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp,totp_secret,totp_secret_version,totp_enabled,totp_last_step"
 
 func scanUser(s rowScanner) (model.User, error) {
 	var u model.User
@@ -29,9 +29,11 @@ func scanUser(s rowScanner) (model.User, error) {
 	var ports string
 	var created int64
 	var maxConns, maxMaps, allowTCP sql.NullInt64
-	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP); err != nil {
+	var secret []byte
+	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP, &secret, &u.TOTPSecretVersion, &u.TOTPEnabled, &u.TOTPLastStep); err != nil {
 		return u, err
 	}
+	u.TOTPSecret = secret
 	u.Enabled = &enabled
 	u.CreatedAt = time.Unix(0, created).UTC()
 	if maxConns.Valid {
@@ -95,13 +97,19 @@ func (s Store) PutUser(ctx context.Context, u model.User) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+	var secret any
+	if len(u.TOTPSecret) > 0 {
+		secret = u.TOTPSecret
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, role=excluded.role, enabled=excluded.enabled,
  duration_ns=excluded.duration_ns, allowed_ports=excluded.allowed_ports, expiry_ns=excluded.expiry_ns, note=excluded.note,
  created_at=excluded.created_at, max_connections=excluded.max_connections, max_mappings=excluded.max_mappings,
- allow_tcp=excluded.allow_tcp`,
+ allow_tcp=excluded.allow_tcp, totp_secret=excluded.totp_secret, totp_secret_version=excluded.totp_secret_version,
+ totp_enabled=excluded.totp_enabled, totp_last_step=excluded.totp_last_step`,
 		u.Username, u.PasswordHash, u.Role, u.IsEnabled(), u.Duration, string(jsonPorts), u.Expiry, u.Note, u.CreatedAt.UnixNano(),
-		nullableInt(u.MaxConnections), nullableInt(u.MaxMappings), nullableBool(u.AllowTCP))
+		nullableInt(u.MaxConnections), nullableInt(u.MaxMappings), nullableBool(u.AllowTCP),
+		secret, u.TOTPSecretVersion, u.TOTPEnabled, u.TOTPLastStep)
 	return err
 }
 func (s Store) DeleteUser(ctx context.Context, name string) error {
@@ -430,4 +438,228 @@ func (s Store) Finish(ctx context.Context, rev int64, ok bool) error {
 		return ErrConflict
 	}
 	return nil
+}
+
+// --- Web 身份、会话与 TOTP ---
+
+// SetTOTPSecret 保存（尚未启用的）TOTP 种子密文。
+func (s Store) SetTOTPSecret(ctx context.Context, username string, secret []byte, version int) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE users SET totp_secret=?, totp_secret_version=?, totp_enabled=0, totp_last_step=0 WHERE username=?", secret, version, username)
+	return err
+}
+
+// EnableTOTP 在验证通过后启用 TOTP 并推进时间步。
+func (s Store) EnableTOTP(ctx context.Context, username string, step int64) error {
+	result, err := s.DB.ExecContext(ctx, "UPDATE users SET totp_enabled=1, totp_last_step=? WHERE username=? AND totp_secret IS NOT NULL", step, username)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// DisableTOTP 清除 TOTP 种子与启用状态。
+func (s Store) DisableTOTP(ctx context.Context, username string) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE users SET totp_secret=NULL, totp_secret_version=0, totp_enabled=0, totp_last_step=0 WHERE username=?", username)
+	return err
+}
+
+// AdvanceTOTPStep 原子推进最后成功时间步；已用过的步或更早的步返回 ErrConflict。
+func (s Store) AdvanceTOTPStep(ctx context.Context, username string, step int64) error {
+	result, err := s.DB.ExecContext(ctx, "UPDATE users SET totp_last_step=? WHERE username=? AND totp_enabled=1 AND totp_last_step < ?", step, username, step)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (s Store) CountAdmins(ctx context.Context) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE role='admin'").Scan(&n)
+	return n, err
+}
+
+// CreateFirstAdmin 在没有任何管理员时创建管理员并原子消费初始化令牌。
+func (s Store) CreateFirstAdmin(ctx context.Context, u model.User, tokenHash string, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var admins int
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE role='admin'").Scan(&admins); err != nil {
+		return err
+	}
+	if admins > 0 {
+		return ErrConflict
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE setup_tokens SET used_at=? WHERE id=1 AND token_hash=? AND used_at IS NULL AND expires_at>?", now.UnixNano(), tokenHash, now.UnixNano())
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrInvalidSetupToken
+	}
+	ports := u.AllowedPorts
+	if ports == nil {
+		ports = []int{}
+	}
+	jsonPorts, err := json.Marshal(ports)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO users(username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, u.Username, u.PasswordHash, "admin", true, u.Duration, string(jsonPorts), u.Expiry, u.Note, u.CreatedAt.UnixNano(), nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+var ErrInvalidSetupToken = errors.New("初始化令牌无效、已使用或已过期")
+
+func (s Store) PutSetupToken(ctx context.Context, tokenHash string, now, expires time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO setup_tokens(id,token_hash,created_at,expires_at,used_at) VALUES(1,?,?,?,NULL)
+ ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, created_at=excluded.created_at, expires_at=excluded.expires_at, used_at=NULL`,
+		tokenHash, now.UnixNano(), expires.UnixNano())
+	return err
+}
+
+// ValidSetupToken 报告是否存在未使用且未过期的初始化令牌。
+func (s Store) ValidSetupToken(ctx context.Context, now time.Time) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM setup_tokens WHERE id=1 AND used_at IS NULL AND expires_at>?", now.UnixNano()).Scan(&n)
+	return n == 1, err
+}
+
+const sessionColumns = "id,username,created_at,expires_at,last_seen_at,reauth_at,ip,user_agent,auth_level,revoked"
+
+func scanSession(s rowScanner) (model.WebSession, error) {
+	var out model.WebSession
+	var created, expires, last, reauth int64
+	if err := s.Scan(&out.ID, &out.Username, &created, &expires, &last, &reauth, &out.IP, &out.UserAgent, &out.AuthLevel, &out.Revoked); err != nil {
+		return out, err
+	}
+	out.CreatedAt = time.Unix(0, created).UTC()
+	out.ExpiresAt = time.Unix(0, expires).UTC()
+	out.LastSeenAt = time.Unix(0, last).UTC()
+	out.ReauthAt = time.Unix(0, reauth).UTC()
+	return out, nil
+}
+
+func (s Store) CreateWebSession(ctx context.Context, sess model.WebSession, tokenHash string) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO web_sessions(id,token_hash,username,created_at,expires_at,last_seen_at,reauth_at,ip,user_agent,auth_level,revoked)
+ VALUES(?,?,?,?,?,?,?,?,?,?,0)`, sess.ID, tokenHash, sess.Username, sess.CreatedAt.UnixNano(), sess.ExpiresAt.UnixNano(),
+		sess.LastSeenAt.UnixNano(), sess.ReauthAt.UnixNano(), sess.IP, sess.UserAgent, sess.AuthLevel)
+	return err
+}
+
+func (s Store) WebSessionByTokenHash(ctx context.Context, tokenHash string) (model.WebSession, error) {
+	return scanSession(s.DB.QueryRowContext(ctx, "SELECT "+sessionColumns+" FROM web_sessions WHERE token_hash=?", tokenHash))
+}
+
+func (s Store) WebSessionByID(ctx context.Context, id string) (model.WebSession, error) {
+	return scanSession(s.DB.QueryRowContext(ctx, "SELECT "+sessionColumns+" FROM web_sessions WHERE id=?", id))
+}
+
+func (s Store) TouchWebSession(ctx context.Context, id string, now time.Time) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET last_seen_at=? WHERE id=? AND revoked=0", now.UnixNano(), id)
+	return err
+}
+
+// RotateWebSession 登录/再认证/权限变化时轮换会话标识与 token。
+func (s Store) RotateWebSession(ctx context.Context, id, newID, newHash string, level string, reauthAt time.Time) error {
+	result, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET id=?, token_hash=?, auth_level=?, reauth_at=? WHERE id=? AND revoked=0", newID, newHash, level, reauthAt.UnixNano(), id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s Store) SetSessionReauth(ctx context.Context, id string, at time.Time) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET reauth_at=? WHERE id=? AND revoked=0", at.UnixNano(), id)
+	return err
+}
+
+func (s Store) RevokeWebSession(ctx context.Context, id string) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET revoked=1 WHERE id=?", id)
+	return err
+}
+
+// RevokeUserSessions 撤销用户全部会话；exceptID 可保留当前会话。
+func (s Store) RevokeUserSessions(ctx context.Context, username, exceptID string) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET revoked=1 WHERE username=? AND id<>? AND revoked=0", username, exceptID)
+	return err
+}
+
+func (s Store) UserWebSessions(ctx context.Context, username string) ([]model.WebSession, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT "+sessionColumns+" FROM web_sessions WHERE username=? ORDER BY last_seen_at DESC", username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.WebSession{}
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceRecoveryCodes 用新一批恢复码替换旧恢复码。
+func (s Store) ReplaceRecoveryCodes(ctx context.Context, username string, hashes []string, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM totp_recovery_codes WHERE username=?", username); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO totp_recovery_codes(code_hash,username,created_at,used_at) VALUES(?,?,?,NULL)", h, username, now.UnixNano()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ConsumeRecoveryCode 原子消费一个未使用的恢复码。
+func (s Store) ConsumeRecoveryCode(ctx context.Context, username, hash string, now time.Time) (bool, error) {
+	result, err := s.DB.ExecContext(ctx, "UPDATE totp_recovery_codes SET used_at=? WHERE username=? AND code_hash=? AND used_at IS NULL", now.UnixNano(), username, hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (s Store) RecoveryCodeCount(ctx context.Context, username string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM totp_recovery_codes WHERE username=? AND used_at IS NULL", username).Scan(&n)
+	return n, err
 }

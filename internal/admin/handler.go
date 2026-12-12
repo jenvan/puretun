@@ -203,6 +203,13 @@ func NewHandler(deps Deps) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	mux.HandleFunc("POST /api/accounts/{account}/totp/reset", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.ResetTOTP(r.Context(), r.PathValue("account"))) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	// --- Mappings ---
 	mux.HandleFunc("GET /api/mappings", func(w http.ResponseWriter, r *http.Request) {
 		list, err := deps.Service.Mappings(r.Context(), r.URL.Query().Get("username"))
@@ -276,6 +283,15 @@ func NewHandler(deps Deps) http.Handler {
 			return
 		}
 		respondJSON(w, http.StatusCreated, m)
+	})
+
+	// --- 初始化令牌（仅 Unix socket，本地救援用） ---
+	mux.HandleFunc("POST /api/setup/token", func(w http.ResponseWriter, r *http.Request) {
+		token, expires, err := deps.Service.IssueSetupToken(r.Context())
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": expires})
 	})
 
 	// --- Settings ---

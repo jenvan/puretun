@@ -2,6 +2,31 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M11 Web 骨架、身份与个人中心
+
+### 动机
+
+M10 只有 CLI 与 SSH 能力，没有浏览器入口与 Web 身份体系；按 PRD R-23、R-26、R-31–R-34、R-40、R-43–R-44、R-52 交付 Web 骨架、初始化、登录、TOTP、再认证与个人中心，为 M12/M13 的映射与管理页面打底。
+
+### 变更清单
+
+- **Added：Vue 前端**。`frontend/` 使用 Vue 3 + TypeScript + Vite + Tailwind，shadcn-vue 组件约定（cva/clsx/tailwind-merge/reka-ui/lucide），路由级分包；初始化、登录/两步验证、面板、个人中心与 404 页面。
+- **Added：四级静态来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`，缺失正式构建时使用受版本管理的占位壳；开发代理转发非后端路径（含 HMR WebSocket），`/api`、`/ws`、`/webhooks`、`/health` 由后端处理；SPA 回退只接管 HTML 导航，缺失静态资源 404。
+- **Added：初始化**。无管理员时启动或 `puretun setup-token` 签发一次性令牌（仅控制台/本机 socket），`/setup` 事务内校验“无管理员”并消费令牌；并发仅允许一次成功，支持过期。
+- **Added：Web 身份**（R-31–R-34）。Argon2id 登录、可撤销 `web_sessions`（token 摘要、设备、到期、认证级别）、登录/TOTP/再认证/初始化频控、CSRF 双提交与 Origin 校验、会话轮换与撤销。
+- **Added：TOTP 与恢复码**（R-32）。30 秒/6 位 HMAC-SHA1、时间步原子推进防重放、10 个一次性恢复码、绑定/关闭/重生成；种子以 APP_SECRET_KEY 派生密钥加密并按用户绑定 AAD。
+- **Added：个人中心**（R-33）。改密（撤销其他设备）、具名公钥管理、设备会话列表与撤销、再认证窗口、配额与有效期展示。
+- **Added：最后管理员保护与救援**。停用/过期/降级/删除最后有效管理员返回 forbidden；`puretun account reset-totp` 与 `puretun setup-token` 提供本机救援。
+- **Changed：配置**。新增 `web.session_ttl`（12h）、`web.reauth_ttl`（5m）、`web.setup_token_ttl`（30m）；`serve` 增加 `--web-dev`、`--web-dir`。
+- **Changed：数据模型**。迁移 003 增加用户 TOTP 列与 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。
+- **Docs**：TAD 回写 Web API/认证/静态来源约定；OPERATIONS 增加控制台、TOTP、救援与前端开发流程；AGENTS 更新命令、结构与约束；CODING_PLAN 标记 M11 完成并记录验证。
+
+### 影响面
+
+- 新增 `frontend/`、`internal/api/`、`internal/gateway/`、`internal/web/`、`internal/auth/{totp,tokens}.go`、`internal/model/web.go`、迁移 003、`cmd/puretun/cmd/setup.go`。
+- 修改 `cmd/puretun/cmd/{serve,account}.go`、`internal/{admin,config,model,repository,service}`、`Makefile`、`.gitignore`、`cmd/puretun/config.default.yaml`、`.env.example`。
+- 首次访问根域需要完成 `/setup`；未构建前端时显示开发占位页。Windows/macOS 之外的 HTTPS cookie 行为需在具备证书的环境复测。
+
 ## [2026-12-12] M10 多用户多连接、具名公钥与持久映射
 
 ### 动机

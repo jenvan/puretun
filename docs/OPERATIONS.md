@@ -1,12 +1,12 @@
 # PureTun 操作手册
 
-本文对应 M10 已实现行为。Web 面板、TOTP、Web SSH/VNC/RDP 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M11 已实现行为。Web 控制台（初始化、登录、个人中心、TOTP、公钥与设备会话）已可用；持久映射页面与 Web SSH/VNC/RDP 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
 按 [README](../README.md) 构建并启动。`puretun init [path]` 默认生成工作目录下的 `config.yaml`，已有文件备份为 `config.yaml.bak.<timestamp>`。默认监听 SSH `:42222`、HTTP `:80`、HTTPS `:443` 和管理 socket `/tmp/puretun.sock`；显式设置 `listen.https: ''` 可关闭独立 HTTPS 监听。默认 DB 和 SSH host key 位于工作目录，建议部署在权限受控的持久目录。
 
-`APP_SECRET_KEY` 必须为 32 个随机字节的标准 Base64，使用 `puretun generate-key` 生成，初次部署后保持不变。无密钥或密钥与已有数据库不匹配时拒绝启动。初始化空库后，通过本机 Unix socket 创建账号，空库不会进入开放模式。
+`APP_SECRET_KEY` 必须为 32 个随机字节的标准 Base64，使用 `puretun generate-key` 生成，初次部署后保持不变。无密钥或密钥与已有数据库不匹配时拒绝启动。空库启动时会在控制台打印一次性管理员初始化令牌，打开根域 `/setup` 创建管理员；也可运行 `puretun setup-token` 重新签发。空库不会进入开放模式。
 
 M9 不读取旧 YAML 账号及旧管理 API 配置，也不接受旧监听、日志级别或端口池覆盖 flag。可用 `init` 生成启动文件，按需重配环境变量、通过 `account add` 重建账号及凭据。要保留 SSH 服务端身份，可令 `PURETUN_HOST_KEY` 指向现有私钥。
 
@@ -93,6 +93,46 @@ puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止�
 ```bash
 puretun mapping save <conn-id> <binding-id> --username alice --name saved --target localhost:3000
 ```
+
+## 4.2 Web 控制台与身份
+
+首次启动（或尚无管理员时）在控制台获取一次性令牌，或在服务本机执行：
+
+```bash
+puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
+```
+
+浏览器打开 `https://<根域>/setup`（未启用 HTTPS 时为 `http://<根域>/setup`），提交令牌、管理员用户名与 12 字节以上密码。初始化接口在同一事务内保证只有一个管理员产生；完成后令牌立即失效。
+
+登录后可用根域页面：
+
+- `/`：账号状态、配额、公钥与两步验证概览。
+- `/settings`：修改密码（会撤销其他设备会话）、SSH 公钥增删、TOTP 绑定/关闭/恢复码重生成、登录设备查看与撤销、重新验证。
+- 敏感操作（改密、公钥、TOTP、撤销其他设备）需要在 `web.reauth_ttl`（默认 5 分钟）内重新输入密码；启用 TOTP 后还需动态码或恢复码。
+- TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。
+- 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun account reset-totp <username>` 救援，忘记密码用 `puretun account set-password <username>`。
+
+Web 会话 cookie 在启用 HTTPS 监听时为 `__Host-puretun_session`（Secure、HttpOnly、SameSite=Lax），纯 HTTP 开发实例使用 `puretun_session`。所有写请求要求 CSRF 双提交 token 与同源 Origin。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
+
+## 4.3 前端开发与静态来源
+
+前端源码位于 `frontend/`，构建产物写入 `internal/web/dist` 并嵌入二进制（仓库不提交 dist）。
+
+```bash
+make web-install     # pnpm install --frozen-lockfile
+make web-build       # vue-tsc 类型检查 + vite build
+make web-dev         # Vite 开发服务器（默认 127.0.0.1:5173）
+```
+
+开发联调让 Go 充当入口，HMR 与 API 同源：
+
+```bash
+./bin/puretun serve --web-dev                       # 代理 http://127.0.0.1:5173
+./bin/puretun serve --web-dev=http://127.0.0.1:5173
+./bin/puretun serve --web-dir=./internal/web/dist   # 指定静态目录
+```
+
+未加参数时按“工作目录 `web/` → 内嵌资源”选择；`/api`、`/ws`、`/webhooks`、`/health` 始终由后端处理。缺少正式构建时使用开发占位页，发布前必须执行 `make web-build` 并复测。
 
 ## 5. OpenSSH 用法
 

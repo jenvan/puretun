@@ -230,6 +230,19 @@ var accountSetPasswordCmd = &cobra.Command{
 	},
 }
 
+var accountResetTOTPCmd = &cobra.Command{
+	Use:   "reset-totp <username>",
+	Short: "本机救援：清除用户的 TOTP 与恢复码",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := adminClient().Post("/api/accounts/"+args[0]+"/totp/reset", nil, nil); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "已清除 %s 的两步验证配置。\n", args[0])
+		return nil
+	},
+}
+
 var accountKeyCmd = &cobra.Command{
 	Use:   "key",
 	Short: "用户 SSH 公钥管理",
@@ -324,5 +337,5 @@ func init() {
 	accountKeyCmd.AddCommand(accountKeyListCmd, accountKeyAddCmd, accountKeyRemoveCmd)
 	accountCmd.AddCommand(accountListCmd, accountAddCmd, accountRevokeCmd,
 		accountSetDurationCmd, accountSetPortCmd, accountSetExpiryCmd, accountSetQuotaCmd,
-		accountSetPasswordCmd, accountKeyCmd)
+		accountSetPasswordCmd, accountResetTOTPCmd, accountKeyCmd)
 }

@@ -1,0 +1,395 @@
+package api
+
+import (
+	"bytes"
+	"encoding/base32"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jenvan/puretun/internal/auth"
+	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/database"
+	"github.com/jenvan/puretun/internal/model"
+	"github.com/jenvan/puretun/internal/service"
+)
+
+const testPassword = "test-long-password-123"
+
+func newTestAPI(t *testing.T, rl config.RateLimit) (*httptest.Server, *service.Service, *database.Database) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	base := config.Layer{Config: config.Defaults()}
+	base.Config.AppSecretKey = auth.GenerateKey()
+	base.Config.Listen.HTTP = "127.0.0.1:0"
+	base.Config.RateLimit = rl
+	svc, err := service.New(ctx, db.DB, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Start(ctx, func(config.Config) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	web := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "web-shell") })
+	api := NewHandler(Deps{Service: svc, Web: web, CookieSecure: false, RateLimit: rl})
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	return srv, svc, db
+}
+
+func createUser(t *testing.T, svc *service.Service, name string) {
+	t.Helper()
+	if err := svc.CreateUser(t.Context(), model.User{Username: name}, testPassword, false); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+}
+
+type testClient struct {
+	t    *testing.T
+	base string
+	http *http.Client
+	csrf string
+}
+
+func newClient(t *testing.T, base string) *testClient {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &testClient{t: t, base: base, http: &http.Client{Jar: jar}}
+	resp, body := c.do(http.MethodGet, "/api/auth/csrf", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("csrf: %d %s", resp.StatusCode, body)
+	}
+	var out struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.CSRFToken == "" {
+		t.Fatalf("csrf body: %s", body)
+	}
+	c.csrf = out.CSRFToken
+	return c
+}
+
+func (c *testClient) do(method, path string, body any, headers map[string]string) (*http.Response, []byte) {
+	c.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, c.base+path, reader)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return resp, raw
+}
+
+func (c *testClient) login(username, password string) (*http.Response, []byte) {
+	return c.do(http.MethodPost, "/api/auth/login", map[string]string{"username": username, "password": password}, nil)
+}
+
+func setupAdmin(t *testing.T, svc *service.Service) (string, string) {
+	t.Helper()
+	token, _, err := svc.IssueSetupToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token, "admin"
+}
+
+func TestSetupFlow(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	c := newClient(t, srv.URL)
+	token, _ := setupAdmin(t, svc)
+
+	var status struct {
+		NeedsSetup bool `json:"needs_setup"`
+	}
+	resp, body := c.do(http.MethodGet, "/api/setup/status", nil, nil)
+	if resp.StatusCode != http.StatusOK || !json.Valid(body) ||
+		json.Unmarshal(body, &status) != nil || !status.NeedsSetup {
+		t.Fatalf("初始化状态异常: %d %s", resp.StatusCode, body)
+	}
+	resp, body = c.do(http.MethodPost, "/api/setup", map[string]any{"token": token, "username": "root", "password": testPassword}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("初始化失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = c.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"role":"admin"`)) {
+		t.Fatalf("初始化后会话异常: %d %s", resp.StatusCode, body)
+	} else if bytes.Contains(body, []byte("0001-01-01")) {
+		t.Fatalf("无有效期时不应输出零值时间: %s", body)
+	}
+	// 令牌一次性：第二次初始化被拒绝。
+	other := newClient(t, srv.URL)
+	if resp, body = other.do(http.MethodPost, "/api/setup", map[string]any{"token": token, "username": "root2", "password": testPassword}, nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("重复初始化应冲突: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestSetupTokenExpiryAndConcurrency(t *testing.T) {
+	srv, svc, db := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	token, _ := setupAdmin(t, svc)
+	if _, err := db.Exec("UPDATE setup_tokens SET expires_at=0"); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, srv.URL)
+	if resp, body := c.do(http.MethodPost, "/api/setup", map[string]any{"token": token, "username": "root", "password": testPassword}, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("过期令牌应拒绝: %d %s", resp.StatusCode, body)
+	}
+
+	token2, _, err := svc.IssueSetupToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			cl := newClient(t, srv.URL)
+			resp, _ := cl.do(http.MethodPost, "/api/setup", map[string]any{"token": token2, "username": "root" + string(rune('a'+i)), "password": testPassword}, nil)
+			results <- resp.StatusCode
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	var ok, conflict int
+	for code := range results {
+		switch code {
+		case http.StatusCreated:
+			ok++
+		case http.StatusConflict:
+			conflict++
+		}
+	}
+	if ok != 1 || conflict != 1 {
+		t.Fatalf("并发初始化应恰好成功一次: ok=%d conflict=%d", ok, conflict)
+	}
+}
+
+func TestLoginEnumerationAndCSRF(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c := newClient(t, srv.URL)
+	_, unknown := c.login("nobody", testPassword)
+	_, wrong := c.login("alice", "wrong-password-123")
+	var a, b errorBody
+	_ = json.Unmarshal(unknown, &struct{ Error *errorBody }{&a})
+	_ = json.Unmarshal(wrong, &struct{ Error *errorBody }{&b})
+	if a.Code != codeInvalidCreds || b.Code != codeInvalidCreds || a.Message != b.Message {
+		t.Fatalf("登录失败信息泄露账号存在性: %+v %+v", a, b)
+	}
+	// 缺少 CSRF 头。
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login", strings.NewReader(`{"username":"alice","password":"x"}`))
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("缺少 CSRF 应 403，实际 %d", resp.StatusCode)
+	}
+	// 伪造 Origin。
+	cl := newClient(t, srv.URL)
+	if resp, _ := cl.do(http.MethodPost, "/api/auth/login", map[string]string{"username": "alice", "password": testPassword}, map[string]string{"Origin": "https://evil.test"}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("跨源 Origin 应 403，实际 %d", resp.StatusCode)
+	}
+}
+
+func TestRateLimitLogin(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 2, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c := newClient(t, srv.URL)
+	for i := 0; i < 2; i++ {
+		if resp, _ := c.login("alice", "wrong-password-123"); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("第 %d 次应为 401，实际 %d", i+1, resp.StatusCode)
+		}
+	}
+	if resp, _ := c.login("alice", testPassword); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("超限应 429，实际 %d", resp.StatusCode)
+	}
+}
+
+func enableTOTP(t *testing.T, svc *service.Service, username string) (string, []string) {
+	t.Helper()
+	secretB32, _, err := svc.BeginTOTPSetup(t.Context(), username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretB32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.TOTPCodeAt(raw, auth.TOTPStep(time.Now()))
+	codes, err := svc.EnableTOTP(t.Context(), username, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, codes
+}
+
+func TestTOTPLoginAndReplay(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	code, _ := enableTOTP(t, svc, "alice")
+
+	c := newClient(t, srv.URL)
+	resp, body := c.login("alice", testPassword)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"totp_required":true`)) {
+		t.Fatalf("应进入 TOTP 待验证状态: %d %s", resp.StatusCode, body)
+	}
+	// 待验证会话不能访问需二次验证的接口。
+	if resp, _ := c.do(http.MethodGet, "/api/me/keys", nil, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("pending 会话应被拒绝: %d", resp.StatusCode)
+	}
+	if resp, body = c.do(http.MethodPost, "/api/auth/totp", map[string]string{"code": code}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("TOTP 完成失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ = c.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("完成后会话应有效: %d", resp.StatusCode)
+	}
+	// 同一时间步重放：重新登录后再次提交同一验证码必须失败。
+	c2 := newClient(t, srv.URL)
+	if resp, _ = c2.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("重新登录失败: %d", resp.StatusCode)
+	}
+	if resp, _ = c2.do(http.MethodPost, "/api/auth/totp", map[string]string{"code": code}, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("验证码重放应失败: %d", resp.StatusCode)
+	}
+}
+
+func TestRecoveryCodeSingleUse(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	_, codes := enableTOTP(t, svc, "alice")
+
+	c := newClient(t, srv.URL)
+	_, _ = c.login("alice", testPassword)
+	if resp, body := c.do(http.MethodPost, "/api/auth/totp", map[string]string{"code": codes[0]}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("恢复码登录失败: %d %s", resp.StatusCode, body)
+	}
+	c2 := newClient(t, srv.URL)
+	_, _ = c2.login("alice", testPassword)
+	if resp, _ := c2.do(http.MethodPost, "/api/auth/totp", map[string]string{"code": codes[0]}, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("恢复码重放应失败: %d", resp.StatusCode)
+	}
+}
+
+func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c1 := newClient(t, srv.URL)
+	c2 := newClient(t, srv.URL)
+	if resp, _ := c1.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("登录失败")
+	}
+	if resp, _ := c2.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("登录失败")
+	}
+	const newPassword = "another-long-password-456"
+	if resp, body := c1.do(http.MethodPost, "/api/me/password", map[string]string{"current_password": testPassword, "new_password": newPassword}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("改密失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := c2.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("其他设备会话应被撤销: %d", resp.StatusCode)
+	}
+	if resp, _ := c1.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("当前会话应保留: %d", resp.StatusCode)
+	}
+}
+
+func TestReauthRequiredAndKeys(t *testing.T) {
+	srv, svc, db := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c := newClient(t, srv.URL)
+	_, _ = c.login("alice", testPassword)
+	// 新登录自带新鲜再认证窗口。
+	if resp, body := c.do(http.MethodGet, "/api/me/keys", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("读取公钥失败: %d %s", resp.StatusCode, body)
+	}
+	if _, err := db.Exec("UPDATE web_sessions SET reauth_at=0"); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := c.do(http.MethodPost, "/api/me/keys", map[string]string{"name": "laptop", "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJunk"}, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("过期再认证应被拒绝: %d", resp.StatusCode)
+	}
+	// 再认证后可以操作。
+	if resp, body := c.do(http.MethodPost, "/api/auth/reauth", map[string]string{"password": testPassword}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("再认证失败: %d %s", resp.StatusCode, body)
+	}
+	publicKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKmFj2p5m9XrY3Vq0v8bZcQyG1k1oVh0fYQb2rO7o0uN"
+	if resp, body := c.do(http.MethodPost, "/api/me/keys", map[string]string{"name": "laptop", "public_key": publicKey}, nil); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("登记公钥失败: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestDisabledUserSessionInvalid(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c := newClient(t, srv.URL)
+	_, _ = c.login("alice", testPassword)
+	disabled := false
+	if err := svc.EditUser(t.Context(), "alice", func(u *model.User) error { u.Enabled = &disabled; return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := c.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("禁用用户会话应立即失效: %d", resp.StatusCode)
+	}
+}
+
+func TestAPINotFoundAndHealth(t *testing.T) {
+	srv, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	c := newClient(t, srv.URL)
+	if resp, _ := c.do(http.MethodGet, "/api/nope", nil, nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未知 API 应 404: %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/nope", nil)
+	req.Header.Set("X-CSRF-Token", c.csrf)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未知 API POST 应 404 而非 405: %d", resp.StatusCode)
+	}
+	if resp, body := c.do(http.MethodGet, "/health", nil, nil); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"ok"`)) {
+		t.Fatalf("health 异常: %d %s", resp.StatusCode, body)
+	}
+}

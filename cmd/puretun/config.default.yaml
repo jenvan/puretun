@@ -31,4 +31,8 @@ account_defaults:
   max_connections: 8
   max_mappings: 20
   allow_tcp: true
+web:
+  session_ttl: 12h
+  reauth_ttl: 5m
+  setup_token_ttl: 30m
 assets_base_url: ''

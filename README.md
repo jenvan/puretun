@@ -2,19 +2,22 @@
 
 PureTun 是 Go 编写的内网穿透服务。客户端使用标准 OpenSSH，通过 `ssh -R` 建立 HTTP/HTTPS 或 TCP 隧道，不需要安装专用客户端。
 
-**当前已完成 M10。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载和本机管理 CLI 可用。用户与业务配置使用 SQLite，空库拒绝 SSH 登录。Web 管理面板、私有 HTTP 授权、PWA 与在线远程访问仍待后续阶段实现。
+**当前已完成 M11。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI，以及根域 Web 控制台（一次性初始化、Argon2id 登录、TOTP/恢复码、个人中心）可用。用户与业务配置使用 SQLite，空库拒绝登录。映射页面、私有 HTTP 授权、PWA 与在线 SSH/VNC 仍待后续阶段实现。
 
 ## 快速开始
 
 需要 Go 1.26 或兼容的更新版本。
 
 ```bash
+make web-build     # 构建前端并嵌入二进制（首次或前端改动后）
 make build
 umask 077
 printf 'APP_SECRET_KEY=%s\n' "$(./bin/puretun generate-key)" > .env  # 仅初次部署且 .env 不存在时
 ./bin/puretun init                                                # 生成可选的 config.yaml
 ./bin/puretun serve
 ```
+
+首次启动会在控制台输出一次性管理员初始化令牌，打开 `http://<根域>/setup` 创建管理员；也可运行 `./bin/puretun setup-token` 重新签发。
 
 服务启动后，在另一个终端创建用户，记下仅展示一次的随机密码；推荐再登记一把具名公钥。
 
@@ -55,3 +58,11 @@ ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 - [编码计划](docs/CODING_PLAN.md)
 - [远程资源评估](docs/ASSETS.md)
 - [变更日志](docs/CHANGELOG.md)
+
+## 开发前端
+
+```bash
+make web-install   # pnpm install --frozen-lockfile
+make web-dev       # Vite 开发服务器（127.0.0.1:5173）
+./bin/puretun serve --web-dev   # Go 同源入口，HMR 与 API 并存
+```

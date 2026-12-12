@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M10，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控和证书热加载。
+当前实现完成 M0–M11，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web 控制台（初始化、Argon2id 登录、可撤销会话、TOTP/恢复码、个人中心）。
 
-M11–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M12–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -16,7 +16,7 @@ M11–M16 待开发，需求与架构以第 3 节文档为准。以下速览描�
 
 - **SSH 接入层**（`internal/sshd`）：用户名走 username 位置，口令与具名公钥认证；`tcpip-forward` 按 `BindAddr` 分流命名映射（`mp-<id>`）、临时 HTTP 与临时 TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
-- **管理面**（`internal/admin` + `cmd/puretun/cmd`）：本地 Unix socket RPC 通过 service 读写 SQLite。Web 面板尚未开放。
+- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin`）：根域同一监听分发页面、API 与预留 WS；Web 与 Unix socket CLI 共用 service，业务数据在 SQLite。映射页面与远程入口尚未开放。
 
 ## 2. 协作规则（项目强制）
 
@@ -85,13 +85,19 @@ make build-linux             # 交叉编译 Linux x86_64 静态二进制（strip
 make test                    # go test -race ./...
 make run                     # 使用工作目录及环境配置启动，须已有部署密钥
 
+make web-install             # 安装前端锁定依赖（pnpm）
+make web-build               # vue-tsc 类型检查 + vite build，产物写入 internal/web/dist
+make web-dev                 # Vite 开发服务器（127.0.0.1:5173）
+
 ./bin/puretun init [path]    # 生成默认配置（已存在则备份）
 ./bin/puretun generate-key   # 生成一次性配置所需的随机部署密钥
+./bin/puretun setup-token    # 未初始化时签发一次性管理员令牌
 ./bin/puretun serve          # 默认工作目录 config.yaml，可省略；空库拒绝登录
+./bin/puretun serve --web-dev  # 代理本地 Vite，页面与 API 同源联调
 PURETUN_LOG_LEVEL=debug ./bin/puretun serve -c config.yaml
 ```
 
-`serve -c` 指定 YAML 来源，不改变配置优先级。`settings`、`db`、账号、会话、证书及统计命令见[操作手册](docs/OPERATIONS.md)。
+`serve -c` 指定 YAML 来源，不改变配置优先级；`--web-dev[=URL]` 与 `--web-dir=DIR` 选择前端来源。`settings`、`db`、账号、映射、会话、证书及统计命令见[操作手册](docs/OPERATIONS.md)。
 
 ## 7. 当前仓库结构
 
@@ -104,18 +110,24 @@ cmd/puretun/
     ├── serve.go               # 服务装配（config → sshd / http / tcp / admin）
     ├── init.go                # puretun init 生成默认配置
     ├── logger.go              # slog 日志构造
-    ├── account.go             # account add / list / revoke / set-* / key *
+    ├── account.go             # account add / list / revoke / set-* / key * / reset-totp
+    ├── setup.go               # setup-token 一次性管理员令牌
     ├── mapping.go             # mapping add / list / show / update / enable / disable / remove / save
     ├── session.go             # session list / show / kick / extend / shrink
     ├── storage.go             # settings / db / generate-key
     ├── tls.go                 # 创建 TLS 监听
     └── stats.go               # stats / cert reload
 
+frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与锁文件
+
 internal/
+├── api/                       # Web API：初始化、登录、TOTP、个人中心、CSRF/Origin
+├── gateway/                   # 根域 / 映射子域按 Host 分流
+├── web/                       # 四级静态来源、开发代理、SPA 回退、内嵌资源
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体（user / mapping / ssh_key）
+├── model/                     # 持久实体（user / mapping / ssh_key / web_session）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
@@ -145,13 +157,15 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。
+- **Web 认证约定**。会话 cookie 在 HTTPS 监听下用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 开发用无前缀名；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
+- **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
 - **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 
 ## 9. 技术栈与依赖
 
 - 当前 Go 1.26（见 `go.mod`），产物为单二进制。
 - `golang.org/x/crypto/ssh`：SSH 服务端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端和远程访问依赖待对应阶段加入，选型见 TAD 与 ASSETS。
+- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程访问资源依赖待 M14/M16 加入，见 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查

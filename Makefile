@@ -1,4 +1,4 @@
-.PHONY: build build-linux test vet run clean
+.PHONY: build build-linux test vet run clean web-install web-build web-dev
 
 BIN := bin/puretun
 BIN_LINUX := bin/puretun-linux-amd64
@@ -25,3 +25,12 @@ run: build
 
 clean:
 	rm -rf bin
+
+web-install:
+	cd frontend && pnpm install --frozen-lockfile
+
+web-build:
+	cd frontend && pnpm run build
+
+web-dev:
+	cd frontend && pnpm run dev

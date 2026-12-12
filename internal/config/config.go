@@ -25,6 +25,7 @@ type Config struct {
 	RateLimit              RateLimit       `yaml:"ratelimit" managed:"true"`
 	Egress                 EgressConfig    `yaml:"egress" managed:"true"`
 	AccountDefaults        AccountDefaults `yaml:"account_defaults" managed:"true"`
+	Web                    WebConfig       `yaml:"web" managed:"true"`
 	AssetsBaseURL          string          `yaml:"assets_base_url" managed:"true"`
 	NotificationCredential string          `yaml:"notification_credential" managed:"true" secret:"true"`
 }
@@ -81,6 +82,13 @@ type EgressConfig struct {
 
 func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 
+// WebConfig 控制 Web 登录会话与一次性初始化令牌的有效期。
+type WebConfig struct {
+	SessionTTL    time.Duration `yaml:"session_ttl"`
+	ReauthTTL     time.Duration `yaml:"reauth_ttl"`
+	SetupTokenTTL time.Duration `yaml:"setup_token_ttl"`
+}
+
 type AccountDefaults struct {
 	DefaultExpiry  time.Duration `yaml:"default_expiry"`  // 新建用户默认有效期；0=永不过期
 	MaxConnections int           `yaml:"max_connections"` // 每用户并发 SSH 连接上限
@@ -99,6 +107,7 @@ func Defaults() Config {
 		RateLimit:       RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
 		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
+		Web:             WebConfig{SessionTTL: 12 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute},
 	}
 }
 
@@ -168,6 +177,9 @@ func (c *Config) Validate() error {
 	}
 	if c.AccountDefaults.MaxConnections < 1 || c.AccountDefaults.MaxMappings < 1 {
 		return errors.New("config: account_defaults 的连接与映射配额必须大于零")
+	}
+	if c.Web.SessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 {
+		return errors.New("config: web 的会话、再认证与初始化令牌有效期必须大于零")
 	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {

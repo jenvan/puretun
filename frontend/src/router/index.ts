@@ -1,0 +1,29 @@
+import { createRouter, createWebHistory } from "vue-router"
+import { refreshMe, state } from "@/lib/session"
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/", name: "dashboard", component: () => import("@/views/DashboardView.vue"), meta: { auth: true } },
+    { path: "/settings", name: "settings", component: () => import("@/views/SettingsView.vue"), meta: { auth: true } },
+    { path: "/login", name: "login", component: () => import("@/views/LoginView.vue") },
+    { path: "/setup", name: "setup", component: () => import("@/views/SetupView.vue") },
+    { path: "/:pathMatch(.*)*", name: "not-found", component: () => import("@/views/NotFoundView.vue") },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  if (!state.loaded) await refreshMe()
+  if (state.needsSetup) {
+    return to.name === "setup" ? true : { name: "setup" }
+  }
+  if (to.name === "setup") return { name: "dashboard" }
+  if (to.meta.auth) {
+    if (!state.me) return { name: "login", query: { redirect: to.fullPath } }
+    if (state.me.pending_totp) return { name: "login", query: { step: "totp" } }
+  }
+  if ((to.name === "login" || to.name === "setup") && state.me) return { name: "dashboard" }
+  return true
+})
+
+export default router

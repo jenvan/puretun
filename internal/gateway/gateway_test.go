@@ -1,0 +1,45 @@
+package gateway
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func tagHandler(tag string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tag) })
+}
+
+func TestHostDispatch(t *testing.T) {
+	g := New("tunnel.test", tagHandler("api"), tagHandler("web"), tagHandler("tunnel"))
+	cases := []struct {
+		host, path string
+		want       string
+		status     int
+	}{
+		{"tunnel.test", "/api/me", "api", 200},
+		{"tunnel.test", "/health", "api", 200},
+		{"tunnel.test", "/", "web", 200},
+		{"tunnel.test", "/settings", "web", 200},
+		{"tunnel.test:8443", "/admin", "web", 200},
+		{"TUNNEL.TEST.", "/api/auth/csrf", "api", 200},
+		{"alice.tunnel.test", "/", "tunnel", 200},
+		{"a.b.tunnel.test", "/", "", 404},
+		{"evil.test", "/", "", 404},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.Host = tc.host
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s%s 期望 %d，实际 %d", tc.host, tc.path, tc.status, rec.Code)
+		}
+		if tc.want != "" && rec.Body.String() != tc.want {
+			t.Fatalf("%s%s 期望 %q，实际 %q", tc.host, tc.path, tc.want, rec.Body.String())
+		}
+	}
+}
+
+var _ = http.MethodGet

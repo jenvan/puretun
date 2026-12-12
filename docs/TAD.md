@@ -1,12 +1,14 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M10 已完成，M11–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M11 已完成，M12–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
 M9 使用 Go 1.26、标准 OpenSSH 反向转发、内存连接注册表和本机 Unix socket CLI。用户和业务覆盖已迁入 SQLite；新建库为空，无默认账号。启动文件不写入业务数据。
 
-M10 已完成多用户多连接、具名 SSH 公钥、持久映射（子域/固定端口预约）、映射开关与在线保存临时隧道，命名映射的 BindAddr 编码与 Web-only 逻辑端口已用真实 OpenSSH 10.2 验证。当前部署命令见[操作手册](OPERATIONS.md)。
+M10 已完成多用户多连接、具名 SSH 公钥、持久映射（子域/固定端口预约）、映射开关与在线保存临时隧道，命名映射的 BindAddr 编码与 Web-only 逻辑端口已用真实 OpenSSH 10.2 验证。
+
+M11 已完成 Web 骨架与身份：Vue 3 + TypeScript + Vite + Tailwind 前端、四级静态资源来源、管理员一次性初始化、Argon2id 登录与可撤销会话、TOTP/恢复码、再认证、个人中心与最后管理员保护。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -116,6 +118,9 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `account_defaults.max_connections` | `8` | 每用户并发 SSH 连接默认配额 |
 | `account_defaults.max_mappings` | `20` | 每用户映射数量默认配额 |
 | `account_defaults.allow_tcp` | `true` | 新用户是否允许原生公网 TCP 暴露 |
+| `web.session_ttl` | `12h` | Web 登录会话有效期；到期需重新登录 |
+| `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
+| `web.setup_token_ttl` | `30m` | 一次性初始化令牌有效期 |
 
 用户级 `max_connections`、`max_mappings`、`allow_tcp` 为可空覆盖：`NULL` 继承上表默认值，显式 `false`/数值才覆盖。连接配额在 SSH 连接注册时原子校验；映射配额在创建映射的事务内按用户计数校验。用户映射创建时若未指定 HTTP 子域，由服务端按 `domain.subdomain_length` 生成并持久预约。
 
@@ -131,7 +136,9 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+
+M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
 M10 已落地的关键约束：`users.username` 主键、`role` 仅 `admin|user`；`ssh_keys` 以 `(username,name)` 与 `fingerprint` 唯一，删除用户级联删除；`mappings` 以 `(username,name)` 唯一，`subdomain` 与 `tcp_port` 用部分唯一索引做预约，协议/子域/公网 TCP 模式由 CHECK 约束保持自洽（HTTP 必有子域且不公开 TCP；`tcp` 必须公开 TCP；`ssh/vnc/rdp` 可为 Web-only）。映射的 `revision` 用于乐观并发更新。运行时绑定不落库，重启由客户端重连恢复。以下为完整目标数据模型（`web_sessions`、`totp_recovery_codes`、`ssh_known_hosts`、`connection_history`、`traffic_daily`、`audit_logs` 由后续阶段建立）。
 
@@ -207,6 +214,8 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 
 ### 7.1 路由与资源选择
 
+M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`）> `--web-dir=DIR` > 工作目录 `web/` > 内嵌 `internal/web/dist`，缺失正式构建时回退到受版本管理的开发占位壳。开发代理转发全部非后端路径（含 Vite HMR WebSocket），`/api`、`/ws`、`/webhooks`、`/health` 始终由后端处理。Vite 开发服务器固定监听 `127.0.0.1`，避免系统双栈解析导致代理连不上。SPA 回退只接管无扩展名的 GET/HEAD HTML 导航，缺失 JS/CSS 返回 404。
+
 先校验 Host，再区分根域、映射子域和未知域。规范化大小写、可选端口及尾点，严格检查根域后缀与单层子域格式，拒绝非法 Host、保留子域、未知子域。TLS SNI 与 Host 校验兼顾已登记域名及可信反向代理部署。仅信任显式配置代理的转发头，来源 IP 及安全协议判断不能直接采信外来 X-Forwarded-*。
 
 | 路径/域名 | 处理 |
@@ -221,7 +230,20 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 
 静态来源顺序为 `--web-dev[=URL]` > `--web-dir=DIR` > 进程工作目录 `web/` > embed。dev 无值使用 `http://127.0.0.1:5173`，有值使用指定 URL，代理页面和 HMR WebSocket。业务 `/ws` 始终由后端优先处理。选定来源承载整套前端，缺失文件返回错误，避免按文件混合不同构建。显式指定目录不可读或缺少入口则启动报错，工作目录 `web/` 存在时同样校验，目录不存在才使用 embed。代理不可达显示开发代理错误。`--web-dev` 本身即显式选择开发代理运行方式。生产部署入口关闭该参数，发布检查核验 compose、systemd 与启动示例，镜像及二进制运行无需 Vite。开发 HTTPS、cookie 和 HMR 联调步骤在 M11 验证并写入操作手册。
 
-### 7.2 私有 HTTP 与会话隔离
+### 7.2 Web API 与认证约定
+
+M11 锁定以下 Web 接口约定：
+
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/health`。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
+- Cookie：会话 cookie 在 HTTPS 监听启用时为 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax），否则开发用 `puretun_session`；CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
+- CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。
+- 频控：登录、TOTP、再认证、初始化按来源 IP（登录/TOTP 含用户名）滑动窗口计数，超限返回 429 与 `Retry-After`。
+- 初始化：无管理员时启动或 `puretun setup-token` 生成一次性令牌，仅在控制台/本机 socket 输出；创建管理员在同一事务内校验“无管理员”并消费令牌，支持并发安全。
+- 敏感操作：改密、公钥增删、TOTP 启停/恢复码重生成、撤销其他设备需 `web.reauth_ttl` 内的再认证；登录、TOTP 完成与权限变化会轮换会话标识。
+- 最后管理员：停用、过期、降级或删除最后一个有效管理员返回 `forbidden`；本机 CLI 可用 `account reset-totp` 救援。
+
+### 7.3 私有 HTTP 与会话隔离
 
 根域登录 cookie 使用 `__Host-` 前缀、Secure、HttpOnly、Path=/ 且无 Domain。私有映射默认仅所有者可访问，允许匿名时才放行未登录请求。管理员管理权限不绕过归属校验。
 
@@ -231,7 +253,7 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 
 同一根域下子域属于 same-site。写 API 使用 CSRF token 与严格 Origin 校验，WebSocket 握手检查 Origin、用户及映射状态。CORS 默认只允许明确登记来源。HTTP 映射与根域隔离，不把用户服务挂到根路径。
 
-### 7.3 PWA 与用户交互
+### 7.4 PWA 与用户交互
 
 manifest 的 start_url/scope 位于根域，display 使用 standalone，包含图标、名称和主题色。可安装窗口内的面板及远程页面保持根域导航。用户 HTTP 服务位于其他 origin，浏览器可能展示额外导航 UI，scope_extensions 仅作为受支持浏览器的增强。各平台安装与窗口行为单独验收。
 

@@ -1,0 +1,250 @@
+package api
+
+import (
+	"crypto/subtle"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jenvan/puretun/internal/auth"
+	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/model"
+	"github.com/jenvan/puretun/internal/service"
+)
+
+// Deps 是 Web API 的运行时依赖。
+type Deps struct {
+	Service      *service.Service
+	Web          http.Handler
+	Logger       *slog.Logger
+	CookieSecure bool
+	RateLimit    config.RateLimit
+}
+
+type handler struct {
+	Deps
+	limit *limiter
+}
+
+// NewHandler 注册 Web API 并返回带安全中间件的处理器。
+func NewHandler(d Deps) http.Handler {
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
+	h := &handler{Deps: d, limit: newLimiter(d.RateLimit.Window, d.RateLimit.MaxAttempts, d.RateLimit.BanDuration)}
+	if !d.RateLimit.IsEnabled() {
+		h.limit.max = 0
+	}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /api/auth/csrf", h.csrfHandler)
+	mux.HandleFunc("GET /api/setup/status", h.setupStatus)
+	mux.HandleFunc("POST /api/setup", h.setup)
+	mux.HandleFunc("POST /api/auth/login", h.login)
+	mux.HandleFunc("POST /api/auth/totp", h.completeTOTP)
+	mux.HandleFunc("POST /api/auth/logout", h.withSession(false, h.logout))
+	mux.HandleFunc("POST /api/auth/reauth", h.withSession(true, h.reauth))
+
+	mux.HandleFunc("GET /api/me", h.withSession(false, h.profile))
+	mux.HandleFunc("POST /api/me/password", h.withSession(true, h.changePassword))
+	mux.HandleFunc("GET /api/me/keys", h.withSession(true, h.listKeys))
+	mux.HandleFunc("POST /api/me/keys", h.withSession(true, h.addKey))
+	mux.HandleFunc("DELETE /api/me/keys/{name}", h.withSession(true, h.deleteKey))
+	mux.HandleFunc("GET /api/me/sessions", h.withSession(true, h.listSessions))
+	mux.HandleFunc("DELETE /api/me/sessions/{id}", h.withSession(true, h.revokeSession))
+	mux.HandleFunc("POST /api/me/sessions/revoke-others", h.withSession(true, h.revokeOtherSessions))
+	mux.HandleFunc("POST /api/me/totp/setup", h.withSession(true, h.totpSetup))
+	mux.HandleFunc("POST /api/me/totp/enable", h.withSession(true, h.totpEnable))
+	mux.HandleFunc("POST /api/me/totp/disable", h.withSession(true, h.totpDisable))
+	mux.HandleFunc("POST /api/me/recovery-codes", h.withSession(true, h.regenerateRecoveryCodes))
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "接口不存在")
+	})
+	mux.HandleFunc("/api", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "接口不存在")
+	})
+	mux.HandleFunc("/ws/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "WebSocket 接口尚未开放")
+	})
+	mux.HandleFunc("/webhooks/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "webhook 尚未定义")
+	})
+	mux.HandleFunc("/", d.Web.ServeHTTP)
+
+	return h.middleware(mux)
+}
+
+func (h *handler) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				h.Logger.Error("API panic", "panic", rec)
+				writeError(w, http.StatusInternalServerError, codeInternal, "服务内部错误")
+			}
+		}()
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		h.ensureCSRF(w, r)
+		if isUnsafe(r.Method) && !h.checkCSRF(w, r) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isUnsafe(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+func (h *handler) sessionCookieName() string {
+	if h.CookieSecure {
+		return "__Host-puretun_session"
+	}
+	return "puretun_session"
+}
+
+func (h *handler) csrfCookieName() string {
+	if h.CookieSecure {
+		return "__Host-puretun_csrf"
+	}
+	return "puretun_csrf"
+}
+
+func (h *handler) setCookie(w http.ResponseWriter, name, value string, maxAge int, httpOnly bool) {
+	c := &http.Cookie{
+		Name: name, Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: httpOnly, Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode,
+	}
+	http.SetCookie(w, c)
+}
+
+func (h *handler) setSessionCookie(w http.ResponseWriter, token string) {
+	ttl := int((12 * time.Hour).Seconds())
+	if cfg, err := h.Service.SettingsCached(); err == nil {
+		ttl = int(cfg.Web.SessionTTL.Seconds())
+	}
+	h.setCookie(w, h.sessionCookieName(), token, ttl, true)
+}
+
+func (h *handler) clearSessionCookie(w http.ResponseWriter) {
+	h.setCookie(w, h.sessionCookieName(), "", -1, true)
+}
+
+// ensureCSRF 在任何请求上保证存在可被前端读取的 CSRF cookie。
+func (h *handler) ensureCSRF(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie(h.csrfCookieName()); err == nil {
+		return
+	}
+	token, _, err := auth.NewToken()
+	if err != nil {
+		return
+	}
+	h.setCookie(w, h.csrfCookieName(), token, 0, false)
+}
+
+// checkCSRF 校验 Origin 与双提交 CSRF token；失败直接写响应。
+func (h *handler) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || normalizeHost(u.Host) != normalizeHost(r.Host) {
+			writeError(w, http.StatusForbidden, codeForbidden, "来源不被允许")
+			return false
+		}
+	}
+	cookie, err := r.Cookie(h.csrfCookieName())
+	if err != nil || cookie.Value == "" {
+		writeError(w, http.StatusForbidden, codeForbidden, "缺少 CSRF 凭据")
+		return false
+	}
+	header := r.Header.Get("X-CSRF-Token")
+	if header == "" || subtle.ConstantTimeCompare([]byte(header), []byte(cookie.Value)) != 1 {
+		writeError(w, http.StatusForbidden, codeForbidden, "CSRF 校验失败")
+		return false
+	}
+	return true
+}
+
+func normalizeHost(hostport string) string {
+	h := hostport
+	if i := strings.LastIndex(h, ":"); i > 0 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	return strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+func (h *handler) csrfHandler(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(h.csrfCookieName())
+	if err != nil || cookie.Value == "" {
+		token, _, genErr := auth.NewToken()
+		if genErr != nil {
+			writeError(w, http.StatusInternalServerError, codeInternal, "无法生成 CSRF 凭据")
+			return
+		}
+		h.setCookie(w, h.csrfCookieName(), token, 0, false)
+		cookie = &http.Cookie{Value: token}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"csrf_token": cookie.Value})
+}
+
+// withSession 解析会话并注入处理函数；full=true 时拒绝待完成 TOTP 的会话。
+func (h *handler) withSession(full bool, fn func(http.ResponseWriter, *http.Request, model.WebSession, model.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(h.sessionCookieName())
+		if err != nil || cookie.Value == "" {
+			writeError(w, http.StatusUnauthorized, codeUnauthorized, "请先登录")
+			return
+		}
+		sess, user, err := h.Service.WebSession(r.Context(), cookie.Value)
+		if err != nil {
+			h.clearSessionCookie(w)
+			writeError(w, http.StatusUnauthorized, codeUnauthorized, "会话已失效，请重新登录")
+			return
+		}
+		if full && !sess.IsFull() {
+			writeError(w, http.StatusForbidden, codeTOTPRequired, "需要完成两步验证")
+			return
+		}
+		fn(w, r, sess, user)
+	}
+}
+
+// requireFresh 要求会话在 reauth_ttl 内完成过再认证。
+func (h *handler) requireFresh(w http.ResponseWriter, sess model.WebSession) bool {
+	if h.Service.ReauthFresh(sess) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, codeReauthRequired, "该操作需要重新验证身份")
+	return false
+}
+
+func clientIP(r *http.Request) string {
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+func (h *handler) limited(w http.ResponseWriter, key string) bool {
+	ok, retry := h.limit.allow(key)
+	if !ok {
+		w.Header().Set("Retry-After", strings.TrimSuffix(retry.Round(time.Second).String(), "s")+"")
+		writeError(w, http.StatusTooManyRequests, codeRateLimited, "尝试过于频繁，请稍后再试")
+		return true
+	}
+	return false
+}

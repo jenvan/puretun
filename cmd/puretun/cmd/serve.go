@@ -12,9 +12,11 @@ import (
 	"syscall"
 
 	"github.com/jenvan/puretun/internal/admin"
+	"github.com/jenvan/puretun/internal/api"
 	"github.com/jenvan/puretun/internal/auth"
 	"github.com/jenvan/puretun/internal/config"
 	"github.com/jenvan/puretun/internal/database"
+	hostgateway "github.com/jenvan/puretun/internal/gateway"
 	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
@@ -22,10 +24,16 @@ import (
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/sshd"
 	"github.com/jenvan/puretun/internal/util/ratelimit"
+	"github.com/jenvan/puretun/internal/web"
 	"github.com/spf13/cobra"
 )
 
-var configPath string
+var (
+	configPath string
+	webDevURL  string
+	webDir     string
+)
+
 var serveCmd = &cobra.Command{Use: "serve", Short: "启动 PureTun 服务端", Args: cobra.NoArgs, RunE: runServe}
 
 func startup(path string) (config.Layer, error) {
@@ -49,6 +57,10 @@ func startup(path string) (config.Layer, error) {
 
 func runServe(cmd *cobra.Command, _ []string) error {
 	base, err := startup(configPath)
+	if err != nil {
+		return err
+	}
+	wd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
@@ -120,6 +132,15 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			listeners = append(listeners, ln)
 			runners = append(runners, run)
 		}
+		webSrc, err := web.New(web.Options{DevURL: webDevURL, Dir: webDir, WorkDir: wd, Logger: logger})
+		if err != nil {
+			return err
+		}
+		apiHandler := api.NewHandler(api.Deps{
+			Service: svc, Web: webSrc, Logger: logger,
+			CookieSecure: cfg.Listen.HTTPS != "", RateLimit: cfg.RateLimit,
+		})
+		rootHandler := hostgateway.New(cfg.Domain.Root, apiHandler, webSrc, router)
 		ln, err := net.Listen("tcp", cfg.Listen.SSH)
 		if err != nil {
 			return fmt.Errorf("启动 SSH: %w", err)
@@ -135,18 +156,24 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("启动 HTTP: %w", err)
 		}
-		add(plain, func() error { return serveHTTP(ctx, plain, router) })
+		add(plain, func() error { return serveHTTP(ctx, plain, rootHandler) })
 		if cfg.Listen.HTTPS != "" {
 			secure, err := tlsListen(cfg.Listen.HTTPS, certMgr)
 			if err != nil {
 				return fmt.Errorf("启动 HTTPS: %w", err)
 			}
-			add(secure, func() error { return serveHTTP(ctx, secure, router) })
+			add(secure, func() error { return serveHTTP(ctx, secure, rootHandler) })
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if token, created, tokenErr := svc.EnsureSetupToken(ctx); tokenErr != nil {
+		return tokenErr
+	} else if created {
+		fmt.Fprintf(os.Stderr, "[初始化] 首次管理员令牌（一次性，%s 内有效）：%s\n[初始化] 打开 http://%s/setup 完成创建；也可稍后运行 puretun setup-token 重新签发。\n",
+			base.Config.Web.SetupTokenTTL, token, base.Config.Domain.Root)
 	}
 	for _, ln := range listeners {
 		fmt.Printf("[serve] %s %s\n", ln.Addr().Network(), ln.Addr())
@@ -178,4 +205,7 @@ func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 
 func init() {
 	serveCmd.Flags().StringVarP(&configPath, "config", "c", "", "显式配置文件（默认工作目录 config.yaml，可缺省）")
+	serveCmd.Flags().StringVar(&webDevURL, "web-dev", "", "开发代理 URL；不带值时为 http://127.0.0.1:5173")
+	serveCmd.Flags().Lookup("web-dev").NoOptDefVal = "http://127.0.0.1:5173"
+	serveCmd.Flags().StringVar(&webDir, "web-dir", "", "前端静态目录（需包含 index.html）")
 }
