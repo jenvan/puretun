@@ -11,6 +11,7 @@ domain:
   subdomain_length: 7
 tcp_pool:
   range: [40000, 42222]
+  web_only_range: [60000, 60999]
   exclude: []
 tls:
   certs: []
@@ -27,4 +28,7 @@ egress:
   deny_cidrs: []
 account_defaults:
   default_expiry: 0s
+  max_connections: 8
+  max_mappings: 20
+  allow_tcp: true
 assets_base_url: ''

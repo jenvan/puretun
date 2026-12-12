@@ -1,10 +1,12 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M9 已完成，M10–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-12 已批准的目标架构，M10 已完成，M11–M16 待实现。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
-M9 使用 Go 1.26、标准 OpenSSH 反向转发、内存连接注册表和本机 Unix socket CLI。用户和业务覆盖已迁入 SQLite；新建库为空，无默认账号。启动文件不写入业务数据。当前部署命令见[操作手册](OPERATIONS.md)。
+M9 使用 Go 1.26、标准 OpenSSH 反向转发、内存连接注册表和本机 Unix socket CLI。用户和业务覆盖已迁入 SQLite；新建库为空，无默认账号。启动文件不写入业务数据。
+
+M10 已完成多用户多连接、具名 SSH 公钥、持久映射（子域/固定端口预约）、映射开关与在线保存临时隧道，命名映射的 BindAddr 编码与 Web-only 逻辑端口已用真实 OpenSSH 10.2 验证。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -106,6 +108,17 @@ go.mod / go.sum / Makefile / AGENTS.md / README.md
 
 M9 已实现配置层合成与白名单。键及默认值见[内置模板](../cmd/puretun/config.default.yaml)，环境键见 [`.env.example`](../.env.example)。除 `APP_SECRET_KEY` 外，环境键为 `PURETUN_` 加大写字段路径，点替换为下划线。启动仅接受 `--config` 选择 YAML，CLI 客户端用 `--socket` 选择本机服务端。`--web-dir` 与 `--web-dev` 到 M11 加入，按 §7.1 处理。
 
+M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults` 与 `tcp_pool` 整块为受管字段）：
+
+| 键 | 默认 | 语义 |
+|---|---|---|
+| `tcp_pool.web_only_range` | `[60000, 60999]` | Web-only 映射（SSH/VNC/RDP 未公开 TCP 时）的内部逻辑端口区间；不创建公网监听，不得与 `tcp_pool.range` 或服务监听端口重叠 |
+| `account_defaults.max_connections` | `8` | 每用户并发 SSH 连接默认配额 |
+| `account_defaults.max_mappings` | `20` | 每用户映射数量默认配额 |
+| `account_defaults.allow_tcp` | `true` | 新用户是否允许原生公网 TCP 暴露 |
+
+用户级 `max_connections`、`max_mappings`、`allow_tcp` 为可空覆盖：`NULL` 继承上表默认值，显式 `false`/数值才覆盖。连接配额在 SSH 连接注册时原子校验；映射配额在创建映射的事务内按用户计数校验。用户映射创建时若未指定 HTTP 子域，由服务端按 `domain.subdomain_length` 生成并持久预约。
+
 ### 3.2 写入与运行时一致性
 
 后台与 CLI 通过 service 写数据库，不回写 `.env` 或 YAML。设置保存带 revision，冲突返回可理解的错误。业务变更先校验、检查占用并预留所需资源，再在事务中提交期望状态，更新不可变有效配置快照并应用运行时变更。资源变更串行化，网络操作避免持有注册表全局锁。
@@ -118,9 +131,9 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)为实际表结构，包含 `users`、`settings`、`settings_state` 和 `install_key`。迁移脚本及 SHA-256 记录一并提交。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
 
-以下为目标数据模型。M9 仍按账号名定位用户，固定子域暂存于用户表，M10 转移到映射。
+M10 已落地的关键约束：`users.username` 主键、`role` 仅 `admin|user`；`ssh_keys` 以 `(username,name)` 与 `fingerprint` 唯一，删除用户级联删除；`mappings` 以 `(username,name)` 唯一，`subdomain` 与 `tcp_port` 用部分唯一索引做预约，协议/子域/公网 TCP 模式由 CHECK 约束保持自洽（HTTP 必有子域且不公开 TCP；`tcp` 必须公开 TCP；`ssh/vnc/rdp` 可为 Web-only）。映射的 `revision` 用于乐观并发更新。运行时绑定不落库，重启由客户端重连恢复。以下为完整目标数据模型（`web_sessions`、`totp_recovery_codes`、`ssh_known_hosts`、`connection_history`、`traffic_daily`、`audit_logs` 由后续阶段建立）。
 
 | 表 | 关键数据与约束 |
 |---|---|
@@ -162,9 +175,18 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 
 `tcpip-forward` 只携带 BindAddr 和 BindPort。客户端保存实际目标主机和端口，服务端无法读取 `-R` 中的内网目标。面板中的 22/3389/5900 推荐来自用户声明，类型可更改，连接成功仍由真实协议握手验证。
 
-命名映射通过标准 `-R` 的 BindAddr 关联映射 ID，具体编码和 Web-only 虚拟端口规则在 M10 用真实 OpenSSH 原型验证后锁定。原型须验证 BindPort 为 0 时的分配回复、非 0 的精确匹配、同连接多映射和取消转发。`forwarded-tcpip` 的 ConnectedAddr 保留客户端原始 BindAddr，ConnectedPort 必须与客户端转发表及分配回复一致。Web-only 可用内部逻辑端口标识，不能据此额外创建公网 listener。
+命名映射的 BindAddr 固定为 `mp-<10 位小写无歧义字符>`，即映射 ID；以 `mp-` 开头但查不到的地址直接拒绝，不会退化为临时隧道。命名映射必须 `BindPort=0`，由服务端决定回复端口：
 
-临时快捷隧道仍可申请 HTTP/公网 TCP，在线保存为持久映射时原子转移资源归属。命名映射的协议和权限以 DB 为准。当前依靠 BindPort 命中 HTTP 监听端口的歧义分流随协议整理删除，生成的命令在原型通过后进入操作手册。
+| 映射类型 | 回复端口（也是 `forwarded-tcpip.ConnectedPort`） | 额外资源 |
+|---|---|---|
+| HTTP | 80；配置了 `listen.https` 时为 443，URL 随之 http/https | 网关按 `subdomain` 路由 |
+| TCP（`tcp_mode=fixed`） | 预约的固定端口 | 公网 listener |
+| TCP（`tcp_mode=auto`） | 端口池随机端口 | 公网 listener |
+| SSH/VNC/RDP 且 `tcp_mode=none` | `tcp_pool.web_only_range` 的逻辑端口 | 不创建 listener，仅供 Web 远程适配 |
+
+临时快捷隧道保留 `BindAddr=http|https`（HTTP 模式，要求 `BindPort=0`）与其他地址（TCP 模式，`BindPort=0` 随机、非 0 需命中用户 `AllowedPorts`）。M9 依靠 BindPort 命中 HTTP 监听端口的歧义分流已删除。`forwarded-tcpip` 的 `ConnectedAddr` 保留客户端原始 BindAddr，`ConnectedPort` 必须与分配回复一致；OpenSSH 10.2 实测通过。
+
+临时快捷隧道仍可申请 HTTP/公网 TCP，在线保存为持久映射时沿用当前子域/端口并原子转移绑定归属（`mapping save`）。命名映射的协议和权限以 DB 为准，所有权与 `enabled` 在绑定时校验。
 
 穿透入口拒绝 `pty-req` 和 `exec`，空 `shell` 仅用于保活及 stderr 回显。`-T` 保留回显，`-N` 纯隧道。Web SSH 通过目标端独立 SSH 连接申请 PTY。
 
@@ -174,9 +196,10 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 2. 转发请求验证映射归属、协议和配额，原子预约映射及必要子域/端口。
 3. 一个 Mapping 同时最多一个有效 Binding，重复绑定返回明确失败。listener 创建或 SSH reply 失败回滚本次预约和资源。
 4. 公网 TCP 显式授权。端口 0 在全局可用池随机，受用户配额约束。非 0 必须命中用户 AllowedPorts，同时避开系统监听和已有预约。
-5. enabled 与 online 分开表示。停用拒绝新流量并结束该映射现有 HTTP/WS/远程/TCP 业务会话，保留 SSH 连接与绑定。开启时若绑定在线即恢复，否则等待重连。
-6. ConnSession.Close 幂等处理到期、kick 和断线，移除其绑定和业务会话，持久映射保留。自动公网端口可释放，固定端口继续预约。删除映射才释放其持久预约。
-7. 所有解除注册操作按连接/绑定 ID 比较后删除，旧连接延迟清理不得删除新连接绑定。运行资源使用 context 取消、关闭和等待回收，禁止持全局锁等待网络 I/O。
+5. enabled 与 online 分开表示。停用拒绝新流量并结束该映射现有 HTTP/WS/远程/TCP 业务会话，保留 SSH 连接与绑定。开启时若绑定在线即恢复，否则等待重连。绑定跟踪其承载的业务连接，停用即关闭；HTTP 网关在停用期间返回 503。
+6. HTTP 子域可在绑定在线时在线改名并即时切换网关路由；协议、固定公网端口与声明目标变化时，服务端关闭旧绑定并返回 `restart_required` 及重建命令提示，不影响同一连接的其他映射。
+7. ConnSession.Close 幂等处理到期、kick 和断线，移除其绑定和业务会话，持久映射保留。自动公网端口可释放，固定端口继续预约。删除映射终止绑定并释放其持久预约。
+8. 所有解除注册操作按连接/绑定 ID 比较后删除，旧连接延迟清理不得删除新连接绑定。运行资源使用 context 取消、关闭和等待回收，禁止持全局锁等待网络 I/O。
 
 用户过期/禁用关闭其全部 Web 会话、SSH 连接和远程会话。多条连接并发分配、保存临时映射、改协议、踢出和重连通过事务约束与运行时锁保持一致。名称、分组和备注可直接更新。协议变更须终止旧协议业务会话，重新校验权限和资源分配，保留同一反向绑定须确认其仍能承载新类型。子域或公网端口变更按新配置重建资源，失败显示期望/实际状态。需要改变 SSH 转发请求的地址、端口或客户端内网目标时，面板更新命令并提示客户端取消旧转发后重新建立，或重连整个 SSH 连接。后台无法修改客户端已经运行的 `-R` 目标。单个映射重建避免踢出同连接的其他映射，UI 明确显示影响和结果。
 
@@ -246,7 +269,9 @@ SSH/VNC 构建时预压缩内嵌，RDP 实现后同样内嵌，全部按路由�
 |---|---|
 | `account add/list/revoke` | 用户创建、列表和删除，补齐启停、公钥、TOTP 与配额 |
 | `account set-duration/set-expiry/set-password` | 用户连接时长、有效期与密码重置 |
-| `account set-subdomain` | 移至映射的固定子域/预约管理，按映射归属操作 |
+| `account key add/list/remove` | 个人中心公钥管理；M10 已提供 CLI |
+| `mapping add/list/show/update/enable/disable/remove/save` | 用户映射列表与编辑、开关、子域/端口预约、在线保存临时隧道；M10 已提供 CLI，M12/M13 接入页面 |
+| `account set-quota` | 用户连接/映射/原生 TCP 配额（`account set-subdomain` 已移除，子域归映射管理） |
 | `account set-port` | 用户允许端口授权，映射另行选择公网暴露与固定端口 |
 | `session list/show/kick/extend/shrink` | 连接管理，展示连接所属映射和聚合流量 |
 | `stats` | 概览，增加时间趋势、Top 用户及资源占用 |

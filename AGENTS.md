@@ -6,15 +6,15 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M9，包括 SSH 接入、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控和证书热加载。
+当前实现完成 M0–M10，包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控和证书热加载。
 
-M10–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M11–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
 当前架构速览（目标架构见 `docs/TAD.md`）：
 
-- **SSH 接入层**（`internal/sshd`）：账号走 username 位置；`tcpip-forward` 按 `BindAddr`/`BindPort` 分流 HTTP / TCP；session channel 的 stderr 回显分配结果。
+- **SSH 接入层**（`internal/sshd`）：用户名走 username 位置，口令与具名公钥认证；`tcpip-forward` 按 `BindAddr` 分流命名映射（`mp-<id>`）、临时 HTTP 与临时 TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
 - **管理面**（`internal/admin` + `cmd/puretun/cmd`）：本地 Unix socket RPC 通过 service 读写 SQLite。Web 面板尚未开放。
 
@@ -104,7 +104,8 @@ cmd/puretun/
     ├── serve.go               # 服务装配（config → sshd / http / tcp / admin）
     ├── init.go                # puretun init 生成默认配置
     ├── logger.go              # slog 日志构造
-    ├── account.go             # account add / list / revoke / set-*
+    ├── account.go             # account add / list / revoke / set-* / key *
+    ├── mapping.go             # mapping add / list / show / update / enable / disable / remove / save
     ├── session.go             # session list / show / kick / extend / shrink
     ├── storage.go             # settings / db / generate-key
     ├── tls.go                 # 创建 TLS 监听
@@ -114,7 +115,7 @@ internal/
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体
+├── model/                     # 持久实体（user / mapping / ssh_key）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
@@ -138,8 +139,9 @@ Makefile                       # build / build-linux / test / vet / run / clean
 - **标准 OpenSSH**。隧道协商通过 username、`tcpip-forward` 和 `forwarded-tcpip` 表达，命名映射语法先经真实客户端验证。服务端只能获得 BindAddr/BindPort，类型推荐依据用户声明的目标。
 - **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
 - **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。新增私有访问授权时隔离网关 cookie 与内部身份头，保留应用所需业务数据。
-- **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
-- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。
+- **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
+- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。
+- **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，公网 TCP 回复预约或池端口，Web-only（SSH/VNC/RDP）回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。

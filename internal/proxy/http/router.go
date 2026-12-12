@@ -2,12 +2,16 @@ package httpproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"sync"
 )
+
+// ErrMappingDisabled 表示映射已被停用，网关应拒绝新访问。
+var ErrMappingDisabled = errors.New("mapping disabled")
 
 // DialFunc 建立一条到客户端本地服务的连接（通常是 SSH forwarded-tcpip 通道）。
 type DialFunc func(ctx context.Context) (net.Conn, error)
@@ -36,8 +40,12 @@ func NewRouter() *Router {
 				req.Header.Set("X-Forwarded-For", req.RemoteAddr)
 			}
 		},
-		Transport:     transport,
+		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if errors.Is(err, ErrMappingDisabled) {
+				http.Error(w, "mapping disabled", http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, fmt.Sprintf("tunnel error: %v", err), http.StatusBadGateway)
 		},
 	}

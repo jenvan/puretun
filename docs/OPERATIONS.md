@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M9 已实现行为。Web、TOTP、SSH 公钥及持久映射尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M10 已实现行为。Web 面板、TOTP、Web SSH/VNC/RDP 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -47,27 +47,79 @@ puretun db restore /受保护目录/puretun.snapshot.db
 |---|---|
 | `account list` | 列出账号，不输出密码或散列 |
 | `account add <account> [--duration 4h] [--expiry 720h] [--subdomain alice] [--note ...]` | 新增或覆盖账密，生成随机密码并只输出一次 |
-| `account revoke <account>` | 删除账号并关闭其在线连接 |
-| `account set-duration <account> <duration>` | 设置新连接时长；M9 保留 `0` 使用全局时长的行为 |
-| `account set-expiry <account> <duration>` | 设置从创建时间计的有效期，`0` 为不限；创建时未指定则继承默认值 |
-| `account set-subdomain <account> <label>` | 设置账号固定子域，M10 转移到映射域模型 |
-| `account set-port <account> [port...]` | 设置允许显式使用的 TCP 端口；省略端口清空列表 |
-| `account set-password <account> [--password-stdin]` | 重置密码；默认随机生成并输出一次，标准输入方式不回显 |
+| `account revoke <username>` | 删除用户并关闭其在线的全部连接与绑定 |
+| `account set-duration <username> <duration>` | 设置新连接时长；`0` 使用全局默认 |
+| `account set-expiry <username> <duration>` | 设置从创建时间计的有效期，`0` 为不限；创建时未指定则继承默认值 |
+| `account set-port <username> [port...]` | 设置允许显式预约/使用的公网 TCP 端口；省略端口清空列表 |
+| `account set-quota <username> [--max-connections N] [--max-mappings N] [--allow-tcp=bool] [--reset]` | 设置配额覆盖；`--reset` 回退到 `account_defaults` 默认值 |
+| `account set-password <username> [--password-stdin]` | 重置密码；默认随机生成并输出一次，标准输入方式不回显 |
+| `account key add <username> --name <name> [--key-file <path>]` | 登记具名 SSH 公钥，`--key-file` 为 `-` 时读标准输入 |
+| `account key list <username>` | 列出公钥名称、算法、指纹与启用状态 |
+| `account key remove <username> <name>` | 删除具名公钥（即时影响新连接） |
 | `session list/show/kick/extend/shrink` | 列出、查看、踢出、续期或缩短在线 SSH 连接 |
 | `stats` | 统计在线连接与按账号聚合的流量 |
 | `version` | 显示版本与构建时间 |
 
-密码以 Argon2id 散列保存。重置密码影响新登录；可通过 `session kick` 关闭已有连接。自定义密码长度为 12–1024 字节。
+密码以 Argon2id 散列保存。重置密码影响新登录；可通过 `session kick` 关闭已有连接。自定义密码长度为 12–1024 字节。具名公钥认证与口令认证并存，SSH 客户端默认优先进公钥。
+
+## 4.1 持久映射
+
+映射是持久配置，断线不删除；绑定（binding）只描述本次在线接入。`mapping` 命令均通过 Unix socket 调用，`--user` 归属由映射记录决定。
+
+```bash
+# HTTP 映射：省略 --subdomain 时服务端生成 7 位固定子域
+puretun mapping add alice web --protocol http --target localhost:3000 --subdomain alice
+
+# 公网 TCP：auto 用端口池随机，fixed 需先给用户授权端口
+puretun mapping add alice db --protocol tcp --target localhost:5432 --tcp-mode fixed --tcp-port 15432
+puretun account set-port alice 15432
+puretun account set-quota alice --allow-tcp=true --max-mappings 10
+
+# Web-only 远程类型（SSH/VNC/RDP）：不分配公网端口
+puretun mapping add alice shell --protocol ssh --target localhost:22
+
+puretun mapping list alice
+puretun mapping show mp-kvdqamut82
+puretun mapping update mp-kvdqamut82 --name web2 --subdomain web2   # 子域可在线切换
+puretun mapping disable mp-kvdqamut82     # 拒绝新访问并终止已有业务流，保留绑定
+puretun mapping enable mp-kvdqamut82
+puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止绑定
+```
+
+协议、固定公网端口或声明目标变化时，命令输出 `restart_required` 提示：服务端已关闭旧绑定，需客户端重新执行 `ssh -R` 命令；同一 SSH 连接上的其他映射不受影响。声明目标只用于面板展示与命令生成，实际目标仍由客户端 `-R` 决定。
+
+把正在运行的临时隧道保存为持久映射（先 `session list` / `session show <id>` 取得连接与绑定 ID）：
+
+```bash
+puretun mapping save <conn-id> <binding-id> --username alice --name saved --target localhost:3000
+```
 
 ## 5. OpenSSH 用法
 
+映射命令由映射 ID 生成，`BindAddr` 使用 `mp-<id>`，端口固定写 0，由服务端回复实际端口：
+
 ```bash
+# HTTP 映射（Gateway 按子域路由）
+ssh -T -p 42222 -R mp-kvdqamut82:0:localhost:3000 alice@tunnel.example.com
+# Allocated port 80 for remote forward to localhost:3000
+# HTTP tunnel: http://alice.tunnel.example.com
+
+# 公网 TCP 映射（fixed 回复预约端口，auto 回复池端口）
+ssh -T -p 42222 -R mp-5vsn888bsx:0:localhost:5432 alice@tunnel.example.com
+# Allocated port 15432 for remote forward to localhost:5432
+# TCP tunnel: tunnel.example.com:15432
+
+# Web-only 远程映射：回复 Web-only 逻辑端口，不开放公网监听
+ssh -T -p 42222 -R mp-evryhnvtqb:0:localhost:22 alice@tunnel.example.com
+# Allocated port 61003 for remote forward to localhost:22
+# Web-only mapping mp-evryhnvtqb ready (ssh) at logical port 61003
+
+# 临时快捷隧道（不建持久映射）：HTTP 或 TCP
 ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
-ssh -T -p 42222 -R https:0:localhost:3000 alice@tunnel.example.com
 ssh -T -p 42222 -R tcp:0:localhost:5432 alice@tunnel.example.com
 ```
 
-`-T` 保留隧道分配回显；`-N` 只建隧道，不开启 session channel。服务端拒绝 PTY 和 `exec`。当前每个账号同时允许一条 SSH 连接，其下可建立多个 `-R` 转发。固定端口走账号允许列表。M9 的出站 `ssh -D` 默认关闭，仍只提供现有全局开关和 CIDR 控制，后续阶段引入按用户授权。
+`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。`ssh -D` 出站代理仍默认关闭，仅提供全局开关与 CIDR 控制，按用户授权在后续阶段接入。
 
 ## 6. 部署
 

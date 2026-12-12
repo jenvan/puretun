@@ -2,6 +2,30 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M10 多用户多连接、具名公钥与持久映射
+
+### 动机
+
+M9 之后仍是一账号一连接、无持久映射、无公钥认证，账号独占与固定子域挂在用户上，无法支撑后续 Web 面板与在线保存。按 PRD R-01–R-05、R-07–R-10、R-19–R-21、R-24–R-25、R-28–R-30、R-34 落地 M10。
+
+### 变更清单
+
+- **Added：多用户多连接**（R-02/R-24）。`Registry` 改为 `byUser` 多连接索引，连接配额来自 `account_defaults.max_connections` 或用户覆盖，注册时原子校验；删除一账号一连接限制。
+- **Added：具名 SSH 公钥认证**（R-34）。新增 `ssh_keys` 表与 `account key add/list/remove`，`PublicKeyCallback` 按 SHA256 指纹校验启用用户与启用的公钥；口令认证保持可用。
+- **Added：持久映射**（R-19/R-20/R-28/R-30）。新增 `mappings` 表（协议、声明目标、enabled/anonymous、子域、公网 TCP 模式/固定端口、revision），子域与固定端口由部分唯一索引预约；`mapping add/list/show/update/enable/disable/remove` 与 `account set-quota`。
+- **Added：命名映射协议**（R-01/R-03/R-04/R-05）。`tcpip-forward` 的 BindAddr 使用 `mp-<映射ID>` 且必须 `BindPort=0`；HTTP 回复 80/443，公网 TCP 回复预约或池端口，SSH/VNC/RDP Web-only 回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听；未知 `mp-*` 直接拒绝。删除 BindPort 命中 HTTP 监听的歧义分流。
+- **Added：映射开关与在线维护**（R-29）。绑定跟踪承载业务连接，停用即关闭现有 HTTP/TCP 流并由网关返回 503，保留 SSH 连接与绑定；HTTP 子域可在线改名；协议/固定端口/声明目标变化关闭旧绑定并返回 `restart_required` 提示。
+- **Added：在线保存临时隧道**。`mapping save` 沿用在线的子域/端口把临时绑定接管为持久映射。
+- **Changed：数据模型**。迁移 002 把 `users.account` 改为 `username`、删除用户级 `fixed_subdomain`、新增配额列；`FixedSubdomain` 字段与 `account set-subdomain` 命令移除，子域归映射。
+- **Changed：CLI/管理接口**。`account` 命令补齐配额与公钥；新增 `mapping` 命令组；admin API 新增 `/api/accounts/{user}/keys` 与 `/api/mappings*`，会话/统计视图改为用户名与映射信息。
+- **Docs**：TAD 回写配置键、表结构约束、命名映射与逻辑端口规则、§6 生命周期；OPERATIONS 增加映射/公钥命令与真实命令示例；CODING_PLAN 标记 M10 完成并记录验证；README/AGENTS 更新基线。
+
+### 影响面
+
+- `internal/database/migrations/002_mappings.sql`（新增）、`internal/model/{user,mapping}.go`、`internal/repository/repository.go`、`internal/service/service.go`、`internal/session/{types,registry}.go`、`internal/sshd/{server,handle}.go`、`internal/proxy/http/router.go`、`internal/admin/handler.go`、`cmd/puretun/cmd/{serve,account,mapping,session,root}.go`、`cmd/puretun/config.default.yaml`、`.env.example`。
+- 升级需执行迁移 002，旧库的 users 数据保留；用户级固定子域不迁移，需要在映射中重新预约。
+- 客户端命令改为 `ssh -T -p <port> -R mp-<id>:0:<host>:<port> <username>@<root>`；协议或公网端口变化后需重新执行。
+
 ## [2026-12-12] M9 配置分层、SQLite 与业务服务
 
 ### 动机
@@ -17,7 +41,7 @@
 
 ### 影响面
 
-首次部署必须配置密钥并通过本地 CLI 创建账号。默认连接时长与账号默认有效期可按生效状态热更新，其他业务设置保存后重启应用。恢复及升级步骤见 [OPERATIONS](OPERATIONS.md)。M10 尚未启动。
+首次部署必须配置密钥并通过本地 CLI 创建账号。默认连接时长与账号默认有效期可按生效状态热更新，其他业务设置保存后重启应用。恢复及升级步骤见 [OPERATIONS](OPERATIONS.md)。M10 已在其基础上完成，见上一条。
 
 ## [2026-12-12] 文档一致性复核与开发交接补充
 

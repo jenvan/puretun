@@ -75,7 +75,7 @@ func TestServeM9(t *testing.T) {
 		_ = conn.Close()
 		t.Fatal("空库接受了 SSH 连接")
 	}
-	if err := client.Post("/api/accounts", map[string]any{"Account": "alice", "Password": password}, nil); err != nil {
+	if err := client.Post("/api/accounts", map[string]any{"Username": "alice", "Password": password}, nil); err != nil {
 		t.Fatal(err)
 	}
 	sshConn, err := ssh.Dial("tcp", sshAddr, sshOptions)

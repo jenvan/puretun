@@ -12,7 +12,7 @@ func TestExtendIncreasesDuration(t *testing.T) {
 		t.Errorf("到期回调不应触发（被 extend 推后）")
 	})
 	c.SetConnCloser(func() error { return nil })
-	_ = r.Register(c)
+	_ = r.Register(c, 0)
 	defer r.Remove("c1")
 
 	original := c.ExpiresAt
@@ -29,7 +29,7 @@ func TestReduceShortensDuration(t *testing.T) {
 		r.Remove("c1")
 	})
 	c.SetConnCloser(func() error { return nil })
-	_ = r.Register(c)
+	_ = r.Register(c, 0)
 
 	if _, ok := r.Reduce("c1", time.Hour-50*time.Millisecond); !ok {
 		t.Fatalf("Reduce 失败")
@@ -51,7 +51,7 @@ func TestSetDurationZeroNeverExpires(t *testing.T) {
 		t.Errorf("SetDuration(0) 后不应触发到期")
 	})
 	c.SetConnCloser(func() error { return nil })
-	_ = r.Register(c)
+	_ = r.Register(c, 0)
 	defer r.Remove("c1")
 
 	expires, ok := r.SetDuration("c1", 0)
@@ -66,7 +66,7 @@ func TestKickClosesImmediately(t *testing.T) {
 	closed := atomic.Bool{}
 	c := NewConnSession("c1", "tok", "addr", time.Hour, nil)
 	c.SetConnCloser(func() error { closed.Store(true); return nil })
-	_ = r.Register(c)
+	_ = r.Register(c, 0)
 
 	if !r.Kick("c1") {
 		t.Fatalf("Kick 应返回 true")
@@ -95,7 +95,7 @@ func TestReduceClampsToZero(t *testing.T) {
 		r.Remove("c1") // 应不被调用
 	})
 	c.SetConnCloser(func() error { return nil })
-	_ = r.Register(c)
+	_ = r.Register(c, 0)
 
 	// 减去 5 分钟：应立即关闭连接（走 Remove 路径而非到期路径）
 	if _, ok := r.Reduce("c1", 5*time.Minute); !ok {

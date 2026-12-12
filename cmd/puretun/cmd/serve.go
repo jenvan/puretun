@@ -63,6 +63,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	registry := session.NewRegistry()
+	svc.SetRuntime(registry)
 	var listeners []net.Listener
 	var runners []func() error
 	var limiter *ratelimit.Limiter
@@ -80,7 +82,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
-		registry := session.NewRegistry()
+		registry.SetLogicalRange(cfg.TCPPool.WebOnlyRange[0], cfg.TCPPool.WebOnlyRange[1])
 		limiter = ratelimit.New(ratelimit.Config{Enabled: cfg.RateLimit.IsEnabled(), Window: cfg.RateLimit.Window, MaxAttempts: cfg.RateLimit.MaxAttempts, BanDuration: cfg.RateLimit.BanDuration})
 		certConfigs := make([]httpproxy.CertConfig, len(cfg.TLS.Certs))
 		for i, c := range cfg.TLS.Certs {
@@ -93,12 +95,23 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		httpPorts := cfg.HTTPModePorts()
 		router := httpproxy.NewRouter()
 		ssh, err := sshd.NewServer(sshd.Options{
-			Listen: cfg.Listen.SSH, HostKey: signer, HTTPPorts: httpPorts, RootDomain: cfg.Domain.Root, SubdomainLength: cfg.Domain.SubdomainLength,
-			DefaultTTL: svc.DefaultSessionDuration, Registry: registry, Limiter: limiter,
-			AccountAuth:   func(name, password string) *model.User { return svc.Authenticate(ctx, name, password) },
-			AccountByName: func(name string) *model.User { return svc.ActiveUser(ctx, name) },
-			TCPPool:       tcpproxy.New(cfg.TCPPool.Range[0], cfg.TCPPool.Range[1], append(append(append([]int(nil), httpPorts...), config.ListenPort(cfg.Listen.SSH)), cfg.TCPPool.Exclude...)),
-			HTTPRouter:    router, Logger: logger, EgressEnabled: cfg.Egress.IsEnabled(), EgressDialTimeout: cfg.Egress.DialTimeout, EgressDenyPrefixes: cfg.DenyPrefixes(),
+			Listen: cfg.Listen.SSH, HostKey: signer, RootDomain: cfg.Domain.Root, SubdomainLength: cfg.Domain.SubdomainLength,
+			HTTPSEnabled: cfg.Listen.HTTPS != "",
+			DefaultTTL:   svc.DefaultSessionDuration, Registry: registry, Limiter: limiter,
+			PasswordAuth:   func(name, password string) *model.User { return svc.Authenticate(ctx, name, password) },
+			KeyAuth:        func(name, fingerprint string) *model.User { return svc.AuthenticateKey(ctx, name, fingerprint) },
+			UserByUsername: func(name string) *model.User { return svc.ActiveUser(ctx, name) },
+			MaxConnections: svc.MaxConnections,
+			AllowTCP:       svc.AllowTCP,
+			Mapping: func(id string) (*model.Mapping, error) {
+				m, err := svc.Mapping(ctx, id, "")
+				if err != nil {
+					return nil, err
+				}
+				return &m, nil
+			},
+			TCPPool:    tcpproxy.New(cfg.TCPPool.Range[0], cfg.TCPPool.Range[1], append(append(append([]int(nil), httpPorts...), config.ListenPort(cfg.Listen.SSH)), cfg.TCPPool.Exclude...)),
+			HTTPRouter: router, Logger: logger, EgressEnabled: cfg.Egress.IsEnabled(), EgressDialTimeout: cfg.Egress.DialTimeout, EgressDenyPrefixes: cfg.DenyPrefixes(),
 		})
 		if err != nil {
 			return err

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -20,28 +21,34 @@ var (
 	adminSocket   string
 	acctNote      string
 	acctDur       string
-	acctSubdom    string
 	acctExpiry    string
 	acctPassStdin bool
+
+	acctMaxConns int
+	acctMaxMaps  int
+	acctAllowTCP bool
+
+	keyName string
+	keyFile string
 )
 
 func adminClient() *admin.Client { return admin.NewClient(adminSocket) }
 
 var accountCmd = &cobra.Command{
 	Use:   "account",
-	Short: "账号管理",
+	Short: "用户管理",
 }
 
 var accountListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "列出所有账号",
+	Short: "列出所有用户",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var accounts []model.User
 		if err := adminClient().Get("/api/accounts", &accounts); err != nil {
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ACCOUNT\tDURATION\tEXPIRY\tFIXED_SUB\tALLOWED_PORTS\tNOTE")
+		fmt.Fprintln(tw, "USERNAME\tDURATION\tEXPIRY\tALLOWED_PORTS\tMAX_CONN\tMAX_MAP\tALLOW_TCP\tROLE\tNOTE")
 		for _, a := range accounts {
 			ports := "-"
 			if len(a.AllowedPorts) > 0 {
@@ -51,16 +58,34 @@ var accountListCmd = &cobra.Command{
 				}
 				ports = strings.Join(ss, ",")
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-				a.Account, a.Duration, a.Expiry, a.FixedSubdomain, ports, a.Note)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				a.Username, a.Duration, a.Expiry, ports, quota(a.MaxConnections), quota(a.MaxMappings),
+				boolQuota(a.AllowTCP), a.Role, a.Note)
 		}
 		return tw.Flush()
 	},
 }
 
+func quota(v *int) string {
+	if v == nil {
+		return "default"
+	}
+	return strconv.Itoa(*v)
+}
+
+func boolQuota(v *bool) string {
+	if v == nil {
+		return "default"
+	}
+	if *v {
+		return "yes"
+	}
+	return "no"
+}
+
 var accountAddCmd = &cobra.Command{
-	Use:   "add <account>",
-	Short: "新增或覆盖账号（同名则重置密码），打印明文密码（仅一次）",
+	Use:   "add <username>",
+	Short: "新增或覆盖用户（同名则重置密码），打印明文密码（仅一次）",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		plain, err := generatePassword()
@@ -75,30 +100,36 @@ var accountAddCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("invalid expiry: %w", err)
 		}
-		a := model.User{
-			Account: args[0],
-
-			Note:           acctNote,
-			Duration:       dur,
-			FixedSubdomain: acctSubdom,
-			Expiry:         expiry,
-			CreatedAt:      time.Now(),
+		u := model.User{
+			Username: args[0],
+			Note:     acctNote,
+			Duration: dur,
+			Expiry:   expiry,
+		}
+		if cmd.Flags().Changed("max-connections") {
+			u.MaxConnections = &acctMaxConns
+		}
+		if cmd.Flags().Changed("max-mappings") {
+			u.MaxMappings = &acctMaxMaps
+		}
+		if cmd.Flags().Changed("allow-tcp") {
+			u.AllowTCP = &acctAllowTCP
 		}
 		if err := adminClient().Post("/api/accounts", struct {
 			model.User
 			Password      string
 			InheritExpiry bool
-		}{a, plain, !cmd.Flags().Changed("expiry")}, nil); err != nil {
+		}{u, plain, !cmd.Flags().Changed("expiry")}, nil); err != nil {
 			return err
 		}
-		fmt.Printf("Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
+		fmt.Printf("Username: %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
 		return nil
 	},
 }
 
 var accountRevokeCmd = &cobra.Command{
-	Use:   "revoke <account>",
-	Short: "删除账号",
+	Use:   "revoke <username>",
+	Short: "删除用户并关闭其在线的全部连接",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return adminClient().Delete("/api/accounts/"+args[0], nil)
@@ -106,58 +137,70 @@ var accountRevokeCmd = &cobra.Command{
 }
 
 var accountSetDurationCmd = &cobra.Command{
-	Use:   "set-duration <account> <duration|0>",
-	Short: "设置账号时长",
+	Use:   "set-duration <username> <duration|0>",
+	Short: "设置用户新连接时长（0 表示使用全局默认）",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"duration": args[1]}, nil)
-	},
-}
-
-var accountSetSubdomainCmd = &cobra.Command{
-	Use:   "set-subdomain <account> <subdomain>",
-	Short: "设置账号固定子域",
-	Args:  cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"fixed_subdomain": args[1]}, nil)
+		return adminClient().Patch("/api/accounts/"+args[0], map[string]any{"duration": args[1]}, nil)
 	},
 }
 
 var accountSetPortCmd = &cobra.Command{
-	Use:   "set-port <account> [port...]",
-	Short: "设置账号允许的 TCP 端口列表（不传则清空，允许全局池随机）",
+	Use:   "set-port <username> [port...]",
+	Short: "设置用户允许的公网 TCP 端口（不传则清空）",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var ports []int
+		ports := []int{}
 		for _, s := range args[1:] {
 			p, err := strconv.Atoi(s)
 			if err != nil || p < 0 || p > 65535 {
 				return fmt.Errorf("无效端口: %s", s)
 			}
-			if p > 0 { // 0 表示清空列表
+			if p > 0 {
 				ports = append(ports, p)
 			}
 		}
-		return adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"allowed_ports": ports}, nil)
+		return adminClient().Patch("/api/accounts/"+args[0], map[string]any{"allowed_ports": ports}, nil)
 	},
 }
 
 var accountSetExpiryCmd = &cobra.Command{
-	Use:   "set-expiry <account> <duration|0>",
-	Short: "设置账号有效期（0 表示永不过期）",
+	Use:   "set-expiry <username> <duration|0>",
+	Short: "设置用户有效期（0 表示永不过期）",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"expiry": args[1]}, nil)
+		return adminClient().Patch("/api/accounts/"+args[0], map[string]any{"expiry": args[1]}, nil)
+	},
+}
+
+var accountSetQuotaCmd = &cobra.Command{
+	Use:   "set-quota <username> [--max-connections N] [--max-mappings N] [--allow-tcp=bool] [--reset]",
+	Short: "设置用户配额；--reset 回退到全局默认值",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		patch := map[string]any{}
+		if cmd.Flags().Changed("max-connections") {
+			patch["max_connections"] = acctMaxConns
+		}
+		if cmd.Flags().Changed("max-mappings") {
+			patch["max_mappings"] = acctMaxMaps
+		}
+		if cmd.Flags().Changed("allow-tcp") {
+			patch["allow_tcp"] = acctAllowTCP
+		}
+		if reset, _ := cmd.Flags().GetBool("reset"); reset {
+			patch["reset_quotas"] = true
+		}
+		if len(patch) == 0 {
+			return fmt.Errorf("至少指定一个配额参数或 --reset")
+		}
+		return adminClient().Patch("/api/accounts/"+args[0], patch, nil)
 	},
 }
 
 var accountSetPasswordCmd = &cobra.Command{
-	Use:   "set-password <account>",
-	Short: "重置账号密码（默认生成并输出一次，或从标准输入读取）",
+	Use:   "set-password <username>",
+	Short: "重置用户密码（默认生成并输出一次，或从标准输入读取）",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var plain string
@@ -175,16 +218,76 @@ var accountSetPasswordCmd = &cobra.Command{
 				return err
 			}
 		}
-		if err := adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"password": plain}, nil); err != nil {
+		if err := adminClient().Patch("/api/accounts/"+args[0], map[string]any{"password": plain}, nil); err != nil {
 			return err
 		}
 		if acctPassStdin {
 			fmt.Fprintln(cmd.OutOrStdout(), "密码已重置。")
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
+			fmt.Fprintf(cmd.OutOrStdout(), "Username: %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
 		}
 		return nil
+	},
+}
+
+var accountKeyCmd = &cobra.Command{
+	Use:   "key",
+	Short: "用户 SSH 公钥管理",
+}
+
+var accountKeyListCmd = &cobra.Command{
+	Use:   "list <username>",
+	Short: "列出用户的具名公钥",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var keys []model.SSHKey
+		if err := adminClient().Get("/api/accounts/"+args[0]+"/keys", &keys); err != nil {
+			return err
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tALGORITHM\tFINGERPRINT\tENABLED\tCREATED")
+		for _, k := range keys {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\n", k.Name, k.Algorithm, k.Fingerprint, k.Enabled, k.CreatedAt.Format(time.RFC3339))
+		}
+		return tw.Flush()
+	},
+}
+
+var accountKeyAddCmd = &cobra.Command{
+	Use:   "add <username> --name <name> [--key-file <path>]",
+	Short: "登记一把具名公钥；--key-file 省略时从标准输入读取 authorized_keys 行",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if keyName == "" {
+			return fmt.Errorf("--name 必填")
+		}
+		var raw []byte
+		var err error
+		if keyFile != "" && keyFile != "-" {
+			raw, err = os.ReadFile(keyFile)
+		} else {
+			raw, err = io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+		}
+		if err != nil {
+			return err
+		}
+		var key model.SSHKey
+		if err := adminClient().Post("/api/accounts/"+args[0]+"/keys", map[string]string{
+			"name": keyName, "public_key": strings.TrimSpace(string(raw)),
+		}, &key); err != nil {
+			return err
+		}
+		fmt.Printf("Key: %s\nFingerprint: %s\n", key.Name, key.Fingerprint)
+		return nil
+	},
+}
+
+var accountKeyRemoveCmd = &cobra.Command{
+	Use:   "remove <username> <name>",
+	Short: "删除用户的一把具名公钥",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return adminClient().Delete("/api/accounts/"+args[0]+"/keys/"+args[1], nil)
 	},
 }
 
@@ -205,12 +308,21 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&adminSocket, "socket",
 		"/tmp/puretun.sock", "admin Unix socket 路径")
 	accountAddCmd.Flags().StringVar(&acctNote, "note", "", "备注")
-	accountAddCmd.Flags().StringVar(&acctDur, "duration", "0", "时长，0 表示不过期")
-	accountAddCmd.Flags().StringVar(&acctSubdom, "subdomain", "", "固定子域")
+	accountAddCmd.Flags().StringVar(&acctDur, "duration", "0", "连接时长，0 表示使用全局默认")
 	accountAddCmd.Flags().StringVar(&acctExpiry, "expiry", "0", "有效期，0 表示永不过期")
+	accountAddCmd.Flags().IntVar(&acctMaxConns, "max-connections", 0, "并发连接配额，省略继承全局默认")
+	accountAddCmd.Flags().IntVar(&acctMaxMaps, "max-mappings", 0, "映射数量配额，省略继承全局默认")
+	accountAddCmd.Flags().BoolVar(&acctAllowTCP, "allow-tcp", true, "是否允许原生公网 TCP 暴露，省略继承全局默认")
+	accountSetQuotaCmd.Flags().IntVar(&acctMaxConns, "max-connections", 0, "并发连接配额")
+	accountSetQuotaCmd.Flags().IntVar(&acctMaxMaps, "max-mappings", 0, "映射数量配额")
+	accountSetQuotaCmd.Flags().BoolVar(&acctAllowTCP, "allow-tcp", true, "是否允许原生公网 TCP 暴露")
+	accountSetQuotaCmd.Flags().Bool("reset", false, "清空配额覆盖，回退到全局默认")
 	accountSetPasswordCmd.Flags().BoolVar(&acctPassStdin, "password-stdin", false, "从标准输入接收新密码")
+	accountKeyAddCmd.Flags().StringVar(&keyName, "name", "", "公钥名称")
+	accountKeyAddCmd.Flags().StringVar(&keyFile, "key-file", "-", "authorized_keys 行所在文件，- 表示标准输入")
 
+	accountKeyCmd.AddCommand(accountKeyListCmd, accountKeyAddCmd, accountKeyRemoveCmd)
 	accountCmd.AddCommand(accountListCmd, accountAddCmd, accountRevokeCmd,
-		accountSetDurationCmd, accountSetSubdomainCmd, accountSetPortCmd, accountSetExpiryCmd,
-		accountSetPasswordCmd)
+		accountSetDurationCmd, accountSetPortCmd, accountSetExpiryCmd, accountSetQuotaCmd,
+		accountSetPasswordCmd, accountKeyCmd)
 }

@@ -2,17 +2,19 @@ package session
 
 import (
 	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// TunnelType 区分隧道是 HTTP（按 Host 路由）还是 TCP（按端口路由）。
+// TunnelType 区分隧道承载的资源形态。
 type TunnelType int
 
 const (
 	TunnelHTTP TunnelType = iota
 	TunnelTCP
+	TunnelWebOnly // 仅 Web 入口：不创建公网监听，使用内部逻辑端口
 	TunnelEgress
 )
 
@@ -22,6 +24,8 @@ func (t TunnelType) String() string {
 		return "http"
 	case TunnelTCP:
 		return "tcp"
+	case TunnelWebOnly:
+		return "web"
 	case TunnelEgress:
 		return "egress"
 	default:
@@ -29,24 +33,87 @@ func (t TunnelType) String() string {
 	}
 }
 
-// TunnelBinding 表示「一次 tcpip-forward 请求成功后绑定到具体资源」的隧道。
-// 一个 ConnSession 可以挂多个 binding（R-24）。
+// TunnelBinding 表示一次 tcpip-forward 成功后绑定到的资源。
+// MappingID 为空表示未保存的临时隧道；一个连接可以挂多个绑定，一个映射同时最多一个绑定。
 type TunnelBinding struct {
-	ID        string
-	ConnID    string
-	Type      TunnelType
-	Subdomain string
-	Port      int
-	BytesIn   atomic.Int64
-	BytesOut  atomic.Int64
-	closer    func() error
+	ID          string
+	ConnID      string
+	MappingID   string
+	Type        TunnelType
+	Protocol    string // http / tcp / ssh / vnc / rdp / egress
+	Subdomain   string
+	Port        int // 公网 TCP 监听端口
+	LogicalPort int // Web-only 内部逻辑端口
+
+	BytesIn  atomic.Int64
+	BytesOut atomic.Int64
+
+	enabled atomic.Bool
+	closed  atomic.Bool
+
+	mu       sync.Mutex
+	sessions map[io.Closer]struct{}
+	closer   func() error
+
+	// renameSubdomain 由 HTTP 绑定注入，用于在线切换子域路由。
+	renameSubdomain func(old, new string)
 }
 
-// SetCloser 注册 binding 自身的关闭逻辑（如 net.Listener.Close）。允许为 nil。
+// SetSubdomainRenamer 注入子域在线切换回调（更新网关路由）。
+func (b *TunnelBinding) SetSubdomainRenamer(fn func(old, new string)) { b.renameSubdomain = fn }
+
+// NewBinding 构造一个默认启用、尚未关闭的绑定。
+func NewBinding(id string) *TunnelBinding {
+	b := &TunnelBinding{ID: id, sessions: make(map[io.Closer]struct{})}
+	b.enabled.Store(true)
+	return b
+}
+
+// SetCloser 注册绑定自身的关闭逻辑（如关闭 listener、摘除路由）。允许为 nil。
 func (b *TunnelBinding) SetCloser(fn func() error) { b.closer = fn }
 
-// Close 调用自身关闭逻辑；多次调用安全（由 ConnSession 串行触发）。
+// Enabled 报告映射是否放行新业务访问。
+func (b *TunnelBinding) Enabled() bool { return b.enabled.Load() }
+
+// SetEnabled 切换放行状态；停用时立即关闭已跟踪的业务连接。
+func (b *TunnelBinding) SetEnabled(enabled bool) {
+	b.enabled.Store(enabled)
+	if !enabled {
+		b.closeSessions()
+	}
+}
+
+// Track 登记一条正在承载的业务连接；返回注销函数。
+func (b *TunnelBinding) Track(c io.Closer) func() {
+	b.mu.Lock()
+	b.sessions[c] = struct{}{}
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.sessions, c)
+		b.mu.Unlock()
+	}
+}
+
+func (b *TunnelBinding) closeSessions() {
+	b.mu.Lock()
+	conns := make([]io.Closer, 0, len(b.sessions))
+	for c := range b.sessions {
+		conns = append(conns, c)
+	}
+	b.sessions = make(map[io.Closer]struct{})
+	b.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// Close 幂等关闭绑定：先关业务连接，再执行自身清理。
 func (b *TunnelBinding) Close() error {
+	if !b.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	b.closeSessions()
 	if b.closer == nil {
 		return nil
 	}
@@ -55,11 +122,10 @@ func (b *TunnelBinding) Close() error {
 	return fn()
 }
 
-// ConnSession 表示一条 SSH 连接（一次 token 鉴权）下挂载的所有隧道。
-// 到期定时器、token 独占都作用于这一层。
+// ConnSession 表示一条 SSH 连接；同一用户可同时持有多条连接。
 type ConnSession struct {
 	ID         string
-	Token      string
+	Username   string
 	RemoteAddr string
 	StartedAt  time.Time
 	ExpiresAt  time.Time
@@ -73,7 +139,6 @@ type ConnSession struct {
 }
 
 // SetConnCloser 注入「关闭底层 SSH 连接」的回调。允许为 nil（仅测试场景）。
-// 并发安全：通过 atomic.Pointer 替换。
 func (c *ConnSession) SetConnCloser(fn func() error) {
 	if fn == nil {
 		c.connCloser.Store(nil)
@@ -82,7 +147,6 @@ func (c *ConnSession) SetConnCloser(fn func() error) {
 	c.connCloser.Store(&fn)
 }
 
-// loadConnCloser 原子读出当前回调。
 func (c *ConnSession) loadConnCloser() func() error {
 	p := c.connCloser.Load()
 	if p == nil {
@@ -91,7 +155,7 @@ func (c *ConnSession) loadConnCloser() func() error {
 	return *p
 }
 
-// Bindings 返回 binding 的浅拷贝；方便外部读取避免长时间持锁。
+// Bindings 返回 binding 的浅拷贝。
 func (c *ConnSession) Bindings() []*TunnelBinding {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -100,14 +164,13 @@ func (c *ConnSession) Bindings() []*TunnelBinding {
 	return out
 }
 
-// AddBinding 把已构造的 binding 挂到连接上。Registry 会同步更新索引。
+// AddBinding 把已构造的 binding 挂到连接上。
 func (c *ConnSession) AddBinding(b *TunnelBinding) {
 	c.mu.Lock()
 	c.bindings = append(c.bindings, b)
 	c.mu.Unlock()
 }
 
-// removeBinding 从连接上摘除指定 binding；返回是否真正存在过。
 func (c *ConnSession) removeBinding(id string) (*TunnelBinding, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -120,7 +183,6 @@ func (c *ConnSession) removeBinding(id string) (*TunnelBinding, bool) {
 	return nil, false
 }
 
-// scheduleExpiry 启动到期定时器；duration <= 0 时表示永不过期。
 func (c *ConnSession) scheduleExpiry(duration time.Duration, onExpire func()) {
 	if duration <= 0 {
 		c.ExpiresAt = time.Time{}
@@ -130,8 +192,7 @@ func (c *ConnSession) scheduleExpiry(duration time.Duration, onExpire func()) {
 	c.timer = time.AfterFunc(duration, onExpire)
 }
 
-// Reschedule 调整剩余时长：delta>0 续期、<0 缩短、=0 取消到期（永不过期）。
-// 返回新的 ExpiresAt。已经被关闭的连接调用是 no-op。
+// Reschedule 调整剩余时长；已经被关闭的连接调用是 no-op。
 func (c *ConnSession) Reschedule(remaining time.Duration, onExpire func()) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,7 +212,6 @@ func (c *ConnSession) Reschedule(remaining time.Duration, onExpire func()) time.
 	return c.ExpiresAt
 }
 
-// stopTimer 停止到期定时器；多次调用安全。
 func (c *ConnSession) stopTimer() {
 	if c.timer != nil {
 		c.timer.Stop()
@@ -162,9 +222,25 @@ func (c *ConnSession) stopTimer() {
 // IsClosed 报告该连接是否已经进入关闭流程。
 func (c *ConnSession) IsClosed() bool { return c.closed.Load() }
 
-// errors
+// BindingView 是绑定的只读快照，供业务层在线保存临时映射等使用。
+type BindingView struct {
+	ID          string `json:"id"`
+	ConnID      string `json:"conn_id"`
+	Username    string `json:"username"`
+	MappingID   string `json:"mapping_id,omitempty"`
+	Type        string `json:"type"`
+	Protocol    string `json:"protocol"`
+	Subdomain   string `json:"subdomain,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	LogicalPort int    `json:"logical_port,omitempty"`
+	BytesIn     int64  `json:"bytes_in"`
+	BytesOut    int64  `json:"bytes_out"`
+	Enabled     bool   `json:"enabled"`
+}
+
 var (
-	ErrTokenInUse      = errors.New("session: token 已有在线连接")
+	ErrConnQuota       = errors.New("session: 用户连接数已达配额")
+	ErrMappingInUse    = errors.New("session: 映射已有在线绑定")
 	ErrSubdomainInUse  = errors.New("session: 子域已被占用")
 	ErrPortInUse       = errors.New("session: 端口已被占用")
 	ErrSessionNotFound = errors.New("session: 连接不存在")

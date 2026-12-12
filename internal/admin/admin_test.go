@@ -2,11 +2,14 @@ package admin
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/jenvan/puretun/internal/model"
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
+	"golang.org/x/crypto/ssh"
 )
 
 func startAdminServer(t *testing.T, deps Deps) *Client {
@@ -86,7 +90,7 @@ func TestAdminSessionList(t *testing.T) {
 	// add a session
 	conn := session.NewConnSession("c1", "tok1", "1.2.3.4:5000", 0, nil)
 	conn.SetConnCloser(func() error { return nil })
-	_ = reg.Register(conn)
+	_ = reg.Register(conn, 0)
 	if err := c.Get("/api/sessions", &list); err != nil {
 		t.Fatalf("GET sessions: %v", err)
 	}
@@ -100,7 +104,7 @@ func TestAdminKick(t *testing.T) {
 	c := startAdminServer(t, deps)
 	conn := session.NewConnSession("c1", "tok1", "addr", 0, nil)
 	conn.SetConnCloser(func() error { return nil })
-	_ = reg.Register(conn)
+	_ = reg.Register(conn, 0)
 	if err := c.Delete("/api/sessions/c1", nil); err != nil {
 		t.Fatalf("DELETE session: %v", err)
 	}
@@ -120,7 +124,7 @@ func TestAdminKickNotFound(t *testing.T) {
 func TestAdminTokenAdd(t *testing.T) {
 	deps, _ := makeDeps(t)
 	c := startAdminServer(t, deps)
-	payload := map[string]string{"Account": "testuser", "Password": "sample-long-password", "Note": "test"}
+	payload := map[string]string{"Username": "testuser", "Password": "sample-long-password", "Note": "test"}
 	if err := c.Post("/api/accounts", payload, nil); err != nil {
 		t.Fatalf("POST token: %v", err)
 	}
@@ -130,7 +134,7 @@ func TestAdminTokenAdd(t *testing.T) {
 	}
 	found := false
 	for _, tok := range tokens {
-		if tok.Account == "testuser" {
+		if tok.Username == "testuser" {
 			found = true
 		}
 	}
@@ -142,14 +146,14 @@ func TestAdminTokenAdd(t *testing.T) {
 func TestAdminTokenRevoke(t *testing.T) {
 	deps, _ := makeDeps(t)
 	c := startAdminServer(t, deps)
-	_ = c.Post("/api/accounts", map[string]string{"Account": "deluser", "Password": "sample-long-password"}, nil)
+	_ = c.Post("/api/accounts", map[string]string{"Username": "deluser", "Password": "sample-long-password"}, nil)
 	if err := c.Delete("/api/accounts/deluser", nil); err != nil {
 		t.Fatalf("DELETE token: %v", err)
 	}
 	var tokens []model.User
 	_ = c.Get("/api/accounts", &tokens)
 	for _, tok := range tokens {
-		if tok.Account == "deluser" {
+		if tok.Username == "deluser" {
 			t.Fatalf("revoked token still present")
 		}
 	}
@@ -172,7 +176,7 @@ func TestAdminExtend(t *testing.T) {
 	c := startAdminServer(t, deps)
 	conn := session.NewConnSession("c1", "tok1", "addr", time.Hour, func() { reg.Remove("c1") })
 	conn.SetConnCloser(func() error { return nil })
-	_ = reg.Register(conn)
+	_ = reg.Register(conn, 0)
 	original := conn.ExpiresAt
 	var result map[string]any
 	if err := c.Post("/api/sessions/c1/extend", map[string]string{"Delta": "1h"}, &result); err != nil {
@@ -202,5 +206,77 @@ func TestAdminHTTPEndpointDisabledByDefault(t *testing.T) {
 	if err == nil {
 		resp.Body.Close()
 		t.Fatalf("expected connection refused")
+	}
+}
+
+func TestAdminSSHKeys(t *testing.T) {
+	deps, _ := makeDeps(t)
+	c := startAdminServer(t, deps)
+	if err := c.Post("/api/accounts", map[string]string{"Username": "keyowner", "Password": "sample-long-password"}, nil); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	var added model.SSHKey
+	if err := c.Post("/api/accounts/keyowner/keys", map[string]string{"name": "laptop", "public_key": line}, &added); err != nil {
+		t.Fatalf("add key: %v", err)
+	}
+	if added.Fingerprint != ssh.FingerprintSHA256(key) {
+		t.Fatalf("指纹不符: %s", added.Fingerprint)
+	}
+	var keys []model.SSHKey
+	if err := c.Get("/api/accounts/keyowner/keys", &keys); err != nil || len(keys) != 1 {
+		t.Fatalf("list keys: %v %d", err, len(keys))
+	}
+	if err := c.Delete("/api/accounts/keyowner/keys/laptop", nil); err != nil {
+		t.Fatalf("delete key: %v", err)
+	}
+}
+
+func TestAdminMappingsLifecycle(t *testing.T) {
+	deps, reg := makeDeps(t)
+	c := startAdminServer(t, deps)
+	if err := c.Post("/api/accounts", map[string]string{"Username": "mapper", "Password": "sample-long-password"}, nil); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	var m model.Mapping
+	if err := c.Post("/api/mappings", map[string]any{
+		"username": "mapper", "name": "web", "protocol": "http", "target_host": "localhost", "target_port": 3000,
+	}, &m); err != nil {
+		t.Fatalf("create mapping: %v", err)
+	}
+	if len(m.Subdomain) < 6 || m.Protocol != "http" {
+		t.Fatalf("映射未按预期创建: %+v", m)
+	}
+	var list []service.MappingView
+	if err := c.Get("/api/mappings?username=mapper", &list); err != nil || len(list) != 1 || list[0].Online {
+		t.Fatalf("list mappings: %v %+v", err, list)
+	}
+	if err := c.Post("/api/mappings/"+m.ID+"/disable", nil, &m); err != nil || m.Enabled {
+		t.Fatalf("disable mapping: %v %+v", err, m)
+	}
+	// 停用在运行时无绑定时应为 no-op 且不报错。
+	if err := c.Post("/api/mappings/"+m.ID+"/enable", nil, &m); err != nil || !m.Enabled {
+		t.Fatalf("enable mapping: %v %+v", err, m)
+	}
+	var result service.MappingUpdate
+	if err := c.Patch("/api/mappings/"+m.ID, map[string]any{"name": "renamed"}, &result); err != nil {
+		t.Fatalf("update mapping: %v", err)
+	}
+	if result.Mapping.Name != "renamed" || result.RestartRequired {
+		t.Fatalf("改名不应要求重建命令: %+v", result)
+	}
+	if err := c.Delete("/api/mappings/"+m.ID, nil); err != nil {
+		t.Fatalf("delete mapping: %v", err)
+	}
+	if reg.Count() != 0 {
+		t.Fatalf("无在线连接时注册表不应变化")
 	}
 }

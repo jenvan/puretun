@@ -27,6 +27,7 @@ func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(accountCmd)
+	rootCmd.AddCommand(mappingCmd)
 	rootCmd.AddCommand(sessionCmd)
 }
 

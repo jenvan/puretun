@@ -85,7 +85,7 @@ func NewHandler(deps Deps) http.Handler {
 		respondJSON(w, http.StatusOK, map[string]any{"expires_at": expires})
 	})
 
-	// 用户与设置均通过 service 操作数据库。
+	// --- Users ---
 	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, r *http.Request) {
 		users, err := deps.Service.Users(r.Context())
 		if writeError(w, err) {
@@ -109,14 +109,8 @@ func NewHandler(deps Deps) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("DELETE /api/accounts/{account}", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("account")
-		if writeError(w, deps.Service.DeleteUser(r.Context(), name)) {
+		if writeError(w, deps.Service.DeleteUser(r.Context(), r.PathValue("account"))) {
 			return
-		}
-		for _, session := range deps.Registry.Snapshot() {
-			if session.Token == name {
-				deps.Registry.Kick(session.ID)
-			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -125,10 +119,13 @@ func NewHandler(deps Deps) http.Handler {
 		var patch struct {
 			Duration       *string `json:"duration"`
 			Enabled        *bool   `json:"enabled"`
-			FixedSubdomain *string `json:"fixed_subdomain"`
 			AllowedPorts   []int   `json:"allowed_ports"`
 			Expiry         *string `json:"expiry"`
 			Password       *string `json:"password"`
+			MaxConnections *int    `json:"max_connections"`
+			MaxMappings    *int    `json:"max_mappings"`
+			AllowTCP       *bool   `json:"allow_tcp"`
+			ResetQuotas    bool    `json:"reset_quotas"`
 		}
 		if !decodeJSON(w, r, &patch) {
 			return
@@ -151,26 +148,137 @@ func NewHandler(deps Deps) http.Handler {
 			if patch.Enabled != nil {
 				u.Enabled = patch.Enabled
 			}
-			if patch.FixedSubdomain != nil {
-				u.FixedSubdomain = *patch.FixedSubdomain
-			}
 			if patch.AllowedPorts != nil {
 				u.AllowedPorts = patch.AllowedPorts
+			}
+			if patch.ResetQuotas {
+				u.MaxConnections, u.MaxMappings, u.AllowTCP = nil, nil, nil
+			}
+			if patch.MaxConnections != nil {
+				v := *patch.MaxConnections
+				u.MaxConnections = &v
+			}
+			if patch.MaxMappings != nil {
+				v := *patch.MaxMappings
+				u.MaxMappings = &v
+			}
+			if patch.AllowTCP != nil {
+				v := *patch.AllowTCP
+				u.AllowTCP = &v
 			}
 			return nil
 		}
 		if writeError(w, deps.Service.EditUser(r.Context(), name, update, patch.Password)) {
 			return
 		}
-		if deps.Service.ActiveUser(r.Context(), name) == nil {
-			for _, s := range deps.Registry.Snapshot() {
-				if s.Token == name {
-					deps.Registry.Kick(s.ID)
-				}
-			}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// --- SSH keys ---
+	mux.HandleFunc("GET /api/accounts/{account}/keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, err := deps.Service.SSHKeys(r.Context(), r.PathValue("account"))
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, keys)
+	})
+	mux.HandleFunc("POST /api/accounts/{account}/keys", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name      string `json:"name"`
+			PublicKey string `json:"public_key"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		key, err := deps.Service.AddSSHKey(r.Context(), r.PathValue("account"), req.Name, []byte(req.PublicKey))
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusCreated, key)
+	})
+	mux.HandleFunc("DELETE /api/accounts/{account}/keys/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.DeleteSSHKey(r.Context(), r.PathValue("account"), r.PathValue("name"))) {
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+
+	// --- Mappings ---
+	mux.HandleFunc("GET /api/mappings", func(w http.ResponseWriter, r *http.Request) {
+		list, err := deps.Service.Mappings(r.Context(), r.URL.Query().Get("username"))
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, list)
+	})
+	mux.HandleFunc("POST /api/mappings", func(w http.ResponseWriter, r *http.Request) {
+		var in service.MappingInput
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		m, err := deps.Service.CreateMapping(r.Context(), in)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusCreated, m)
+	})
+	mux.HandleFunc("GET /api/mappings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m, err := deps.Service.Mapping(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"))
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, service.MappingView{Mapping: m, Online: deps.Registry.MappingOnline(m.ID)})
+	})
+	mux.HandleFunc("PATCH /api/mappings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var patch service.MappingPatch
+		if !decodeJSON(w, r, &patch) {
+			return
+		}
+		result, err := deps.Service.UpdateMapping(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"), patch)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, result)
+	})
+	mux.HandleFunc("POST /api/mappings/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
+		m, err := deps.Service.SetMappingEnabled(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"), true)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, m)
+	})
+	mux.HandleFunc("POST /api/mappings/{id}/disable", func(w http.ResponseWriter, r *http.Request) {
+		m, err := deps.Service.SetMappingEnabled(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"), false)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, m)
+	})
+	mux.HandleFunc("DELETE /api/mappings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if writeError(w, deps.Service.DeleteMapping(r.Context(), r.PathValue("id"), r.URL.Query().Get("username"))) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/mappings/save-temp", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username  string               `json:"username"`
+			BindingID string               `json:"binding_id"`
+			Mapping   service.MappingInput `json:"mapping"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		in := req.Mapping
+		in.Username = req.Username
+		m, err := deps.Service.SaveTempMapping(r.Context(), req.Username, req.BindingID, in)
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusCreated, m)
+	})
+
+	// --- Settings ---
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		view, err := deps.Service.Settings(r.Context())
 		if !writeError(w, err) {
@@ -215,30 +323,30 @@ func NewHandler(deps Deps) http.Handler {
 	// --- Stats ---
 	mux.HandleFunc("GET /api/stats", func(w http.ResponseWriter, _ *http.Request) {
 		sessions := deps.Registry.Snapshot()
-		type tokenStat struct {
-			Token    string `json:"token"`
+		type userStat struct {
+			Username string `json:"username"`
 			BytesIn  int64  `json:"bytes_in"`
 			BytesOut int64  `json:"bytes_out"`
 		}
-		stats := map[string]*tokenStat{}
+		stats := map[string]*userStat{}
 		for _, s := range sessions {
-			ts := stats[s.Token]
+			ts := stats[s.Username]
 			if ts == nil {
-				ts = &tokenStat{Token: s.Token}
-				stats[s.Token] = ts
+				ts = &userStat{Username: s.Username}
+				stats[s.Username] = ts
 			}
 			for _, b := range s.Bindings() {
 				ts.BytesIn += b.BytesIn.Load()
 				ts.BytesOut += b.BytesOut.Load()
 			}
 		}
-		list := make([]*tokenStat, 0, len(stats))
+		list := make([]*userStat, 0, len(stats))
 		for _, v := range stats {
 			list = append(list, v)
 		}
 		respondJSON(w, http.StatusOK, map[string]any{
 			"active_sessions": len(sessions),
-			"tokens":          list,
+			"users":           list,
 		})
 	})
 
@@ -264,6 +372,10 @@ func writeError(w http.ResponseWriter, err error) bool {
 		return false
 	case errors.Is(err, service.ErrInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, service.ErrForbidden):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.Is(err, service.ErrQuota), errors.Is(err, service.ErrMappingOnline), errors.Is(err, session.ErrMappingInUse):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, sql.ErrNoRows):
 		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, repository.ErrConflict):
@@ -277,19 +389,23 @@ func writeError(w http.ResponseWriter, err error) bool {
 // sessionView 是对外暴露的 Session JSON 视图。
 type sessionView struct {
 	ID         string     `json:"id"`
-	Token      string     `json:"token"`
+	Username   string     `json:"username"`
 	RemoteAddr string     `json:"remote_addr"`
 	StartedAt  time.Time  `json:"started_at"`
 	ExpiresAt  time.Time  `json:"expires_at,omitempty"`
 	Bindings   []bindView `json:"bindings"`
 }
 type bindView struct {
-	ID        string `json:"id"`
-	Type      string `json:"type"`
-	Subdomain string `json:"subdomain,omitempty"`
-	Port      int    `json:"port,omitempty"`
-	BytesIn   int64  `json:"bytes_in"`
-	BytesOut  int64  `json:"bytes_out"`
+	ID          string `json:"id"`
+	MappingID   string `json:"mapping_id,omitempty"`
+	Type        string `json:"type"`
+	Protocol    string `json:"protocol"`
+	Subdomain   string `json:"subdomain,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	LogicalPort int    `json:"logical_port,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	BytesIn     int64  `json:"bytes_in"`
+	BytesOut    int64  `json:"bytes_out"`
 }
 
 func sessionList(r *session.Registry) []sessionView {
@@ -306,16 +422,13 @@ func buildSessionView(s *session.ConnSession) sessionView {
 	bv := make([]bindView, len(binds))
 	for i, b := range binds {
 		bv[i] = bindView{
-			ID:        b.ID,
-			Type:      b.Type.String(),
-			Subdomain: b.Subdomain,
-			Port:      b.Port,
-			BytesIn:   b.BytesIn.Load(),
-			BytesOut:  b.BytesOut.Load(),
+			ID: b.ID, MappingID: b.MappingID, Type: b.Type.String(), Protocol: b.Protocol,
+			Subdomain: b.Subdomain, Port: b.Port, LogicalPort: b.LogicalPort, Enabled: b.Enabled(),
+			BytesIn: b.BytesIn.Load(), BytesOut: b.BytesOut.Load(),
 		}
 	}
 	return sessionView{
-		ID: s.ID, Token: s.Token, RemoteAddr: s.RemoteAddr,
+		ID: s.ID, Username: s.Username, RemoteAddr: s.RemoteAddr,
 		StartedAt: s.StartedAt, ExpiresAt: s.ExpiresAt, Bindings: bv,
 	}
 }

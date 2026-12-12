@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -68,11 +71,15 @@ func openWrite(path string) (io.WriteCloser, error) {
 	return osCreate(path)
 }
 
-// 测试启动框架：返回 server addr + cleanup + token 条目（运行时可改）。
+// 测试启动框架：返回 server addr + cleanup + 用户/公钥/映射条目（运行时可改）。
 type harness struct {
 	addr     string
 	registry *session.Registry
-	tokens   map[string]*model.User
+	router   *httpproxy.Router
+	users    map[string]*model.User
+	keys     map[string]map[string]bool
+	mappings map[string]*model.Mapping
+	maxConns int
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -91,33 +98,61 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 	h := &harness{
 		addr:     freeAddr(t),
 		registry: session.NewRegistry(),
-		tokens:   map[string]*model.User{},
+		router:   httpproxy.NewRouter(),
+		users:    map[string]*model.User{},
+		keys:     map[string]map[string]bool{},
+		mappings: map[string]*model.Mapping{},
+		maxConns: 8,
 		done:     make(chan struct{}),
 	}
 	limiter := ratelimit.New(rl)
 	pool := tcpproxy.New(40000, 40500, []int{80, 443, 8080, 8443})
-	router := httpproxy.NewRouter()
+	router := h.router
 	srv, err := NewServer(Options{
 		Listen:          h.addr,
 		HostKey:         signer,
-		HTTPPorts:       []int{80, 443, 8080, 8443},
 		RootDomain:      "tunnel.example.com",
 		SubdomainLength: 6,
+		HTTPSEnabled:    true,
 		DefaultTTL:      func() time.Duration { return time.Minute },
 		Registry:        h.registry,
 		Limiter:         limiter,
-		AccountAuth: func(account, password string) *model.User {
+		PasswordAuth: func(username, password string) *model.User {
 			if password == "" {
 				return nil
 			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return h.tokens[account]
+			return h.users[username]
 		},
-		AccountByName: func(account string) *model.User {
+		KeyAuth: func(username, fingerprint string) *model.User {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return h.tokens[account]
+			if h.keys[username][fingerprint] {
+				return h.users[username]
+			}
+			return nil
+		},
+		UserByUsername: func(username string) *model.User {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.users[username]
+		},
+		MaxConnections: func(model.User) int {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.maxConns
+		},
+		AllowTCP: func(model.User) bool { return true },
+		Mapping: func(id string) (*model.Mapping, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			m, ok := h.mappings[id]
+			if !ok {
+				return nil, errors.New("mapping not found")
+			}
+			copied := *m
+			return &copied, nil
 		},
 		TCPPool:    pool,
 		HTTPRouter: router,
@@ -153,10 +188,36 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 	return h
 }
 
-func (h *harness) addToken(account string, duration time.Duration) {
+func (h *harness) addUser(username string, duration time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.tokens[account] = &model.User{Account: account, PasswordHash: account, Duration: duration}
+	h.users[username] = &model.User{Username: username, PasswordHash: username, Duration: duration}
+}
+
+func (h *harness) addKey(username string, key ssh.PublicKey) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.keys[username] == nil {
+		h.keys[username] = map[string]bool{}
+	}
+	h.keys[username][ssh.FingerprintSHA256(key)] = true
+}
+
+func (h *harness) addMapping(m model.Mapping) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.mappings[m.ID] = &m
+}
+
+func dialClientKey(t *testing.T, addr, username string, key ssh.Signer) (*ssh.Client, error) {
+	t.Helper()
+	cfg := &ssh.ClientConfig{
+		User:            username,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(key)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         3 * time.Second,
+	}
+	return ssh.Dial("tcp", addr, cfg)
 }
 
 func dialClient(t *testing.T, addr, token string) (*ssh.Client, error) {
@@ -170,9 +231,9 @@ func dialClient(t *testing.T, addr, token string) (*ssh.Client, error) {
 	return ssh.Dial("tcp", addr, cfg)
 }
 
-func TestPasswordAuthAcceptsValidToken(t *testing.T) {
+func TestPasswordAuthAcceptsValidUser(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("good-token", 0)
+	h.addUser("good-token", 0)
 	client, err := dialClient(t, h.addr, "good-token")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -195,16 +256,25 @@ func TestPasswordAuthRejectsUnknownToken(t *testing.T) {
 	}
 }
 
-func TestTokenSingleUse(t *testing.T) {
+func TestUserMayOpenMultipleConnections(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("solo", 0)
-	c1, err := dialClient(t, h.addr, "solo")
+	h.addUser("multi", 0)
+	c1, err := dialClient(t, h.addr, "multi")
 	if err != nil {
 		t.Fatalf("first dial: %v", err)
 	}
 	defer c1.Close()
-	if _, err := dialClient(t, h.addr, "solo"); err == nil {
-		t.Fatalf("第二次应被拒绝")
+	c2, err := dialClient(t, h.addr, "multi")
+	if err != nil {
+		t.Fatalf("second dial: %v", err)
+	}
+	defer c2.Close()
+	deadline := time.Now().Add(time.Second)
+	for h.registry.ConnectionCount("multi") < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := h.registry.ConnectionCount("multi"); n != 2 {
+		t.Fatalf("同一用户应有 2 条连接，实际 %d", n)
 	}
 }
 
@@ -222,7 +292,7 @@ func TestRateLimit(t *testing.T) {
 
 func TestTcpipForwardEcho(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("echo-tok", 0)
+	h.addUser("echo-tok", 0)
 	client, err := dialClient(t, h.addr, "echo-tok")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -243,7 +313,7 @@ func TestTcpipForwardEcho(t *testing.T) {
 	ok, _, err := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
 		BindAddr string
 		BindPort uint32
-	}{"0.0.0.0", 80}))
+	}{"http", 0}))
 	if err != nil {
 		t.Fatalf("send forward: %v", err)
 	}
@@ -254,14 +324,14 @@ func TestTcpipForwardEcho(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read stderr: %v", err)
 	}
-	if !strings.HasPrefix(line, "HTTP tunnel: https://") || !strings.Contains(line, "tunnel.example.com") {
+	if !strings.HasPrefix(line, "HTTP tunnel: http://") || !strings.Contains(line, "tunnel.example.com") {
 		t.Fatalf("HTTP 回显内容不符: %q", line)
 	}
 }
 
 func TestTcpForwardRoundTrip(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("tcp-tok", 0)
+	h.addUser("tcp-tok", 0)
 	client, err := dialClient(t, h.addr, "tcp-tok")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -337,7 +407,7 @@ func TestTcpForwardRoundTrip(t *testing.T) {
 
 func TestTcpForwardRejectsNonZeroPortNotInAllowedList(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("nz", 0)
+	h.addUser("nz", 0)
 	client, err := dialClient(t, h.addr, "nz")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -351,7 +421,7 @@ func TestTcpForwardRejectsNonZeroPortNotInAllowedList(t *testing.T) {
 
 func TestDirectTCPIPRoundTrip(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("egress-tok", 0)
+	h.addUser("egress-tok", 0)
 	client, err := dialClient(t, h.addr, "egress-tok")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -424,7 +494,7 @@ func TestDirectTCPIPRoundTrip(t *testing.T) {
 
 func TestDirectTCPIPDisabled(t *testing.T) {
 	h := newHarnessWithEgress(t, ratelimit.Config{}, false)
-	h.addToken("no-egress", 0)
+	h.addUser("no-egress", 0)
 	client, err := dialClient(t, h.addr, "no-egress")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -459,7 +529,7 @@ func readLine(r io.Reader, timeout time.Duration) (string, error) {
 // TestEchoForwardBeforeSession 模拟真实 OpenSSH：tcpip-forward 先于 session channel。
 func TestEchoForwardBeforeSession(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("fwd-first", 0)
+	h.addUser("fwd-first", 0)
 	client, err := dialClient(t, h.addr, "fwd-first")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -470,7 +540,7 @@ func TestEchoForwardBeforeSession(t *testing.T) {
 	ok, _, err := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
 		BindAddr string
 		BindPort uint32
-	}{"0.0.0.0", 80}))
+	}{"http", 0}))
 	if err != nil || !ok {
 		t.Fatalf("forward failed: %v ok=%v", err, ok)
 	}
@@ -497,7 +567,7 @@ func TestEchoForwardBeforeSession(t *testing.T) {
 // 只接受 shell（保持连接 + stderr 回显，R-21），pty-req / exec 等交互式请求一律拒绝。
 func TestSessionRequestPolicy(t *testing.T) {
 	h := newHarness(t, ratelimit.Config{})
-	h.addToken("policy", 0)
+	h.addUser("policy", 0)
 	client, err := dialClient(t, h.addr, "policy")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -534,5 +604,201 @@ func TestSessionRequestPolicy(t *testing.T) {
 		if ok != tc.want {
 			t.Fatalf("%s 期望 accept=%v，实际 accept=%v", tc.name, tc.want, ok)
 		}
+	}
+}
+
+func TestPublicKeyAuth(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addUser("key-user", 0)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.addKey("key-user", signer.PublicKey())
+
+	client, err := dialClientKey(t, h.addr, "key-user", signer)
+	if err != nil {
+		t.Fatalf("公钥认证失败: %v", err)
+	}
+	defer client.Close()
+
+	// 未登记的另一把密钥不得通过。
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	other, _ := ssh.NewSignerFromKey(otherPriv)
+	if _, err := dialClientKey(t, h.addr, "key-user", other); err == nil {
+		t.Fatalf("未登记公钥应被拒绝")
+	}
+}
+
+func TestNamedMappingHTTPBinding(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addUser("alice", 0)
+	const mappingID = "mp-abcdefghij"
+	h.addMapping(model.Mapping{ID: mappingID, Username: "alice", Name: "web", Protocol: model.ProtocolHTTP, Subdomain: "alice", Enabled: true})
+
+	client, err := dialClient(t, h.addr, "alice")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	defer sess.Close()
+	stderr, _ := sess.StderrPipe()
+
+	ok, reply, err := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{mappingID, 0}))
+	if err != nil || !ok {
+		t.Fatalf("命名映射绑定失败: ok=%v err=%v", ok, err)
+	}
+	if port := binary.BigEndian.Uint32(reply); port != 443 {
+		t.Fatalf("HTTPS 已启用时应回复 443，实际 %d", port)
+	}
+	line, err := readLine(stderr, 2*time.Second)
+	if err != nil || !strings.Contains(line, "HTTP tunnel: https://alice.tunnel.example.com") {
+		t.Fatalf("回显不符: %q %v", line, err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !h.registry.MappingOnline(mappingID) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.registry.MappingOnline(mappingID) {
+		t.Fatalf("映射未标记在线")
+	}
+
+	// 在线改子域应即时切换网关路由。
+	if !h.registry.UpdateMappingSubdomain(mappingID, "alice2") {
+		t.Fatalf("在线改子域失败")
+	}
+	if h.router.Has("alice") || !h.router.Has("alice2") {
+		t.Fatalf("网关路由未随子域切换")
+	}
+
+	// 同一映射第二个有效绑定必须被拒绝。
+	second, err := dialClient(t, h.addr, "alice")
+	if err != nil {
+		t.Fatalf("second dial: %v", err)
+	}
+	defer second.Close()
+	if ok, _, _ := second.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{mappingID, 0})); ok {
+		t.Fatalf("重复绑定应被拒绝")
+	}
+
+	// 客户端断开后映射回到离线，但持久记录仍在。
+	_ = client.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for h.registry.MappingOnline(mappingID) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.registry.MappingOnline(mappingID) {
+		t.Fatalf("断线后映射仍在线")
+	}
+}
+
+func TestWebOnlyMappingLogicalPort(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addUser("bob", 0)
+	const mappingID = "mp-sshwebonly"
+	h.addMapping(model.Mapping{ID: mappingID, Username: "bob", Name: "ssh", Protocol: model.ProtocolSSH, TCPMode: model.TCPModeNone, Enabled: true})
+
+	client, err := dialClient(t, h.addr, "bob")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	ok, reply, err := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{mappingID, 0}))
+	if err != nil || !ok {
+		t.Fatalf("Web-only 绑定失败: ok=%v err=%v", ok, err)
+	}
+	port := int(binary.BigEndian.Uint32(reply))
+	if port < 60000 || port > 60999 {
+		t.Fatalf("逻辑端口应在 Web-only 区间，实际 %d", port)
+	}
+	if _, ok := h.registry.LookupByLogicalPort(port); !ok {
+		t.Fatalf("逻辑端口索引缺失")
+	}
+	// 不得额外创建公网监听。
+	if _, ok := h.registry.LookupByPort(port); ok {
+		t.Fatalf("Web-only 映射不应占用公网端口索引")
+	}
+}
+
+func TestUnknownMappingRejected(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addUser("carol", 0)
+	client, err := dialClient(t, h.addr, "carol")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	if ok, _, _ := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{"mp-not-exist", 0})); ok {
+		t.Fatalf("未知映射应被拒绝")
+	}
+}
+
+func TestDisabledMappingRejectsHTTP(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addUser("dana", 0)
+	const mappingID = "mp-disabled"
+	h.addMapping(model.Mapping{ID: mappingID, Username: "dana", Name: "web", Protocol: model.ProtocolHTTP, Subdomain: "dana", Enabled: false})
+
+	client, err := dialClient(t, h.addr, "dana")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	if ok, _, _ := client.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{mappingID, 0})); !ok {
+		t.Fatalf("停用映射仍应允许绑定，等待重新开启")
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://dana.tunnel.example.com/", nil)
+	req.Host = "dana.tunnel.example.com"
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("停用映射应返回 503，实际 %d", rec.Code)
+	}
+}
+
+func TestConnectionQuota(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.mu.Lock()
+	h.maxConns = 1
+	h.mu.Unlock()
+	h.addUser("quota", 0)
+	first, err := dialClient(t, h.addr, "quota")
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	defer first.Close()
+	deadline := time.Now().Add(time.Second)
+	for h.registry.ConnectionCount("quota") == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := dialClient(t, h.addr, "quota"); err == nil {
+		// 握手可能已完成后再被服务端关闭，等待注册结果确认配额生效。
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n := h.registry.ConnectionCount("quota"); n != 1 {
+		t.Fatalf("配额应只保留 1 条连接，实际 %d", n)
 	}
 }

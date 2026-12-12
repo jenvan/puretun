@@ -15,16 +15,21 @@ var sessionCmd = &cobra.Command{
 
 type sessionItem struct {
 	ID         string `json:"id"`
-	Token      string `json:"token"`
+	Username   string `json:"username"`
 	RemoteAddr string `json:"remote_addr"`
 	StartedAt  string `json:"started_at"`
 	ExpiresAt  string `json:"expires_at"`
 	Bindings   []struct {
-		Type      string `json:"type"`
-		Subdomain string `json:"subdomain"`
-		Port      int    `json:"port"`
-		BytesIn   int64  `json:"bytes_in"`
-		BytesOut  int64  `json:"bytes_out"`
+		ID          string `json:"id"`
+		MappingID   string `json:"mapping_id"`
+		Type        string `json:"type"`
+		Protocol    string `json:"protocol"`
+		Subdomain   string `json:"subdomain"`
+		Port        int    `json:"port"`
+		LogicalPort int    `json:"logical_port"`
+		Enabled     bool   `json:"enabled"`
+		BytesIn     int64  `json:"bytes_in"`
+		BytesOut    int64  `json:"bytes_out"`
 	} `json:"bindings"`
 }
 
@@ -37,10 +42,10 @@ var sessionListCmd = &cobra.Command{
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tTOKEN\tREMOTE\tSTARTED\tEXPIRES\tBINDINGS")
+		fmt.Fprintln(tw, "ID\tUSERNAME\tREMOTE\tSTARTED\tEXPIRES\tBINDINGS")
 		for _, s := range sessions {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n",
-				s.ID, s.Token, s.RemoteAddr, s.StartedAt, s.ExpiresAt, len(s.Bindings))
+				s.ID, s.Username, s.RemoteAddr, s.StartedAt, s.ExpiresAt, len(s.Bindings))
 		}
 		return tw.Flush()
 	},
@@ -55,11 +60,11 @@ var sessionShowCmd = &cobra.Command{
 		if err := adminClient().Get("/api/sessions/"+args[0], &s); err != nil {
 			return err
 		}
-		fmt.Printf("ID: %s\nToken: %s\nRemote: %s\nStarted: %s\nExpires: %s\n",
-			s.ID, s.Token, s.RemoteAddr, s.StartedAt, s.ExpiresAt)
+		fmt.Printf("ID: %s\nUsername: %s\nRemote: %s\nStarted: %s\nExpires: %s\n",
+			s.ID, s.Username, s.RemoteAddr, s.StartedAt, s.ExpiresAt)
 		for _, b := range s.Bindings {
-			fmt.Printf("  - %s subdomain=%s port=%d in=%d out=%d\n",
-				b.Type, b.Subdomain, b.Port, b.BytesIn, b.BytesOut)
+			fmt.Printf("  - id=%s type=%s protocol=%s mapping=%s subdomain=%s port=%d logical=%d enabled=%v in=%d out=%d\n",
+				b.ID, b.Type, b.Protocol, b.MappingID, b.Subdomain, b.Port, b.LogicalPort, b.Enabled, b.BytesIn, b.BytesOut)
 		}
 		return nil
 	},

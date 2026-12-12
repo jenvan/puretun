@@ -8,23 +8,28 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jenvan/puretun/internal/model"
+	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/util/subdomain"
 	"golang.org/x/crypto/ssh"
 )
 
+const mappingBindPrefix = "mp-"
+
 // connState 与单条 SSH 连接共生。
 type connState struct {
-	server  *Server
-	sshConn *ssh.ServerConn
-	conn    *session.ConnSession
-	token   string // account
+	server   *Server
+	sshConn  *ssh.ServerConn
+	conn     *session.ConnSession
+	username string
 
 	// stderr 回显：session channel 建立前缓存 pending，建立后立即 flush。
 	stderrMu    sync.Mutex
@@ -46,7 +51,9 @@ func (st *connState) getEgressBinding() *session.TunnelBinding {
 	if st.egressBinding != nil {
 		return st.egressBinding
 	}
-	b := &session.TunnelBinding{ID: uuid.NewString(), Type: session.TunnelEgress}
+	b := session.NewBinding(uuid.NewString())
+	b.Type = session.TunnelEgress
+	b.Protocol = "egress"
 	if err := st.server.opts.Registry.AddBinding(st.conn.ID, b); err != nil {
 		// 注册失败（如连接已关闭）时退化为匿名计数对象，不影响转发本身。
 		return b
@@ -58,7 +65,6 @@ func (st *connState) getEgressBinding() *session.TunnelBinding {
 func bindKey(addr string, port int) string { return addr + ":" + strconv.Itoa(port) }
 
 // writeStderr 写入回显信息；session channel 未就绪时暂存，就绪后 flush。
-// stderrMu 同时保护 stderrW 的读取路径，消除 CAS → 追加之间的窗口期。
 func (st *connState) writeStderr(msg string) {
 	st.stderrMu.Lock()
 	defer st.stderrMu.Unlock()
@@ -83,11 +89,10 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	}
 	_ = raw.SetDeadline(time.Time{})
 
-	account := sshConn.Permissions.Extensions["puretun-account"]
-	entry := s.opts.AccountByName(account)
-	if entry == nil {
-		// 用空密码二次查：AccountLookup 需改为支持仅 account 查询
-		// 直接信任 Permissions 中已通过认证的 account
+	username := sshConn.Permissions.Extensions["puretun-username"]
+	method := sshConn.Permissions.Extensions["puretun-method"]
+	entry := s.opts.UserByUsername(username)
+	if entry == nil || !entry.IsEnabled() || entry.IsExpired() {
 		_ = sshConn.Close()
 		return
 	}
@@ -97,27 +102,27 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	}
 
 	id := uuid.NewString()
-	conn := session.NewConnSession(id, account, sshConn.RemoteAddr().String(), duration, func() {
-		s.opts.Logger.Info("会话到期", "conn", id, "account", account)
+	conn := session.NewConnSession(id, username, sshConn.RemoteAddr().String(), duration, func() {
+		s.opts.Logger.Info("会话到期", "conn", id, "username", username)
 		s.opts.Registry.Remove(id)
 	})
 	conn.SetConnCloser(func() error { return sshConn.Close() })
 
-	if err := s.opts.Registry.Register(conn); err != nil {
-		s.opts.Logger.Warn("注册会话失败", "err", err)
+	if err := s.opts.Registry.Register(conn, s.opts.MaxConnections(*entry)); err != nil {
+		s.opts.Logger.Info("连接配额不足", "conn", id, "username", username, "err", err)
 		_ = sshConn.Close()
 		return
 	}
-	s.opts.Logger.Info("SSH 连接建立", "conn", id, "account", account, "remote", sshConn.RemoteAddr())
+	s.opts.Logger.Info("SSH 连接建立", "conn", id, "username", username, "remote", sshConn.RemoteAddr(), "auth", method)
 
-	state := &connState{server: s, sshConn: sshConn, conn: conn, token: account, bindings: map[string]string{}}
+	state := &connState{server: s, sshConn: sshConn, conn: conn, username: username, bindings: map[string]string{}}
 	go state.serveGlobalRequests(ctx, reqs)
 	go state.serveChannels(chans)
 
 	go func() {
 		_ = sshConn.Wait()
 		s.opts.Registry.Remove(id)
-		s.opts.Logger.Info("SSH 连接断开", "conn", id, "account", account)
+		s.opts.Logger.Info("SSH 连接断开", "conn", id, "username", username)
 	}()
 }
 
@@ -152,7 +157,7 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 			st.stderrMu.Unlock()
 		}
 		go st.serveSessionRequests(ch, reqs)
-		// 监听 stdin：Ctrl+C (0x03) 或 EOF 触发整个 SSH 连接关闭
+		// 监听 stdin：Ctrl+C (0x03) / Ctrl+D (0x04) 触发整条连接关闭。
 		go func(ch ssh.Channel) {
 			buf := make([]byte, 64)
 			for {
@@ -161,7 +166,7 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 					return
 				}
 				for _, b := range buf[:n] {
-					if b == 0x03 || b == 0x04 { // Ctrl+C / Ctrl+D
+					if b == 0x03 || b == 0x04 {
 						_ = st.sshConn.Close()
 						return
 					}
@@ -174,7 +179,6 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 // serveSessionRequests 处理 session channel 上的请求。
 // PureTun 不提供交互式会话：pty-req / exec 等一律拒绝，只有 shell 请求回成功——
 // 让 `ssh -R`（不带 -N）客户端保持连接，并在 stderr 上接收隧道回显（R-21）。
-// shell 请求通过后不会分配任何 I/O，客户端也就不会出现可用的交互提示符。
 func (st *connState) serveSessionRequests(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	for req := range reqs {
 		if !req.WantReply {
@@ -185,34 +189,27 @@ func (st *connState) serveSessionRequests(ch ssh.Channel, reqs <-chan *ssh.Reque
 	_ = ch.Close()
 }
 
-// handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道：
-// 服务端作为出站代理，拨号连接目标地址并双向桥接。
+// handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道。
 func (st *connState) handleDirectTCPIP(newCh ssh.NewChannel) {
-	// 全局开关关闭时拒绝（标准 SSH 语义：administratively prohibited）。
 	if !st.server.opts.EgressEnabled {
 		_ = newCh.Reject(ssh.Prohibited, "egress disabled")
 		return
 	}
-
 	var p tcpproxy.ForwardedTCPIPPayload
 	if err := ssh.Unmarshal(newCh.ExtraData(), &p); err != nil {
 		_ = newCh.Reject(ssh.ConnectionFailed, "bad direct-tcpip payload")
 		return
 	}
-
 	host := p.ConnectedAddr
 	port := int(p.ConnectedPort)
 	if host == "" {
 		host = "localhost"
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-
-	// deny_cidrs 拦截（拨号前，避免建立连接）。
 	if denied := st.egressDenied(host); denied {
 		_ = newCh.Reject(ssh.Prohibited, "target denied by egress.deny_cidrs")
 		return
 	}
-
 	timeout := st.server.opts.EgressDialTimeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -223,24 +220,24 @@ func (st *connState) handleDirectTCPIP(newCh ssh.NewChannel) {
 		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
 		return
 	}
-
 	ch, reqs, err := newCh.Accept()
 	if err != nil {
 		_ = upstream.Close()
 		return
 	}
 	go ssh.DiscardRequests(reqs)
-
 	tun := &channelConn{ch: ch, local: upstream.LocalAddr(), remote: upstream.RemoteAddr()}
 	binding := st.getEgressBinding()
+	untrack := binding.Track(upstream)
 	st.server.opts.Logger.Info("direct-tcpip 建立", "conn", st.conn.ID, "target", target)
 	tcpproxy.Forward(upstream, tun,
 		func(n int64) { binding.BytesIn.Add(n) },
 		func(n int64) { binding.BytesOut.Add(n) },
 	)
+	untrack()
 }
 
-// egressDenied 判断目标 host 是否命中 deny_cidrs；解析失败时回退到原样字符串匹配，宁严勿松。
+// egressDenied 判断目标 host 是否命中 deny_cidrs。
 func (st *connState) egressDenied(host string) bool {
 	prefixes := st.server.opts.EgressDenyPrefixes
 	if len(prefixes) == 0 {
@@ -248,7 +245,6 @@ func (st *connState) egressDenied(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		// host 可能是域名：尽力解析后逐条检查，未解析成功则放行（不误伤）。
 		addrs, err := net.LookupIP(host)
 		if err != nil {
 			return false
@@ -298,6 +294,18 @@ type tcpipForwardPayload struct {
 	BindPort uint32
 }
 
+// mappingIDFromBindAddr 解析命名映射语法：BindAddr 以 mp- 开头时即为映射 ID。
+func mappingIDFromBindAddr(addr string) (string, bool) {
+	if !strings.HasPrefix(addr, mappingBindPrefix) {
+		return "", false
+	}
+	id := strings.TrimSpace(addr)
+	if len(id) <= len(mappingBindPrefix) {
+		return "", false
+	}
+	return id, true
+}
+
 func (st *connState) handleForward(ctx context.Context, req *ssh.Request) {
 	var p tcpipForwardPayload
 	if err := ssh.Unmarshal(req.Payload, &p); err != nil {
@@ -305,147 +313,215 @@ func (st *connState) handleForward(ctx context.Context, req *ssh.Request) {
 		return
 	}
 	clientPort := int(p.BindPort)
+	st.server.opts.Logger.Info("收到 tcpip-forward", "conn", st.conn.ID, "bind_addr", p.BindAddr, "bind_port", p.BindPort)
 
-	// DEBUG: 打印收到的请求
-	st.server.opts.Logger.Info("收到 tcpip-forward", "BindAddr", p.BindAddr, "BindPort", p.BindPort)
-
-	// 优先用 BindAddr 判定 HTTP 模式（推荐 ssh -R http:0:... / https:0:... 用法）
+	if id, ok := mappingIDFromBindAddr(p.BindAddr); ok {
+		st.bindMapping(ctx, req, id, clientPort)
+		return
+	}
 	switch p.BindAddr {
 	case "http", "https":
-		st.allocateHTTP(req, p.BindAddr, clientPort)
-		return
+		st.allocateHTTP(req, p.BindAddr, clientPort, nil)
+	default:
+		st.allocateTCP(req, p.BindAddr, clientPort, nil)
 	}
-	// 兼容：BindPort 命中 listen.http/https 端口也走 HTTP 模式
-	if isHTTPPort(st.server.opts.HTTPPorts, clientPort) {
-		st.allocateHTTP(req, p.BindAddr, clientPort)
-		return
-	}
-	st.allocateTCP(ctx, req, p.BindAddr, clientPort)
 }
 
-func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, bindPort int) {
-	if st.server.opts.HTTPRouter == nil {
+// bindMapping 处理命名映射绑定的转发请求。
+func (st *connState) bindMapping(ctx context.Context, req *ssh.Request, mappingID string, clientPort int) {
+	m, err := st.server.opts.Mapping(mappingID)
+	if err != nil || m == nil {
+		st.replyForwardError(req, "unknown mapping")
+		return
+	}
+	if m.Username != st.username {
+		st.replyForwardError(req, "mapping does not belong to this user")
+		return
+	}
+	if clientPort != 0 {
+		st.replyForwardError(req, "use BindPort 0; the server allocates ports for named mappings")
+		return
+	}
+	switch m.Protocol {
+	case model.ProtocolHTTP:
+		st.allocateHTTP(req, mappingID, clientPort, m)
+	case model.ProtocolTCP:
+		if !st.allowTCP() {
+			st.replyForwardError(req, "native TCP exposure is not allowed for this user")
+			return
+		}
+		st.allocateTCP(req, mappingID, clientPort, m)
+	default:
+		st.allocateWebOnly(req, mappingID, m)
+	}
+}
+
+func (st *connState) allowTCP() bool {
+	entry := st.server.opts.UserByUsername(st.username)
+	return entry != nil && st.server.opts.AllowTCP(*entry)
+}
+
+// allocateHTTP 创建 HTTP 绑定。m 为 nil 时是临时快捷隧道。
+func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, clientPort int, m *model.Mapping) {
+	router := st.server.opts.HTTPRouter
+	if router == nil {
 		st.replyForwardError(req, "HTTP proxy not configured")
 		return
 	}
-	entry := st.server.opts.AccountByName(st.token)
-	sub := ""
-	if entry != nil {
-		sub = entry.FixedSubdomain
+	if clientPort != 0 {
+		st.replyForwardError(req, "use -R http:0:... or -R mp-<id>:0:...; HTTP bind ports are allocated by the server")
+		return
 	}
-	if sub == "" {
-		s, err := subdomain.Generate(
+	enabled := true
+	sub := ""
+	protocol := model.ProtocolHTTP
+	if m != nil {
+		sub, enabled, protocol = m.Subdomain, m.Enabled, m.Protocol
+	} else {
+		if bindAddr == "https" && !st.server.opts.HTTPSEnabled {
+			st.replyForwardError(req, "HTTPS listener is not configured")
+			return
+		}
+		generated, err := subdomain.Generate(
 			st.server.opts.SubdomainLength,
 			st.server.opts.SubdomainLength,
-			func(s string) bool { return st.server.opts.HTTPRouter.Has(s) },
+			func(s string) bool { return router.Has(s) },
 		)
 		if err != nil {
 			st.replyForwardError(req, err.Error())
 			return
 		}
-		sub = s
-	} else if st.server.opts.HTTPRouter.Has(sub) {
-		st.replyForwardError(req, "fixed subdomain already in use")
+		sub = generated
+	}
+	if m != nil {
+		if _, online := st.server.opts.Registry.LookupByMapping(m.ID); online {
+			st.replyForwardError(req, "mapping already has an online binding")
+			return
+		}
+	}
+	if router.Has(sub) {
+		st.replyForwardError(req, "subdomain already in use")
 		return
 	}
 
-	// 确定实际监听端口（reply 返回值，也是 forwarded-tcpip 中的 ConnectedPort）：
-	// bindAddr="http" → 80, "https" → 443, 其他 → bindPort
-	actualPort := bindPort
-	switch bindAddr {
-	case "http":
-		actualPort = 80
-	case "https":
-		actualPort = 443
+	actualPort := 80
+	scheme := "http"
+	if m != nil {
+		if st.server.opts.HTTPSEnabled {
+			actualPort, scheme = 443, "https"
+		}
+	} else if bindAddr == "https" {
+		actualPort, scheme = 443, "https"
 	}
 
-	bindingID := uuid.NewString()
-	binding := &session.TunnelBinding{ID: bindingID, Type: session.TunnelHTTP, Subdomain: sub}
-	sshConn := st.sshConn
+	binding := session.NewBinding(uuid.NewString())
+	binding.Type = session.TunnelHTTP
+	binding.Protocol = protocol
+	binding.Subdomain = sub
+	if m != nil {
+		binding.MappingID = m.ID
+	}
+	binding.SetEnabled(enabled)
 
-	st.server.opts.HTTPRouter.Add(sub, func(ctx context.Context) (net.Conn, error) {
-		host, portStr, _ := net.SplitHostPort(sshConn.RemoteAddr().String())
+	currentSub := sub
+	dial := func(ctx context.Context) (net.Conn, error) {
+		if !binding.Enabled() {
+			return nil, httpproxy.ErrMappingDisabled
+		}
+		host, portStr, _ := net.SplitHostPort(st.sshConn.RemoteAddr().String())
 		if portStr == "" {
-			host = sshConn.RemoteAddr().String()
+			host = st.sshConn.RemoteAddr().String()
 		}
 		payload := tcpproxy.ForwardedTCPIPPayload{
-			ConnectedAddr: bindAddr, // 使用客户端原始 BindAddr（"http" 或 "https"）
+			ConnectedAddr: bindAddr, // 客户端原始 BindAddr，OpenSSH 据此匹配转发项
 			ConnectedPort: uint32(actualPort),
 			OriginAddr:    host,
-			OriginPort:    0,
 		}.Marshal()
-		ch, reqs, err := sshConn.OpenChannel("forwarded-tcpip", payload)
+		ch, reqs, err := st.sshConn.OpenChannel("forwarded-tcpip", payload)
 		if err != nil {
 			return nil, err
 		}
 		go ssh.DiscardRequests(reqs)
-		return &tcpproxy.ChannelConn{Channel: ch, Local: sshConn.LocalAddr(), Remote: sshConn.RemoteAddr()}, nil
+		conn := &channelConn{ch: ch, local: st.sshConn.LocalAddr(), remote: st.sshConn.RemoteAddr()}
+		return newTrackedConn(conn, binding), nil
+	}
+	router.Add(currentSub, dial)
+	binding.SetSubdomainRenamer(func(old, new string) {
+		router.Remove(old)
+		router.Add(new, dial)
+		if currentSub == old {
+			currentSub = new
+		}
 	})
 	binding.SetCloser(func() error {
-		st.server.opts.HTTPRouter.Remove(sub)
+		router.Remove(currentSub)
 		return nil
 	})
 
 	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
-		st.server.opts.HTTPRouter.Remove(sub)
-		st.replyForwardError(req, err.Error())
+		_ = binding.Close()
+		st.replyForwardError(req, bindingErrorText(err))
 		return
 	}
-	st.mu.Lock()
-	st.bindings[bindKey(bindAddr, bindPort)] = bindingID
-	st.mu.Unlock()
+	st.rememberBinding(bindAddr, clientPort, actualPort, binding.ID)
 
-	// 返回 actualPort（BindPort=0 时 OpenSSH 打印 "Allocated port X"）
 	if req.WantReply {
-		if bindPort == 0 {
-			reply := make([]byte, 4)
-			binary.BigEndian.PutUint32(reply, uint32(actualPort))
-			_ = req.Reply(true, reply)
-		} else {
-			_ = req.Reply(true, nil)
-		}
+		reply := make([]byte, 4)
+		binary.BigEndian.PutUint32(reply, uint32(actualPort))
+		_ = req.Reply(true, reply)
 	}
-	url := fmt.Sprintf("%s://%s.%s", schemeFor(bindAddr), sub, st.server.opts.RootDomain)
-	st.server.opts.Logger.Info("tcpip-forward(http) 分配", "conn", st.conn.ID, "subdomain", sub, "url", url)
+	url := fmt.Sprintf("%s://%s.%s", scheme, sub, st.server.opts.RootDomain)
+	st.server.opts.Logger.Info("tcpip-forward(http) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "subdomain", sub, "url", url)
 	st.writeStderr(fmt.Sprintf("HTTP tunnel: %s\r\n", url))
 }
 
-// schemeFor 返回 URL scheme：BindAddr="http" → http，其余（含 https/默认）→ https。
-func schemeFor(bindAddr string) string {
-	if bindAddr == "http" {
-		return "http"
-	}
-	return "https"
-}
-
-func (st *connState) allocateTCP(ctx context.Context, req *ssh.Request, bindAddr string, clientPort int) {
-	entry := st.server.opts.AccountByName(st.token)
-	var allowedPorts []int
+// allocateTCP 创建公网 TCP 绑定。m 为 nil 时是临时快捷隧道。
+func (st *connState) allocateTCP(req *ssh.Request, bindAddr string, clientPort int, m *model.Mapping) {
+	entry := st.server.opts.UserByUsername(st.username)
+	allowedPorts := []int(nil)
 	if entry != nil {
 		allowedPorts = entry.AllowedPorts
 	}
-
 	fixedPort := 0
-	if clientPort != 0 {
-		// 客户端请求特定端口：必须在 AllowedPorts 内，否则拒绝
-		// （不能 fallback 随机：SSH 协议中客户端 listener 已注册在 clientPort，收不到其他端口的连接）
-		if !contains(allowedPorts, clientPort) {
-			if len(allowedPorts) == 0 {
-				st.replyForwardError(req, "non-zero bind_port not allowed; use -R 0:...")
-			} else {
-				st.replyForwardError(req, fmt.Sprintf("port %d not in allowed list; use -R 0:... or an allowed port", clientPort))
+	if m != nil {
+		if m.TCPMode == model.TCPModeFixed {
+			if m.TCPPort == nil {
+				st.replyForwardError(req, "mapping has no reserved port")
+				return
 			}
+			fixedPort = *m.TCPPort
+		}
+	} else {
+		if !st.allowTCP() {
+			st.replyForwardError(req, "native TCP exposure is not allowed for this user")
 			return
 		}
-		fixedPort = clientPort
+		if clientPort != 0 {
+			if !contains(allowedPorts, clientPort) {
+				st.replyForwardError(req, fmt.Sprintf("port %d not in allowed list; use -R tcp:0:...", clientPort))
+				return
+			}
+			fixedPort = clientPort
+		}
 	}
-	// clientPort=0：fixedPort=0，走全局池随机分配
 
-	bindingID := uuid.NewString()
-	binding := &session.TunnelBinding{ID: bindingID, Type: session.TunnelTCP}
+	binding := session.NewBinding(uuid.NewString())
+	binding.Type = session.TunnelTCP
+	binding.Protocol = model.ProtocolTCP
+	enabled := true
+	if m != nil {
+		binding.MappingID = m.ID
+		binding.Protocol = m.Protocol
+		enabled = m.Enabled
+	}
+	binding.SetEnabled(enabled)
 
 	ready := make(chan int, 1)
-	port, err := st.server.opts.TCPPool.Allocate(ctx, "0.0.0.0", fixedPort, func(ext net.Conn) {
+	port, err := st.server.opts.TCPPool.Allocate(context.Background(), "0.0.0.0", fixedPort, func(ext net.Conn) {
+		if !binding.Enabled() {
+			_ = ext.Close()
+			return
+		}
 		p := <-ready
 		ready <- p
 		st.bridgeExternal(ext, binding, bindAddr, p)
@@ -462,24 +538,63 @@ func (st *connState) allocateTCP(ctx context.Context, req *ssh.Request, bindAddr
 	})
 
 	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
-		st.server.opts.TCPPool.Release(port)
-		st.replyForwardError(req, err.Error())
+		_ = binding.Close()
+		st.replyForwardError(req, bindingErrorText(err))
 		return
 	}
-	st.mu.Lock()
-	st.bindings[bindKey(bindAddr, clientPort)] = bindingID
-	if clientPort != port {
-		st.bindings[bindKey(bindAddr, port)] = bindingID
-	}
-	st.mu.Unlock()
+	st.rememberBinding(bindAddr, clientPort, port, binding.ID)
 
 	if req.WantReply {
 		reply := make([]byte, 4)
 		binary.BigEndian.PutUint32(reply, uint32(port))
 		_ = req.Reply(true, reply)
 	}
-	st.server.opts.Logger.Info("tcpip-forward(tcp) 分配", "conn", st.conn.ID, "port", port)
+	st.server.opts.Logger.Info("tcpip-forward(tcp) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "port", port)
 	st.writeStderr(fmt.Sprintf("TCP tunnel: %s:%d\r\n", st.server.opts.RootDomain, port))
+}
+
+// allocateWebOnly 为 SSH/VNC/RDP 映射分配内部逻辑端口，不创建公网监听。
+func (st *connState) allocateWebOnly(req *ssh.Request, bindAddr string, m *model.Mapping) {
+	binding := session.NewBinding(uuid.NewString())
+	binding.Type = session.TunnelWebOnly
+	binding.Protocol = m.Protocol
+	binding.MappingID = m.ID
+	binding.SetEnabled(m.Enabled)
+	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
+		st.replyForwardError(req, bindingErrorText(err))
+		return
+	}
+	st.rememberBinding(bindAddr, 0, binding.LogicalPort, binding.ID)
+	if req.WantReply {
+		reply := make([]byte, 4)
+		binary.BigEndian.PutUint32(reply, uint32(binding.LogicalPort))
+		_ = req.Reply(true, reply)
+	}
+	st.server.opts.Logger.Info("tcpip-forward(web) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "protocol", m.Protocol, "logical_port", binding.LogicalPort)
+	st.writeStderr(fmt.Sprintf("Web-only mapping %s ready (%s) at logical port %d\r\n", m.ID, m.Protocol, binding.LogicalPort))
+}
+
+func (st *connState) rememberBinding(bindAddr string, requested, actual int, bindingID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.bindings[bindKey(bindAddr, requested)] = bindingID
+	if actual != requested {
+		st.bindings[bindKey(bindAddr, actual)] = bindingID
+	}
+}
+
+func bindingErrorText(err error) string {
+	switch err {
+	case session.ErrMappingInUse:
+		return "mapping already has an online binding"
+	case session.ErrSubdomainInUse:
+		return "subdomain already in use"
+	case session.ErrPortInUse:
+		return "port already in use"
+	case session.ErrSessionNotFound:
+		return "session closed"
+	}
+	return err.Error()
 }
 
 func (st *connState) replyForwardError(req *ssh.Request, msg string) {
@@ -510,7 +625,8 @@ func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding
 	}
 	go ssh.DiscardRequests(reqs)
 	tunConn := &channelConn{ch: ch, local: ext.LocalAddr(), remote: ext.RemoteAddr()}
-	tcpproxy.Forward(ext, tunConn,
+	tracked := newTrackedConn(ext, binding)
+	tcpproxy.Forward(tracked, tunConn,
 		func(n int64) { binding.BytesIn.Add(n) },
 		func(n int64) { binding.BytesOut.Add(n) },
 	)
@@ -519,10 +635,11 @@ func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding
 func (st *connState) handleCancelForward(req *ssh.Request) {
 	var p tcpipForwardPayload
 	_ = ssh.Unmarshal(req.Payload, &p)
+	key := bindKey(p.BindAddr, int(p.BindPort))
 	st.mu.Lock()
-	bindingID, ok := st.bindings[bindKey(p.BindAddr, int(p.BindPort))]
+	bindingID, ok := st.bindings[key]
 	if ok {
-		delete(st.bindings, bindKey(p.BindAddr, int(p.BindPort)))
+		delete(st.bindings, key)
 	}
 	st.mu.Unlock()
 	if ok {
@@ -542,13 +659,24 @@ func contains(s []int, v int) bool {
 	return false
 }
 
-func isHTTPPort(ports []int, port int) bool {
-	for _, p := range ports {
-		if p == port {
-			return true
-		}
-	}
-	return false
+// trackedConn 在关闭时注销绑定的业务连接跟踪。
+type trackedConn struct {
+	net.Conn
+	binding *session.TunnelBinding
+	untrack func()
+	once    sync.Once
+}
+
+func newTrackedConn(c net.Conn, b *session.TunnelBinding) *trackedConn {
+	t := &trackedConn{Conn: c, binding: b}
+	t.untrack = b.Track(t)
+	return t
+}
+
+func (t *trackedConn) Close() error {
+	err := t.Conn.Close()
+	t.once.Do(t.untrack)
+	return err
 }
 
 type channelConn struct {

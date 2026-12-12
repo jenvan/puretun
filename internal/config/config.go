@@ -42,8 +42,9 @@ type Domain struct {
 }
 
 type TCPPool struct {
-	Range   [2]int `yaml:"range"`
-	Exclude []int  `yaml:"exclude"` // 自动分配时排除
+	Range        [2]int `yaml:"range"`
+	WebOnlyRange [2]int `yaml:"web_only_range"` // Web-only 映射的内部逻辑端口区间，不创建公网监听
+	Exclude      []int  `yaml:"exclude"`        // 自动分配时排除
 }
 
 type TLS struct {
@@ -81,7 +82,10 @@ type EgressConfig struct {
 func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 
 type AccountDefaults struct {
-	DefaultExpiry time.Duration `yaml:"default_expiry"` // 新增账号默认有效期；0=永不过期
+	DefaultExpiry  time.Duration `yaml:"default_expiry"`  // 新建用户默认有效期；0=永不过期
+	MaxConnections int           `yaml:"max_connections"` // 每用户并发 SSH 连接上限
+	MaxMappings    int           `yaml:"max_mappings"`    // 每用户映射数量上限
+	AllowTCP       bool          `yaml:"allow_tcp"`       // 新用户是否允许原生公网 TCP 暴露
 }
 
 // Defaults 返回底层代码默认值，不覆盖明确配置的零值。
@@ -89,11 +93,12 @@ func Defaults() Config {
 	return Config{
 		Listen:       Listen{SSH: ":42222", HTTP: ":80", HTTPS: ":443", AdminSocket: "/tmp/puretun.sock"},
 		DatabasePath: "puretun.db", HostKey: "puretun_host_ed25519", LogLevel: "info",
-		Domain:    Domain{Root: "tunnel.example.com", SubdomainLength: 7},
-		TCPPool:   TCPPool{Range: [2]int{40000, 42222}},
-		Session:   SessionConfig{DefaultDuration: 2 * time.Hour},
-		RateLimit: RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
-		Egress:    EgressConfig{DialTimeout: 10 * time.Second},
+		Domain:          Domain{Root: "tunnel.example.com", SubdomainLength: 7},
+		TCPPool:         TCPPool{Range: [2]int{40000, 42222}, WebOnlyRange: [2]int{60000, 60999}},
+		Session:         SessionConfig{DefaultDuration: 2 * time.Hour},
+		RateLimit:       RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
+		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
+		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
 	}
 }
 
@@ -150,6 +155,20 @@ func (c *Config) Validate() error {
 	if c.TCPPool.Range[0] <= 0 || c.TCPPool.Range[1] < c.TCPPool.Range[0] || c.TCPPool.Range[1] > 65535 {
 		return errors.New("config: tcp_pool.range 非法")
 	}
+	if c.TCPPool.WebOnlyRange[0] <= 0 || c.TCPPool.WebOnlyRange[1] < c.TCPPool.WebOnlyRange[0] || c.TCPPool.WebOnlyRange[1] > 65535 {
+		return errors.New("config: tcp_pool.web_only_range 非法")
+	}
+	if c.TCPPool.WebOnlyRange[0] <= c.TCPPool.Range[1] && c.TCPPool.Range[0] <= c.TCPPool.WebOnlyRange[1] {
+		return errors.New("config: tcp_pool.web_only_range 不能与 tcp_pool.range 重叠")
+	}
+	for _, addr := range []string{c.Listen.SSH, c.Listen.HTTP, c.Listen.HTTPS} {
+		if p := ListenPort(addr); p != 0 && p >= c.TCPPool.WebOnlyRange[0] && p <= c.TCPPool.WebOnlyRange[1] {
+			return errors.New("config: tcp_pool.web_only_range 不能包含监听端口")
+		}
+	}
+	if c.AccountDefaults.MaxConnections < 1 || c.AccountDefaults.MaxMappings < 1 {
+		return errors.New("config: account_defaults 的连接与映射配额必须大于零")
+	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {
 			return errors.New("config: tcp_pool.exclude 包含非法端口")
@@ -181,16 +200,6 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
-}
-
-// IsHTTPPort 判定 BindPort 是否走 HTTP 模式：命中 listen.http 或 listen.https 的端口。
-func (c *Config) IsHTTPPort(port int) bool {
-	for _, addr := range []string{c.Listen.HTTP, c.Listen.HTTPS} {
-		if p := ListenPort(addr); p != 0 && p == port {
-			return true
-		}
-	}
-	return false
 }
 
 // HTTPModePorts 返回 listen.http 与 listen.https 解析出的端口集合（去掉 0）。

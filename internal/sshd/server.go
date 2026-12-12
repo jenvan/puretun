@@ -21,27 +21,32 @@ import (
 // HandshakeTimeout 控制 SSH 握手最长允许时间，防握手阶段连接耗尽。
 const HandshakeTimeout = 10 * time.Second
 
-// AccountAuth 认证阶段：校验 account + password（不允许空密码）。
-type AccountAuth func(account, password string) *model.User
-
-// AccountByName 认证后查配置：仅按 account 名查，不校验密码。
-type AccountByName func(account string) *model.User
-
 // Options 汇总 sshd 启动需要的依赖。
 type Options struct {
 	Listen          string
 	HostKey         ssh.Signer
-	HTTPPorts       []int
 	RootDomain      string
 	SubdomainLength int
+	HTTPSEnabled    bool
 	DefaultTTL      func() time.Duration
 	Registry        *session.Registry
 	Limiter         *ratelimit.Limiter
-	AccountAuth     AccountAuth
-	AccountByName   AccountByName
-	TCPPool         *tcpproxy.Pool
-	HTTPRouter      *httpproxy.Router
-	Logger          *slog.Logger
+
+	// PasswordAuth 校验用户名口令；KeyAuth 按 SHA256 指纹校验公钥认证。
+	PasswordAuth func(username, password string) *model.User
+	KeyAuth      func(username, fingerprint string) *model.User
+	// UserByUsername 在已认证后按用户名取用户（不校验密码）。
+	UserByUsername func(username string) *model.User
+	// MaxConnections 返回用户有效的并发连接配额。
+	MaxConnections func(user model.User) int
+	// AllowTCP 返回用户是否允许原生公网 TCP 暴露。
+	AllowTCP func(user model.User) bool
+	// Mapping 按 ID 取持久映射；不存在时返回错误。
+	Mapping func(id string) (*model.Mapping, error)
+
+	TCPPool    *tcpproxy.Pool
+	HTTPRouter *httpproxy.Router
+	Logger     *slog.Logger
 
 	// Egress 出站代理（ssh -D / direct-tcpip）相关配置。
 	EgressEnabled      bool
@@ -64,20 +69,18 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.HostKey == nil {
 		return nil, errors.New("sshd: HostKey 必填")
 	}
-	if opts.Registry == nil || opts.Limiter == nil || opts.AccountAuth == nil || opts.AccountByName == nil || opts.DefaultTTL == nil {
-		return nil, errors.New("sshd: Registry / Limiter / AccountAuth / AccountByName / DefaultTTL 必填")
+	if opts.Registry == nil || opts.Limiter == nil || opts.PasswordAuth == nil || opts.KeyAuth == nil ||
+		opts.UserByUsername == nil || opts.MaxConnections == nil || opts.AllowTCP == nil || opts.Mapping == nil || opts.DefaultTTL == nil {
+		return nil, errors.New("sshd: Registry / Limiter / 认证与用户查询 / Mapping / DefaultTTL 必填")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
 	srv := &Server{opts: opts}
 	srv.cfg = &ssh.ServerConfig{
-		// 强制走 password 阶段
-		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
-			return nil, errors.New("sshd: 不支持公钥认证")
-		},
-		PasswordCallback: srv.passwordCallback,
-		ServerVersion:    "SSH-2.0-PureTun",
+		PublicKeyCallback: srv.publicKeyCallback,
+		PasswordCallback:  srv.passwordCallback,
+		ServerVersion:     "SSH-2.0-PureTun",
 	}
 	srv.cfg.AddHostKey(opts.HostKey)
 	return srv, nil
@@ -135,32 +138,56 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// passwordCallback 校验 account（username）和 token（password）。
-func (s *Server) passwordCallback(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+// authorize 执行频控与用户名格式检查，返回来源 IP。
+func (s *Server) authorize(meta ssh.ConnMetadata) (string, error) {
 	ip := remoteIP(meta.RemoteAddr())
 	if !s.opts.Limiter.Allow(ip) {
 		s.opts.Logger.Warn("鉴权频控拒绝", "ip", ip)
-		return nil, errors.New("rate limited")
+		return ip, errors.New("rate limited")
 	}
-	account := meta.User()
-	if account == "" {
-		return nil, errors.New("account 不能为空")
+	if meta.User() == "" {
+		return ip, errors.New("用户名不能为空")
 	}
-	entry := s.opts.AccountAuth(account, string(password))
+	return ip, nil
+}
+
+func (s *Server) permissions(username, method string) *ssh.Permissions {
+	return &ssh.Permissions{Extensions: map[string]string{
+		"puretun-username": username,
+		"puretun-method":   method,
+	}}
+}
+
+// passwordCallback 校验用户名与口令认证。
+func (s *Server) passwordCallback(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+	ip, err := s.authorize(meta)
+	if err != nil {
+		return nil, err
+	}
+	username := meta.User()
+	entry := s.opts.PasswordAuth(username, string(password))
 	if entry == nil || !entry.IsEnabled() {
-		s.opts.Logger.Info("鉴权失败", "ip", ip, "account", account)
+		s.opts.Logger.Info("口令认证失败", "ip", ip, "username", username)
 		return nil, errors.New("authentication failed")
 	}
-	if _, exists := s.opts.Registry.LookupByToken(account); exists {
-		s.opts.Logger.Info("account 已在线", "ip", ip, "account", account)
-		return nil, errors.New("account already connected")
+	return s.permissions(username, "password"), nil
+}
+
+// publicKeyCallback 校验用户具名公钥；指纹未登记时通知客户端换用其他凭据。
+func (s *Server) publicKeyCallback(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	ip, err := s.authorize(meta)
+	if err != nil {
+		return nil, err
 	}
-	return &ssh.Permissions{
-		Extensions: map[string]string{
-			"puretun-account":  account,
-			"puretun-duration": entry.Duration.String(),
-		},
-	}, nil
+	username := meta.User()
+	fingerprint := ssh.FingerprintSHA256(key)
+	entry := s.opts.KeyAuth(username, fingerprint)
+	if entry == nil || !entry.IsEnabled() {
+		s.opts.Logger.Info("公钥认证失败", "ip", ip, "username", username, "fingerprint", fingerprint)
+		return nil, errors.New("authentication failed")
+	}
+	s.opts.Logger.Info("公钥认证通过", "ip", ip, "username", username, "fingerprint", fingerprint)
+	return s.permissions(username, "publickey"), nil
 }
 
 func remoteIP(addr net.Addr) string {

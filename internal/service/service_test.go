@@ -186,7 +186,7 @@ func TestNoOpenModeAndUserStorage(t *testing.T) {
 	if svc.Authenticate(ctx, "example", password) != nil {
 		t.Fatal("空库放行 SSH")
 	}
-	if err := svc.CreateUser(ctx, model.User{Account: "example"}, password, true); err != nil {
+	if err := svc.CreateUser(ctx, model.User{Username: "example"}, password, true); err != nil {
 		t.Fatal(err)
 	}
 	replacement, err := New(ctx, db.DB, base)
