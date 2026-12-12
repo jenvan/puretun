@@ -5,25 +5,28 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Config 是 YAML 配置文件的根结构。所有字段均允许 YAML 缺省，
-// 缺省时由 ApplyDefaults 填入默认值，CLI flag 会在最后一步覆盖关键监听字段。
+// Config 是一次合成后的配置。用户等业务实体独立存储。
 type Config struct {
-	Listen          Listen          `yaml:"listen"`
-	HostKey         string          `yaml:"host_key"`
-	Domain          Domain          `yaml:"domain"`
-	TCPPool         TCPPool         `yaml:"tcp_pool"`
-	TLS             TLS             `yaml:"tls"`
-	Session         SessionConfig   `yaml:"session"`
-	RateLimit       RateLimit       `yaml:"ratelimit"`
-	Egress          EgressConfig    `yaml:"egress"`
-	Admin           Admin           `yaml:"admin"`
-	AccountDefaults AccountDefaults `yaml:"account_defaults"`
-	Accounts        []AccountEntry  `yaml:"accounts"`
+	Listen                 Listen          `yaml:"listen"`
+	DatabasePath           string          `yaml:"database_path"`
+	HostKey                string          `yaml:"host_key"`
+	AppSecretKey           string          `yaml:"app_secret_key" secret:"true"`
+	LogLevel               string          `yaml:"log_level"`
+	Domain                 Domain          `yaml:"domain"`
+	TCPPool                TCPPool         `yaml:"tcp_pool" managed:"true"`
+	TLS                    TLS             `yaml:"tls" managed:"true"`
+	Session                SessionConfig   `yaml:"session" managed:"true"`
+	RateLimit              RateLimit       `yaml:"ratelimit" managed:"true"`
+	Egress                 EgressConfig    `yaml:"egress" managed:"true"`
+	AccountDefaults        AccountDefaults `yaml:"account_defaults" managed:"true"`
+	AssetsBaseURL          string          `yaml:"assets_base_url" managed:"true"`
+	NotificationCredential string          `yaml:"notification_credential" managed:"true" secret:"true"`
 }
 
 type Listen struct {
@@ -35,12 +38,12 @@ type Listen struct {
 
 type Domain struct {
 	Root            string `yaml:"root"`
-	SubdomainLength int    `yaml:"subdomain_length"`
+	SubdomainLength int    `yaml:"subdomain_length" managed:"true"`
 }
 
 type TCPPool struct {
 	Range   [2]int `yaml:"range"`
-	Exclude []int  `yaml:"exclude"` // 自动分配时排除；token FixedPort 仍可显式落入
+	Exclude []int  `yaml:"exclude"` // 自动分配时排除
 }
 
 type TLS struct {
@@ -57,7 +60,7 @@ type SessionConfig struct {
 }
 
 type RateLimit struct {
-	Enabled     *bool         `yaml:"enabled"` // nil = 默认开启
+	Enabled     bool          `yaml:"enabled"`
 	Window      time.Duration `yaml:"window"`
 	MaxAttempts int           `yaml:"max_attempts"`
 	BanDuration time.Duration `yaml:"ban_duration"`
@@ -65,181 +68,116 @@ type RateLimit struct {
 
 // IsEnabled 返回频控是否开启；未设置 enabled 字段时默认为 true。
 func (r RateLimit) IsEnabled() bool {
-	return r.Enabled == nil || *r.Enabled
+	return r.Enabled
 }
 
-// EgressConfig 控制 SSH 动态转发（ssh -D / SOCKS）出站代理能力。
-// Enabled 为 nil 时视为 true（默认开启）。
+// EgressConfig 控制 SSH 动态出站转发。
 type EgressConfig struct {
-	Enabled     *bool         `yaml:"enabled"`
-	DialTimeout time.Duration `yaml:"dial_timeout"` // 出站拨号超时；0 = 默认 10s
-	DenyCIDRs   []string      `yaml:"deny_cidrs"`   // 拒绝访问的目标 CIDR；空 = 不限制
+	Enabled     bool          `yaml:"enabled"`
+	DialTimeout time.Duration `yaml:"dial_timeout"`
+	DenyCIDRs   []string      `yaml:"deny_cidrs"`
 }
 
-type Admin struct {
-	HTTPEnabled    bool     `yaml:"http_enabled"`
-	HTTPListen     string   `yaml:"http_listen"`
-	AdminTokenHash string   `yaml:"admin_token_hash"`
-	IPAllowlist    []string `yaml:"ip_allowlist"`
-}
+func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 
 type AccountDefaults struct {
 	DefaultExpiry time.Duration `yaml:"default_expiry"` // 新增账号默认有效期；0=永不过期
 }
 
-// AccountEntry 描述单个 token 的落盘形式：value_hash 用 sha256，明文不入磁盘。
-type AccountEntry struct {
-	Account        string        `yaml:"account"`    // SSH 登录用户名（唯一）
-	ValueHash      string        `yaml:"value_hash"` // sha256(明文 token) hex
-	Enabled        *bool         `yaml:"enabled"`
-	Duration       time.Duration `yaml:"duration"`
-	FixedSubdomain string        `yaml:"fixed_subdomain"`
-	AllowedPorts   []int         `yaml:"allowed_ports"` // 允许客户端使用的端口列表；空 = 全池可用
-	Expiry         time.Duration `yaml:"expiry"`        // 账号有效期；0=永不过期（连接时校验 CreatedAt + Expiry）
-	Note           string        `yaml:"note"`
-	CreatedAt      time.Time     `yaml:"created_at"`
-}
-
-// IsEnabled 返回 token 是否启用；未设置 enabled 字段时默认为 true。
-func (t AccountEntry) IsEnabled() bool {
-	return t.Enabled == nil || *t.Enabled
-}
-
-// IsEnabled 返回出站代理是否开启；未设置 enabled 字段时默认为 true。
-func (e EgressConfig) IsEnabled() bool {
-	return e.Enabled == nil || *e.Enabled
-}
-
-// IsExpired 根据 CreatedAt + Expiry 判断账号是否已过期；Expiry=0 表示永不过期。
-func (t AccountEntry) IsExpired() bool {
-	if t.Expiry == 0 {
-		return false
-	}
-	return time.Since(t.CreatedAt) > t.Expiry
-}
-
-// Override 是 CLI flag 的覆盖位；非零值生效。
-type Override struct {
-	SSHListen   string
-	HTTPListen  string
-	HTTPSListen string
-	TCPPortMin  int
-	TCPPortMax  int
-	RootDomain  string
-}
-
-// Apply 将 CLI 覆盖项写入 Config（在 ApplyDefaults 之后调用）。
-// 监听地址兼容纯端口写法：`3222` 自动补全为 `:3222`。
-func (o Override) Apply(c *Config) {
-	if o.SSHListen != "" {
-		c.Listen.SSH = normalizeListen(o.SSHListen)
-	}
-	if o.HTTPListen != "" {
-		c.Listen.HTTP = normalizeListen(o.HTTPListen)
-	}
-	if o.HTTPSListen != "" {
-		c.Listen.HTTPS = normalizeListen(o.HTTPSListen)
-	}
-	if o.TCPPortMin > 0 {
-		c.TCPPool.Range[0] = o.TCPPortMin
-	}
-	if o.TCPPortMax > 0 {
-		c.TCPPool.Range[1] = o.TCPPortMax
-	}
-	if o.RootDomain != "" {
-		c.Domain.Root = o.RootDomain
+// Defaults 返回底层代码默认值，不覆盖明确配置的零值。
+func Defaults() Config {
+	return Config{
+		Listen:       Listen{SSH: ":42222", HTTP: ":80", HTTPS: ":443", AdminSocket: "/tmp/puretun.sock"},
+		DatabasePath: "puretun.db", HostKey: "puretun_host_ed25519", LogLevel: "info",
+		Domain:    Domain{Root: "tunnel.example.com", SubdomainLength: 7},
+		TCPPool:   TCPPool{Range: [2]int{40000, 42222}},
+		Session:   SessionConfig{DefaultDuration: 2 * time.Hour},
+		RateLimit: RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
+		Egress:    EgressConfig{DialTimeout: 10 * time.Second},
 	}
 }
 
-// ApplyDefaults 把零值字段填成内置默认值。
-func (c *Config) ApplyDefaults() {
-	if c.Listen.SSH == "" {
-		c.Listen.SSH = ":42222"
+// ValidateInfrastructure 在打开数据库前校验不可由后台更改的配置。
+func (c *Config) ValidateInfrastructure() error {
+	for _, f := range []struct {
+		key, value string
+		optional   bool
+	}{
+		{"listen.ssh", c.Listen.SSH, false}, {"listen.http", c.Listen.HTTP, false}, {"listen.https", c.Listen.HTTPS, true},
+	} {
+		if f.value == "" && f.optional {
+			continue
+		}
+		_, p, err := net.SplitHostPort(normalizeListen(f.value))
+		n, perr := strconv.Atoi(p)
+		if err != nil || perr != nil || n < 0 || n > 65535 {
+			return fmt.Errorf("config: %s 不是合法监听地址", f.key)
+		}
 	}
-	if c.Listen.HTTP == "" {
-		c.Listen.HTTP = ":80"
+	if strings.TrimSpace(c.DatabasePath) == "" || strings.TrimSpace(c.HostKey) == "" || strings.TrimSpace(c.Listen.AdminSocket) == "" {
+		return errors.New("config: database_path、host_key、listen.admin_socket 不可为空")
 	}
-	if c.Listen.HTTPS == "" {
-		c.Listen.HTTPS = ":443"
+	root := strings.TrimSuffix(strings.ToLower(c.Domain.Root), ".")
+	if len(root) > 253 || !strings.Contains(root, ".") {
+		return errors.New("config: domain.root 必须是有效域名")
 	}
-	if c.Listen.AdminSocket == "" {
-		c.Listen.AdminSocket = "/tmp/puretun.sock"
+	for _, label := range strings.Split(root, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return errors.New("config: domain.root 必须是有效域名")
+		}
+		for _, ch := range label {
+			if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch == '-') {
+				return errors.New("config: domain.root 必须是有效域名")
+			}
+		}
 	}
-	if c.HostKey == "" {
-		c.HostKey = "/tmp/puretun_host_ed25519"
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return errors.New("config: log_level 无效")
 	}
-	if c.Domain.Root == "" {
-		c.Domain.Root = "tunnel.com"
-	}
-	if c.Domain.SubdomainLength == 0 {
-		c.Domain.SubdomainLength = 6
-	}
-	if c.TCPPool.Range == [2]int{0, 0} {
-		c.TCPPool.Range = [2]int{40000, 42222}
-	}
-	if c.Session.DefaultDuration == 0 {
-		c.Session.DefaultDuration = 2 * time.Hour
-	}
-	if c.RateLimit.Window == 0 {
-		c.RateLimit.Window = time.Minute
-	}
-	if c.RateLimit.MaxAttempts == 0 {
-		c.RateLimit.MaxAttempts = 10
-	}
-	if c.RateLimit.BanDuration == 0 {
-		c.RateLimit.BanDuration = 5 * time.Minute
-	}
-	if c.RateLimit.Enabled == nil {
-		t := true
-		c.RateLimit.Enabled = &t
-	}
-	if c.Egress.DialTimeout == 0 {
-		c.Egress.DialTimeout = 10 * time.Second
-	}
-	if c.Egress.Enabled == nil {
-		t := true
-		c.Egress.Enabled = &t
-	}
+	return nil
 }
 
-// Validate 检查关键字段的合法性；CLI 覆盖之后调用。
+// Validate 校验合成结果，只报告字段名，不显示配置内容。
 func (c *Config) Validate() error {
-	if c.Domain.Root == "" {
-		return errors.New("config: domain.root 不能为空")
+	if err := c.ValidateInfrastructure(); err != nil {
+		return err
 	}
-	if c.Domain.SubdomainLength < 4 || c.Domain.SubdomainLength > 16 {
-		return fmt.Errorf("config: domain.subdomain_length=%d 需在 [4,16] 区间", c.Domain.SubdomainLength)
+	if c.Domain.SubdomainLength < 6 || c.Domain.SubdomainLength > 8 {
+		return errors.New("config: domain.subdomain_length 需在 [6,8] 区间")
 	}
-	if c.TCPPool.Range[0] <= 0 || c.TCPPool.Range[1] <= c.TCPPool.Range[0] {
-		return fmt.Errorf("config: tcp_pool.range %v 非法", c.TCPPool.Range)
-	}
-	if c.TCPPool.Range[1] > 65535 {
-		return fmt.Errorf("config: tcp_pool.range[1]=%d 超出端口上限", c.TCPPool.Range[1])
+	if c.TCPPool.Range[0] <= 0 || c.TCPPool.Range[1] < c.TCPPool.Range[0] || c.TCPPool.Range[1] > 65535 {
+		return errors.New("config: tcp_pool.range 非法")
 	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {
-			return fmt.Errorf("config: tcp_pool.exclude 非法端口 %d", p)
+			return errors.New("config: tcp_pool.exclude 包含非法端口")
 		}
 	}
-	if c.Session.DefaultDuration < 0 {
-		return errors.New("config: session.default_duration 不能为负数")
+	if c.Session.DefaultDuration < 0 || c.AccountDefaults.DefaultExpiry < 0 {
+		return errors.New("config: 连接时长和用户有效期不可为负")
 	}
-	if c.Egress.DialTimeout < 0 {
-		return errors.New("config: egress.dial_timeout 不能为负数")
+	if c.RateLimit.Window <= 0 || c.RateLimit.MaxAttempts <= 0 || c.RateLimit.BanDuration <= 0 {
+		return errors.New("config: 频控参数必须大于零")
+	}
+	if c.Egress.DialTimeout <= 0 {
+		return errors.New("config: egress.dial_timeout 必须大于零")
 	}
 	for _, cidr := range c.Egress.DenyCIDRs {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
-			return fmt.Errorf("config: egress.deny_cidrs 非法 CIDR %q: %w", cidr, err)
+			return errors.New("config: egress.deny_cidrs 包含非法网段")
 		}
 	}
-	for i, t := range c.Accounts {
-		if t.ValueHash == "" {
-			return fmt.Errorf("config: tokens[%d].value_hash 不能为空", i)
+	for _, cert := range c.TLS.Certs {
+		if strings.TrimSpace(cert.Cert) == "" || strings.TrimSpace(cert.Key) == "" {
+			return errors.New("config: tls.certs 必须同时配置证书和私钥路径")
 		}
-		for _, p := range t.AllowedPorts {
-			if p <= 0 || p > 65535 {
-				return fmt.Errorf("config: accounts[%d].allowed_ports 非法端口 %d", i, p)
-			}
+	}
+	if c.AssetsBaseURL != "" {
+		u, err := url.Parse(c.AssetsBaseURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return errors.New("config: assets_base_url 必须为不含凭据、查询或片段的 HTTPS URL")
 		}
 	}
 	return nil
@@ -248,7 +186,7 @@ func (c *Config) Validate() error {
 // IsHTTPPort 判定 BindPort 是否走 HTTP 模式：命中 listen.http 或 listen.https 的端口。
 func (c *Config) IsHTTPPort(port int) bool {
 	for _, addr := range []string{c.Listen.HTTP, c.Listen.HTTPS} {
-		if p := portFromAddr(addr); p != 0 && p == port {
+		if p := ListenPort(addr); p != 0 && p == port {
 			return true
 		}
 	}
@@ -259,7 +197,7 @@ func (c *Config) IsHTTPPort(port int) bool {
 func (c *Config) HTTPModePorts() []int {
 	out := make([]int, 0, 2)
 	for _, addr := range []string{c.Listen.HTTP, c.Listen.HTTPS} {
-		if p := portFromAddr(addr); p != 0 {
+		if p := ListenPort(addr); p != 0 {
 			out = append(out, p)
 		}
 	}
@@ -278,7 +216,8 @@ func (c *Config) DenyPrefixes() []netip.Prefix {
 	return out
 }
 
-func portFromAddr(addr string) int {
+// ListenPort 返回已规范化监听地址的端口。
+func ListenPort(addr string) int {
 	if addr == "" {
 		return 0
 	}

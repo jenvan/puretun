@@ -29,20 +29,6 @@ func (t TunnelType) String() string {
 	}
 }
 
-// Token 描述一个鉴权令牌的策略。
-//
-// ValueHash 是落盘形式（argon2id），运行时不持有明文。
-// FixedSubdomain / FixedPort 为可选的预绑定资源；为零值时走动态分配。
-type Token struct {
-	ValueHash      string
-	Enabled        bool
-	Duration       time.Duration
-	FixedSubdomain string
-	FixedPort      int
-	Note           string
-	CreatedAt      time.Time
-}
-
 // TunnelBinding 表示「一次 tcpip-forward 请求成功后绑定到具体资源」的隧道。
 // 一个 ConnSession 可以挂多个 binding（R-24）。
 type TunnelBinding struct {

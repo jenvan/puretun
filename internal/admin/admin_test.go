@@ -10,7 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jenvan/puretun/internal/auth"
 	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/database"
+	"github.com/jenvan/puretun/internal/model"
+	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
 )
 
@@ -50,14 +54,22 @@ func startAdminServer(t *testing.T, deps Deps) *Client {
 func makeDeps(t *testing.T) (Deps, *session.Registry) {
 	t.Helper()
 	reg := session.NewRegistry()
-	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
-	cfg := &config.Config{}
-	cfg.ApplyDefaults()
-	cfg.Domain.Root = "tunnel.example.com"
-	_ = config.Save(cfgPath, cfg)
-	getConfig := func() *config.Config { c, _ := config.Load(cfgPath, config.Override{}); return c }
-	saveConfig := func(c *config.Config) error { return config.Save(cfgPath, c) }
-	return Deps{Registry: reg, ConfigPath: cfgPath, GetConfig: getConfig, SaveConfig: saveConfig}, reg
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	base := config.Layer{Config: config.Defaults()}
+	base.Config.AppSecretKey = auth.GenerateKey()
+	svc, err := service.New(ctx, db.DB, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Start(ctx, func(config.Config) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return Deps{Registry: reg, Service: svc}, reg
 }
 
 func TestAdminSessionList(t *testing.T) {
@@ -108,11 +120,11 @@ func TestAdminKickNotFound(t *testing.T) {
 func TestAdminTokenAdd(t *testing.T) {
 	deps, _ := makeDeps(t)
 	c := startAdminServer(t, deps)
-	payload := config.AccountEntry{Account: "testuser", ValueHash: "newhash", Note: "test"}
+	payload := map[string]string{"Account": "testuser", "Password": "sample-long-password", "Note": "test"}
 	if err := c.Post("/api/accounts", payload, nil); err != nil {
 		t.Fatalf("POST token: %v", err)
 	}
-	var tokens []config.AccountEntry
+	var tokens []model.User
 	if err := c.Get("/api/accounts", &tokens); err != nil {
 		t.Fatalf("GET tokens: %v", err)
 	}
@@ -130,11 +142,11 @@ func TestAdminTokenAdd(t *testing.T) {
 func TestAdminTokenRevoke(t *testing.T) {
 	deps, _ := makeDeps(t)
 	c := startAdminServer(t, deps)
-	_ = c.Post("/api/accounts", config.AccountEntry{Account: "deluser", ValueHash: "delhash"}, nil)
+	_ = c.Post("/api/accounts", map[string]string{"Account": "deluser", "Password": "sample-long-password"}, nil)
 	if err := c.Delete("/api/accounts/deluser", nil); err != nil {
 		t.Fatalf("DELETE token: %v", err)
 	}
-	var tokens []config.AccountEntry
+	var tokens []model.User
 	_ = c.Get("/api/accounts", &tokens)
 	for _, tok := range tokens {
 		if tok.Account == "deluser" {

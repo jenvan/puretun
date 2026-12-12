@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M8，功能包括 SSH 接入、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、账号管理、Admin CLI、鉴权频控、证书热加载。
+当前实现完成 M0–M9，包括 SSH 接入、HTTP/HTTPS 与 TCP 反代、`ssh -D` 出站代理、SQLite 账号与业务配置、本机管理 CLI、鉴权频控和证书热加载。
 
-Web 应用升级目标已形成文档，M9–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M10–M16 待开发，需求与架构以第 3 节文档为准。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -16,7 +16,7 @@ Web 应用升级目标已形成文档，M9–M16 待开发，需求与架构以�
 
 - **SSH 接入层**（`internal/sshd`）：账号走 username 位置；`tcpip-forward` 按 `BindAddr`/`BindPort` 分流 HTTP / TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
-- **管理面**（`internal/admin` + `cmd/puretun/cmd`）：本地 Unix socket RPC 的 CLI 子命令优先，HTTP API 可选且默认关闭。
+- **管理面**（`internal/admin` + `cmd/puretun/cmd`）：本地 Unix socket RPC 通过 service 读写 SQLite。Web 面板尚未开放。
 
 ## 2. 协作规则（项目强制）
 
@@ -83,22 +83,22 @@ go test -run TestName ./internal/xxx   # 单个测试
 make build                   # 编译本机二进制到 bin/puretun
 make build-linux             # 交叉编译 Linux x86_64 静态二进制（strip）
 make test                    # go test -race ./...
-make run                     # 用 configs/puretun.yaml 启动
+make run                     # 使用工作目录及环境配置启动，须已有部署密钥
 
 ./bin/puretun init [path]    # 生成默认配置（已存在则备份）
-./bin/puretun serve          # 无配置文件启动：内置默认值 + 开放模式（任意账号密码可登录）
-./bin/puretun serve -c configs/puretun.yaml --log-level debug
+./bin/puretun generate-key   # 生成一次性配置所需的随机部署密钥
+./bin/puretun serve          # 默认工作目录 config.yaml，可省略；空库拒绝登录
+PURETUN_LOG_LEVEL=debug ./bin/puretun serve -c config.yaml
 ```
 
-`serve` 覆盖配置的 flag：`--ssh-listen`、`--http-listen`、`--https-listen`、`--tcp-port-min`、`--tcp-port-max`、`--root-domain`、`--admin-socket`（优先级 CLI flag > YAML > 内置默认）。
-
-账号 / 会话 / 证书 / 统计子命令清单见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
+`serve -c` 指定 YAML 来源，不改变配置优先级。`settings`、`db`、账号、会话、证书及统计命令见[操作手册](docs/OPERATIONS.md)。
 
 ## 7. 当前仓库结构
 
 ```
 cmd/puretun/
 ├── main.go                    # 入口
+├── config.default.yaml        # 唯一配置模板，构建时嵌入
 └── cmd/                       # cobra 子命令
     ├── root.go                # 根命令、admin socket 解析、RPC client
     ├── serve.go               # 服务装配（config → sshd / http / tcp / admin）
@@ -106,21 +106,27 @@ cmd/puretun/
     ├── logger.go              # slog 日志构造
     ├── account.go             # account add / list / revoke / set-*
     ├── session.go             # session list / show / kick / extend / shrink
-    ├── tls.go                 # cert reload
-    └── stats.go               # stats
+    ├── storage.go             # settings / db / generate-key
+    ├── tls.go                 # 创建 TLS 监听
+    └── stats.go               # stats / cert reload
 
 internal/
-├── config/                    # YAML 加载（缺文件回退默认）、CLI 覆盖、原子写、HTTPModePorts
-├── session/                   # AccountEntry / ConnSession / TunnelBinding / Registry（两层模型）
+├── config/                    # 配置来源与数据库覆盖白名单
+├── database/                  # SQLite、迁移、锁与备份恢复
+├── repository/                # SQL 读写
+├── model/                     # 持久实体
+├── service/                   # 用户与业务配置规则
+├── auth/                      # Argon2id、凭据加密
+├── session/                   # ConnSession / TunnelBinding / Registry
 ├── sshd/                      # SSH 接入：鉴权、tcpip-forward 分流、forwarded-tcpip 桥接、direct-tcpip 出站
 ├── proxy/http/                # Router（按 Host 路由）+ ReverseProxy + CertManager（SNI 热加载）
 ├── proxy/tcp/                 # Pool（端口池）+ Forward（双向 io.Copy + half-close）
-├── admin/                     # Unix socket Server + Client + Handler（CLI 与 HTTP API 共用）
+├── admin/                     # Unix socket Server + Client + Handler
 └── util/                      # subdomain（去歧义子域）+ ratelimit（滑动窗口频控）+ duration
 
-configs/puretun.yaml           # 示例配置
+.env.example                   # 环境配置键说明
 deploy/puretun.service         # systemd unit
-Dockerfile                     # 多阶段构建
+Dockerfile / compose.yaml      # 容器构建与部署
 docs/                          # PRD / TAD / CODING_PLAN / OPERATIONS / CHANGELOG
 Makefile                       # build / build-linux / test / vet / run / clean
 ```
@@ -141,9 +147,9 @@ Makefile                       # build / build-linux / test / vet / run / clean
 
 ## 9. 技术栈与依赖
 
-- 当前 Go 1.25.5（见 `go.mod`），产物为单二进制。
+- 当前 Go 1.26（见 `go.mod`），产物为单二进制。
 - `golang.org/x/crypto/ssh`：SSH 服务端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- 计划引入 SQLite、Vue 3 / TypeScript / Vite 与远程前端库，选型和交付见 `docs/TAD.md` 与 `docs/ASSETS.md`，对应依赖待实施阶段加入。
+- `modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端和远程访问依赖待对应阶段加入，选型见 TAD 与 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查

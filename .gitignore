@@ -15,3 +15,10 @@ bin/
 # OMC 运行时
 .omc/
 .DS_Store
+
+# 启动配置及默认持久数据
+/config.yaml
+/config.yaml.bak.*
+/.env
+/puretun.db*
+/puretun_host_ed25519

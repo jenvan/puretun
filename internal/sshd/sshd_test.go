@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
 	"github.com/jenvan/puretun/internal/session"
@@ -72,7 +72,7 @@ func openWrite(path string) (io.WriteCloser, error) {
 type harness struct {
 	addr     string
 	registry *session.Registry
-	tokens   map[string]*config.AccountEntry
+	tokens   map[string]*model.User
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -91,7 +91,7 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 	h := &harness{
 		addr:     freeAddr(t),
 		registry: session.NewRegistry(),
-		tokens:   map[string]*config.AccountEntry{},
+		tokens:   map[string]*model.User{},
 		done:     make(chan struct{}),
 	}
 	limiter := ratelimit.New(rl)
@@ -103,10 +103,10 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 		HTTPPorts:       []int{80, 443, 8080, 8443},
 		RootDomain:      "tunnel.example.com",
 		SubdomainLength: 6,
-		DefaultTTL:      time.Minute,
+		DefaultTTL:      func() time.Duration { return time.Minute },
 		Registry:        h.registry,
 		Limiter:         limiter,
-		AccountAuth: func(account, password string) *config.AccountEntry {
+		AccountAuth: func(account, password string) *model.User {
 			if password == "" {
 				return nil
 			}
@@ -114,7 +114,7 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 			defer h.mu.Unlock()
 			return h.tokens[account]
 		},
-		AccountByName: func(account string) *config.AccountEntry {
+		AccountByName: func(account string) *model.User {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			return h.tokens[account]
@@ -156,7 +156,7 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 func (h *harness) addToken(account string, duration time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.tokens[account] = &config.AccountEntry{Account: account, ValueHash: account, Duration: duration}
+	h.tokens[account] = &model.User{Account: account, PasswordHash: account, Duration: duration}
 }
 
 func dialClient(t *testing.T, addr, token string) (*ssh.Client, error) {

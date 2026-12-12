@@ -14,11 +14,11 @@ import (
 var initCmd = &cobra.Command{
 	Use:   "init [path]",
 	Short: "在指定路径生成默认配置文件（已存在则改名备份）",
-	Long: `生成默认配置文件到指定路径（默认 configs/puretun.yaml）。
+	Long: `生成默认配置文件到指定路径（默认 config.yaml）。
 若目标文件已存在，会自动备份为 <path>.bak.<timestamp>。`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path := "configs/puretun.yaml"
+		path := config.Filename
 		if len(args) == 1 {
 			path = args[0]
 		}
@@ -40,10 +40,7 @@ var initCmd = &cobra.Command{
 			}
 		}
 
-		// 生成默认配置（ApplyDefaults 填充全部默认值）
-		cfg := &config.Config{}
-		cfg.ApplyDefaults()
-		if err := config.Save(path, cfg); err != nil {
+		if err := os.WriteFile(path, defaultConfig, 0600); err != nil {
 			return err
 		}
 		fmt.Printf("已生成默认配置: %s\n", path)

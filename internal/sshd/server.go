@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	tcpproxy "github.com/jenvan/puretun/internal/proxy/tcp"
 	"github.com/jenvan/puretun/internal/session"
@@ -22,10 +22,10 @@ import (
 const HandshakeTimeout = 10 * time.Second
 
 // AccountAuth 认证阶段：校验 account + password（不允许空密码）。
-type AccountAuth func(account, password string) *config.AccountEntry
+type AccountAuth func(account, password string) *model.User
 
 // AccountByName 认证后查配置：仅按 account 名查，不校验密码。
-type AccountByName func(account string) *config.AccountEntry
+type AccountByName func(account string) *model.User
 
 // Options 汇总 sshd 启动需要的依赖。
 type Options struct {
@@ -34,7 +34,7 @@ type Options struct {
 	HTTPPorts       []int
 	RootDomain      string
 	SubdomainLength int
-	DefaultTTL      time.Duration
+	DefaultTTL      func() time.Duration
 	Registry        *session.Registry
 	Limiter         *ratelimit.Limiter
 	AccountAuth     AccountAuth
@@ -64,8 +64,8 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.HostKey == nil {
 		return nil, errors.New("sshd: HostKey 必填")
 	}
-	if opts.Registry == nil || opts.Limiter == nil || opts.AccountAuth == nil || opts.AccountByName == nil {
-		return nil, errors.New("sshd: Registry / Limiter / AccountAuth / AccountByName 必填")
+	if opts.Registry == nil || opts.Limiter == nil || opts.AccountAuth == nil || opts.AccountByName == nil || opts.DefaultTTL == nil {
+		return nil, errors.New("sshd: Registry / Limiter / AccountAuth / AccountByName / DefaultTTL 必填")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -89,13 +89,22 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("sshd: 监听 %s 失败: %w", s.opts.Listen, err)
 	}
-	s.listener = ln
-	s.opts.Logger.Info("sshd 启动", "listen", s.opts.Listen)
+	return s.Serve(ctx, ln)
+}
 
-	go func() {
-		<-ctx.Done()
-		s.Close()
-	}()
+// Serve 接收已经成功绑定的监听器，由启动事务统一预留端口。
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ln.Close()
+	}
+	s.listener = ln
+	s.mu.Unlock()
+	s.opts.Logger.Info("sshd 启动", "listen", ln.Addr().String())
+	defer s.Close()
+	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+	defer stop()
 
 	for {
 		nConn, err := ln.Accept()
@@ -106,8 +115,7 @@ func (s *Server) Start(ctx context.Context) error {
 			if closed {
 				return nil
 			}
-			s.opts.Logger.Warn("accept 失败", "err", err)
-			continue
+			return fmt.Errorf("sshd: accept 失败: %w", err)
 		}
 		go s.handleConn(ctx, nConn)
 	}

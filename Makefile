@@ -21,7 +21,7 @@ vet:
 	go vet $(PKG)
 
 run: build
-	./$(BIN) serve -c configs/puretun.yaml
+	./$(BIN) serve
 
 clean:
 	rm -rf bin

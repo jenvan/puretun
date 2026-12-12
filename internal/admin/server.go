@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 )
 
 // Server 在 Unix socket 上暴露 admin HTTP API。
@@ -28,22 +30,51 @@ func NewServer(socketPath string, handler http.Handler) *Server {
 
 // Start 创建 Unix socket 监听器并开始服务，阻塞直到 ctx 取消。
 func (s *Server) Start(ctx context.Context) error {
-	_ = os.Remove(s.socketPath)
-	if dir := filepath.Dir(s.socketPath); dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0o755)
+	ln, err := s.Listen()
+	if err != nil {
+		return err
 	}
+	return s.Serve(ctx, ln)
+}
+
+// Listen 先预留管理套接字，拒绝覆盖常规文件或正运行的服务。
+func (s *Server) Listen() (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0700); err != nil {
+		return nil, err
+	}
+	if f, err := os.Lstat(s.socketPath); err == nil {
+		if f.Mode()&os.ModeSocket == 0 {
+			return nil, errors.New("admin: 套接字路径已被其他文件占用")
+		}
+		c, err := net.DialTimeout("unix", s.socketPath, 250*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return nil, errors.New("admin: 管理套接字已经在使用")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		if err = os.Remove(s.socketPath); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
 	ln, err := net.Listen("unix", s.socketPath)
 	if err != nil {
-		return fmt.Errorf("admin: 监听 %s 失败: %w（提示：开发模式可用 --admin-socket=/tmp/puretun.sock 或修改 listen.admin_socket）", s.socketPath, err)
+		return nil, fmt.Errorf("admin: 监听 %s 失败: %w", s.socketPath, err)
 	}
 	if err := os.Chmod(s.socketPath, 0o600); err != nil {
 		_ = ln.Close()
-		return fmt.Errorf("admin: chmod socket 失败: %w", err)
+		return nil, fmt.Errorf("admin: chmod socket 失败: %w", err)
 	}
-	go func() {
-		<-ctx.Done()
-		_ = s.httpSrv.Shutdown(context.Background())
-	}()
+	return ln, nil
+}
+
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	stop := context.AfterFunc(ctx, func() { _ = s.httpSrv.Close() })
+	defer stop()
 	if err := s.httpSrv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

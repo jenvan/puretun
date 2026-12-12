@@ -1,0 +1,21 @@
+services:
+  puretun:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?请先通过 generate-key 生成部署密钥}
+      PURETUN_LISTEN_HTTP: ':8080'
+      PURETUN_LISTEN_HTTPS: ''
+      PURETUN_LISTEN_ADMIN_SOCKET: /data/puretun.sock
+      PURETUN_DOMAIN_ROOT: ${PURETUN_DOMAIN_ROOT:-tunnel.example.com}
+    ports:
+      - '42222:42222'
+      - '8080:8080'
+      # 仅按实际授权发布所需的 TCP 转发端口。
+      # - '41000:41000'
+    volumes:
+      - puretun_data:/data
+      # 如需附加启动配置，可只读挂载：
+      # - ./config.yaml:/data/config.yaml:ro
+volumes:
+  puretun_data:

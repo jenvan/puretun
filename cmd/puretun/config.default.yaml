@@ -1,0 +1,30 @@
+listen:
+  ssh: ':42222'
+  http: ':80'
+  https: ':443'
+  admin_socket: /tmp/puretun.sock
+database_path: puretun.db
+host_key: puretun_host_ed25519
+log_level: info
+domain:
+  root: tunnel.example.com
+  subdomain_length: 7
+tcp_pool:
+  range: [40000, 42222]
+  exclude: []
+tls:
+  certs: []
+session:
+  default_duration: 2h
+ratelimit:
+  enabled: true
+  window: 1m
+  max_attempts: 10
+  ban_duration: 5m
+egress:
+  enabled: false
+  dial_timeout: 10s
+  deny_cidrs: []
+account_defaults:
+  default_expiry: 0s
+assets_base_url: ''

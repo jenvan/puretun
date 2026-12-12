@@ -93,7 +93,7 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	}
 	duration := entry.Duration
 	if duration == 0 {
-		duration = s.opts.DefaultTTL
+		duration = s.opts.DefaultTTL()
 	}
 
 	id := uuid.NewString()

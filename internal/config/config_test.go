@@ -1,187 +1,83 @@
 package config
 
 import (
-	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func minimalYAML() string {
-	return `
-domain:
-  root: tunnel.example.com
-`
+func write(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
-func TestLoadAppliesDefaults(t *testing.T) {
+func TestLayerPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "c.yaml")
-	if err := os.WriteFile(path, []byte(minimalYAML()), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	cfg, err := Load(path, Override{})
+	write(t, dir, "config.yaml", "domain:\n  root: EXAMPLE.ORG.\n  subdomain_length: 8\nsession:\n  default_duration: 0s\nassets_base_url: 'https://one.test'\n")
+	write(t, dir, ".env", "PURETUN_DOMAIN_SUBDOMAIN_LENGTH=7\nPURETUN_ASSETS_BASE_URL=https://two.test\nPURETUN_RATELIMIT_ENABLED=false\n")
+	env := map[string]string{"PURETUN_ASSETS_BASE_URL": "", "PURETUN_DOMAIN_SUBDOMAIN_LENGTH": "6"}
+	l, err := Load([]byte("log_level: debug\n"), dir, "", func(k string) (string, bool) { v, ok := env[k]; return v, ok })
 	if err != nil {
-		t.Fatalf("load: %v", err)
+		t.Fatal(err)
 	}
-	if cfg.Listen.SSH != ":42222" || cfg.Listen.HTTP != ":80" || cfg.Listen.HTTPS != ":443" {
-		t.Fatalf("listen 默认未生效: %+v", cfg.Listen)
+	c := l.Config
+	if c.Domain.Root != "example.org" || c.Domain.SubdomainLength != 6 || c.Session.DefaultDuration != 0 || c.AssetsBaseURL != "" || c.RateLimit.Enabled || c.LogLevel != "debug" {
+		t.Fatalf("配置优先级错误: %+v", c)
 	}
-	if cfg.TCPPool.Range != [2]int{40000, 42222} {
-		t.Fatalf("tcp_pool 默认未生效: %v", cfg.TCPPool.Range)
+	for k, want := range map[string]Source{"domain.root": File, "domain.subdomain_length": Env, "session.default_duration": File, "ratelimit.enabled": DotEnv, "log_level": DefaultFile, "listen.http": Code} {
+		if l.Sources[k] != want {
+			t.Fatalf("%s: %s", k, l.Sources[k])
+		}
 	}
-	if cfg.Session.DefaultDuration != 2*time.Hour {
-		t.Fatalf("default_duration 默认未生效: %v", cfg.Session.DefaultDuration)
+	upper, err := l.WithOverrides(map[string][]byte{"domain.subdomain_length": []byte("8"), "session.default_duration": []byte("3h")})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cfg.RateLimit.Window != time.Minute || cfg.RateLimit.MaxAttempts != 10 {
-		t.Fatalf("ratelimit 默认未生效: %+v", cfg.RateLimit)
+	if upper.Config.Domain.SubdomainLength != 8 || upper.Config.Session.DefaultDuration != 3*time.Hour || upper.Sources["domain.subdomain_length"] != DB || l.Config.Domain.SubdomainLength != 6 {
+		t.Fatal("覆盖污染低层")
 	}
-	if !cfg.Egress.IsEnabled() {
-		t.Fatalf("egress.enabled 默认应开启")
-	}
-	if cfg.Egress.DialTimeout != 10*time.Second {
-		t.Fatalf("egress.dial_timeout 默认未生效: %v", cfg.Egress.DialTimeout)
+	if _, err = l.WithOverrides(map[string][]byte{"listen.http": []byte("':1234'")}); err == nil {
+		t.Fatal("启动基础设施不可覆盖")
 	}
 }
 
-func TestOverridePrecedence(t *testing.T) {
+func TestInvalidFiles(t *testing.T) {
+	unset := func(string) (string, bool) { return "", false }
 	dir := t.TempDir()
-	path := filepath.Join(dir, "c.yaml")
-	yaml := `
-listen:
-  ssh: ":22"
-  http: ":80"
-domain:
-  root: tunnel.example.com
-tcp_pool:
-  range: [10000, 20000]
-`
-	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
+	if _, err := Load(nil, dir, "", unset); err != nil {
+		t.Fatal(err)
 	}
-	cfg, err := Load(path, Override{
-		SSHListen:  ":2222",
-		TCPPortMin: 30000,
-		TCPPortMax: 40000,
-	})
-	if err != nil {
-		t.Fatalf("load: %v", err)
+	if _, err := Load(nil, dir, filepath.Join(dir, "missing.yaml"), unset); err == nil {
+		t.Fatal("显式配置缺失应报错")
 	}
-	if cfg.Listen.SSH != ":2222" {
-		t.Fatalf("CLI 覆盖 SSH 失败: %s", cfg.Listen.SSH)
+	for _, raw := range []string{"accounts: []\n", "listen: []\n", "domain:\n  root: null\n", "listen:\n  ssh: ':1'\n  ssh: ':2'\n", "{}\n---\n{}\n", "tls:\n  certs: [{cert: a, mystery: b}]\n"} {
+		p := write(t, dir, "bad.yaml", raw)
+		if _, err := Load(nil, dir, p, unset); err == nil {
+			t.Fatalf("接受非法配置: %s", raw)
+		}
 	}
-	if cfg.Listen.HTTP != ":80" {
-		t.Fatalf("HTTP 不应被覆盖: %s", cfg.Listen.HTTP)
-	}
-	if cfg.TCPPool.Range != [2]int{30000, 40000} {
-		t.Fatalf("CLI 覆盖端口池失败: %v", cfg.TCPPool.Range)
+	write(t, dir, ".env", "NOT_A_PAIR\n")
+	if _, err := Load(nil, dir, "", unset); err == nil {
+		t.Fatal("非法 .env 未被拒绝")
 	}
 }
 
-func TestValidateRejectsBadValues(t *testing.T) {
-	cases := []struct {
-		name string
-		mut  func(*Config)
-	}{
-		{"missing root", func(c *Config) { c.Domain.Root = "" }},
-		{"bad subdomain length", func(c *Config) { c.Domain.SubdomainLength = 1 }},
-		{"bad tcp range", func(c *Config) { c.TCPPool.Range = [2]int{20000, 10000} }},
-		{"bad exclude port", func(c *Config) { c.TCPPool.Exclude = []int{0, 80} }},
-		{"negative duration", func(c *Config) { c.Session.DefaultDuration = -1 }},
-		{"negative egress timeout", func(c *Config) { c.Egress.DialTimeout = -1 }},
-		{"bad deny cidr", func(c *Config) { c.Egress.DenyCIDRs = []string{"not-a-cidr"} }},
-		{"empty token hash", func(c *Config) { c.Accounts = []AccountEntry{{ValueHash: ""}} }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := &Config{}
-			cfg.ApplyDefaults()
-			cfg.Domain.Root = "tunnel.example.com"
-			tc.mut(cfg)
-			if err := cfg.Validate(); err == nil {
-				t.Fatalf("validate 应失败但通过")
+func TestValidate(t *testing.T) {
+	for name, mut := range map[string]func(*Config){
+		"root": func(c *Config) { c.Domain.Root = "foo/!" }, "range": func(c *Config) { c.TCPPool.Range = [2]int{20, 10} }, "cidr": func(c *Config) { c.Egress.DenyCIDRs = []string{"bad"} },
+		"listen": func(c *Config) { c.Listen.HTTP = "" }, "assets": func(c *Config) { c.AssetsBaseURL = "https://user@cdn.test" }, "rate": func(c *Config) { c.RateLimit.Window = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Defaults()
+			mut(&c)
+			if err := c.Validate(); err == nil {
+				t.Fatal("无效配置未被拒绝")
 			}
 		})
-	}
-}
-
-func TestSaveLoadRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "c.yaml")
-	enabled := true
-	cfg := &Config{
-		Domain: Domain{Root: "tunnel.example.com"},
-		Accounts: []AccountEntry{{
-			ValueHash: "argon2id$abc",
-			Enabled:   &enabled,
-			Duration:  time.Hour,
-			Note:      "demo",
-		}},
-	}
-	cfg.ApplyDefaults()
-	if err := Save(path, cfg); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	loaded, err := Load(path, Override{})
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if len(loaded.Accounts) != 1 || loaded.Accounts[0].ValueHash != "argon2id$abc" {
-		t.Fatalf("token 往返失败: %+v", loaded.Accounts)
-	}
-	if loaded.Accounts[0].Duration != time.Hour {
-		t.Fatalf("duration 往返失败: %v", loaded.Accounts[0].Duration)
-	}
-	if !loaded.Accounts[0].IsEnabled() {
-		t.Fatalf("enabled 往返失败")
-	}
-}
-
-func TestIsHTTPPort(t *testing.T) {
-	c := &Config{}
-	c.ApplyDefaults()
-	for _, p := range []int{80, 443} { // 默认 listen.http=:80, listen.https=:443
-		if !c.IsHTTPPort(p) {
-			t.Fatalf("port %d 应为 HTTP", p)
-		}
-	}
-	for _, p := range []int{0, 22, 8080, 8443, 5432, 65535} {
-		if c.IsHTTPPort(p) {
-			t.Fatalf("port %d 不应为 HTTP", p)
-		}
-	}
-}
-
-func TestDenyPrefixes(t *testing.T) {
-	c := &Config{}
-	c.ApplyDefaults()
-	c.Egress.DenyCIDRs = []string{"10.0.0.0/8", "192.168.1.0/24", "2001:db8::/32"}
-	prefixes := c.DenyPrefixes()
-	if len(prefixes) != 3 {
-		t.Fatalf("应解析 3 个前缀，得 %d", len(prefixes))
-	}
-	cases := []struct {
-		ip   string
-		deny bool
-	}{
-		{"10.1.2.3", true},
-		{"192.168.1.42", true},
-		{"2001:db8::1", true},
-		{"192.168.2.1", false},
-		{"172.16.0.1", false},
-	}
-	for _, tc := range cases {
-		a, _ := netip.ParseAddr(tc.ip)
-		got := false
-		for _, p := range prefixes {
-			if p.Contains(a) {
-				got = true
-				break
-			}
-		}
-		if got != tc.deny {
-			t.Fatalf("%s deny=%v，期望 %v", tc.ip, got, tc.deny)
-		}
 	}
 }

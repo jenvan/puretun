@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -12,27 +11,21 @@ import (
 	"time"
 
 	"github.com/jenvan/puretun/internal/admin"
-	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/model"
 	"github.com/jenvan/puretun/internal/util"
 	"github.com/spf13/cobra"
 )
 
 var (
-	adminSocket string
-	acctNote    string
-	acctDur     string
-	acctSubdom  string
-	acctExpiry  string
-	acctNewPass string
+	adminSocket   string
+	acctNote      string
+	acctDur       string
+	acctSubdom    string
+	acctExpiry    string
+	acctPassStdin bool
 )
 
 func adminClient() *admin.Client { return admin.NewClient(adminSocket) }
-
-// TokenHash 计算存储 hash（sha256 hex）。
-func TokenHash(plain string) string {
-	h := sha256.Sum256([]byte(plain))
-	return fmt.Sprintf("%x", h)
-}
 
 var accountCmd = &cobra.Command{
 	Use:   "account",
@@ -43,7 +36,7 @@ var accountListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "列出所有账号",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var accounts []config.AccountEntry
+		var accounts []model.User
 		if err := adminClient().Get("/api/accounts", &accounts); err != nil {
 			return err
 		}
@@ -70,7 +63,7 @@ var accountAddCmd = &cobra.Command{
 	Short: "新增或覆盖账号（同名则重置密码），打印明文密码（仅一次）",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		plain, err := generateToken()
+		plain, err := generatePassword()
 		if err != nil {
 			return err
 		}
@@ -82,16 +75,20 @@ var accountAddCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("invalid expiry: %w", err)
 		}
-		a := config.AccountEntry{
-			Account:        args[0],
-			ValueHash:      TokenHash(plain),
+		a := model.User{
+			Account: args[0],
+
 			Note:           acctNote,
 			Duration:       dur,
 			FixedSubdomain: acctSubdom,
 			Expiry:         expiry,
 			CreatedAt:      time.Now(),
 		}
-		if err := adminClient().Post("/api/accounts", a, nil); err != nil {
+		if err := adminClient().Post("/api/accounts", struct {
+			model.User
+			Password      string
+			InheritExpiry bool
+		}{a, plain, !cmd.Flags().Changed("expiry")}, nil); err != nil {
 			return err
 		}
 		fmt.Printf("Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
@@ -160,27 +157,38 @@ var accountSetExpiryCmd = &cobra.Command{
 
 var accountSetPasswordCmd = &cobra.Command{
 	Use:   "set-password <account>",
-	Short: "重置账号密码（--password 指定明文，未指定则自动生成并打印一次）",
+	Short: "重置账号密码（默认生成并输出一次，或从标准输入读取）",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		plain := acctNewPass
-		if plain == "" {
+		var plain string
+		if acctPassStdin {
+			raw, err := readBounded(cmd.InOrStdin(), 1026)
+			if err != nil {
+				return err
+			}
+			defer clear(raw)
+			plain = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+		} else {
 			var err error
-			plain, err = generateToken()
+			plain, err = generatePassword()
 			if err != nil {
 				return err
 			}
 		}
 		if err := adminClient().Patch("/api/accounts/"+args[0],
-			map[string]any{"value_hash": TokenHash(plain)}, nil); err != nil {
+			map[string]any{"password": plain}, nil); err != nil {
 			return err
 		}
-		fmt.Printf("Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
+		if acctPassStdin {
+			fmt.Fprintln(cmd.OutOrStdout(), "密码已重置。")
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "Account:  %s\nPassword: %s\n（密码仅显示一次，请立即保存）\n", args[0], plain)
+		}
 		return nil
 	},
 }
 
-func generateToken() (string, error) {
+func generatePassword() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -200,7 +208,7 @@ func init() {
 	accountAddCmd.Flags().StringVar(&acctDur, "duration", "0", "时长，0 表示不过期")
 	accountAddCmd.Flags().StringVar(&acctSubdom, "subdomain", "", "固定子域")
 	accountAddCmd.Flags().StringVar(&acctExpiry, "expiry", "0", "有效期，0 表示永不过期")
-	accountSetPasswordCmd.Flags().StringVar(&acctNewPass, "password", "", "新密码明文（空则自动生成）")
+	accountSetPasswordCmd.Flags().BoolVar(&acctPassStdin, "password-stdin", false, "从标准输入接收新密码")
 
 	accountCmd.AddCommand(accountListCmd, accountAddCmd, accountRevokeCmd,
 		accountSetDurationCmd, accountSetSubdomainCmd, accountSetPortCmd, accountSetExpiryCmd,

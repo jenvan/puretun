@@ -1,24 +1,28 @@
 package admin
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"path/filepath"
 	"time"
 
-	"github.com/jenvan/puretun/internal/config"
+	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
+	"github.com/jenvan/puretun/internal/repository"
+	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
 	"github.com/jenvan/puretun/internal/util"
 )
 
 // Deps 汇总 handler 需要的运行时依赖。
 type Deps struct {
-	Registry   *session.Registry
-	ConfigPath string // YAML 配置文件路径（token CRUD 原子写）
-	GetConfig  func() *config.Config
-	SaveConfig func(*config.Config) error
-	CertMgr    *httpproxy.CertManager // 可为 nil（无 HTTPS）
-	CertConf   func() []httpproxy.CertConfig
+	Registry *session.Registry
+	Service  *service.Service
+	CertMgr  *httpproxy.CertManager // 可为 nil（无 HTTPS）
+	CertConf func() []httpproxy.CertConfig
 }
 
 // NewHandler 注册所有 admin 路由到 mux 并返回。
@@ -81,105 +85,131 @@ func NewHandler(deps Deps) http.Handler {
 		respondJSON(w, http.StatusOK, map[string]any{"expires_at": expires})
 	})
 
-	// --- Tokens ---
-	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, _ *http.Request) {
-		respondJSON(w, http.StatusOK, deps.GetConfig().Accounts)
+	// 用户与设置均通过 service 操作数据库。
+	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, r *http.Request) {
+		users, err := deps.Service.Users(r.Context())
+		if writeError(w, err) {
+			return
+		}
+		respondJSON(w, http.StatusOK, users)
 	})
 	mux.HandleFunc("POST /api/accounts", func(w http.ResponseWriter, r *http.Request) {
-		var t config.AccountEntry
-		if !decodeJSON(w, r, &t) {
+		var req struct {
+			model.User
+			Password      string
+			InheritExpiry bool
+		}
+		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if t.ValueHash == "" {
-			http.Error(w, "value_hash required", http.StatusBadRequest)
+		req.Role = "user"
+		if writeError(w, deps.Service.CreateUser(r.Context(), req.User, req.Password, req.InheritExpiry)) {
 			return
 		}
-		if t.CreatedAt.IsZero() {
-			t.CreatedAt = time.Now()
-		}
-		withConfig(w, deps, func(cfg *config.Config) {
-			if t.Expiry == 0 {
-				t.Expiry = cfg.AccountDefaults.DefaultExpiry
-			}
-			for i := range cfg.Accounts {
-				if cfg.Accounts[i].Account == t.Account {
-					cfg.Accounts[i] = t // 同名覆盖（重置密码）
-					return
-				}
-			}
-			cfg.Accounts = append(cfg.Accounts, t)
-		})
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("DELETE /api/accounts/{account}", func(w http.ResponseWriter, r *http.Request) {
-		account := r.PathValue("account")
-		withConfig(w, deps, func(cfg *config.Config) {
-			accounts := cfg.Accounts[:0]
-			for _, t := range cfg.Accounts {
-				if t.Account != account {
-					accounts = append(accounts, t)
-				}
-			}
-			cfg.Accounts = accounts
-		})
-		for _, s := range deps.Registry.Snapshot() {
-			if s.Token == account {
-				deps.Registry.Kick(s.ID)
+		name := r.PathValue("account")
+		if writeError(w, deps.Service.DeleteUser(r.Context(), name)) {
+			return
+		}
+		for _, session := range deps.Registry.Snapshot() {
+			if session.Token == name {
+				deps.Registry.Kick(session.ID)
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("PATCH /api/accounts/{account}", func(w http.ResponseWriter, r *http.Request) {
-		account := r.PathValue("account")
+		name := r.PathValue("account")
 		var patch struct {
 			Duration       *string `json:"duration"`
 			Enabled        *bool   `json:"enabled"`
 			FixedSubdomain *string `json:"fixed_subdomain"`
 			AllowedPorts   []int   `json:"allowed_ports"`
 			Expiry         *string `json:"expiry"`
-			ValueHash      *string `json:"value_hash"`
+			Password       *string `json:"password"`
 		}
 		if !decodeJSON(w, r, &patch) {
 			return
 		}
-		withConfig(w, deps, func(cfg *config.Config) {
-			for i := range cfg.Accounts {
-				if cfg.Accounts[i].Account != account {
-					continue
+		update := func(u *model.User) error {
+			if patch.Duration != nil {
+				d, err := util.ParseDuration(*patch.Duration)
+				if err != nil {
+					return service.ErrInvalid
 				}
-				if patch.Duration != nil {
-					d, err := util.ParseDuration(*patch.Duration)
-					if err == nil {
-						cfg.Accounts[i].Duration = d
-					}
-				}
-				if patch.Enabled != nil {
-					cfg.Accounts[i].Enabled = patch.Enabled
-				}
-				if patch.FixedSubdomain != nil {
-					cfg.Accounts[i].FixedSubdomain = *patch.FixedSubdomain
-				}
-				if patch.AllowedPorts != nil {
-					cfg.Accounts[i].AllowedPorts = patch.AllowedPorts
-				}
-				if patch.Expiry != nil {
-					d, err := util.ParseDuration(*patch.Expiry)
-					if err != nil && *patch.Expiry != "0" {
-						http.Error(w, "invalid expiry duration", http.StatusBadRequest)
-						return
-					}
-					cfg.Accounts[i].Expiry = d
-				}
-				if patch.ValueHash != nil {
-					if *patch.ValueHash == "" {
-						http.Error(w, "value_hash required", http.StatusBadRequest)
-						return
-					}
-					cfg.Accounts[i].ValueHash = *patch.ValueHash
-				}
-				return
+				u.Duration = d
 			}
-			http.Error(w, "not found", http.StatusNotFound)
-		})
+			if patch.Expiry != nil {
+				d, err := util.ParseDuration(*patch.Expiry)
+				if err != nil {
+					return service.ErrInvalid
+				}
+				u.Expiry = d
+			}
+			if patch.Enabled != nil {
+				u.Enabled = patch.Enabled
+			}
+			if patch.FixedSubdomain != nil {
+				u.FixedSubdomain = *patch.FixedSubdomain
+			}
+			if patch.AllowedPorts != nil {
+				u.AllowedPorts = patch.AllowedPorts
+			}
+			return nil
+		}
+		if writeError(w, deps.Service.EditUser(r.Context(), name, update, patch.Password)) {
+			return
+		}
+		if deps.Service.ActiveUser(r.Context(), name) == nil {
+			for _, s := range deps.Registry.Snapshot() {
+				if s.Token == name {
+					deps.Registry.Kick(s.ID)
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		view, err := deps.Service.Settings(r.Context())
+		if !writeError(w, err) {
+			respondJSON(w, http.StatusOK, view)
+		}
+	})
+	mux.HandleFunc("PATCH /api/settings/{key}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Revision *int64
+			Value    *string
+			Unset    bool
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.Revision == nil || req.Unset == (req.Value != nil) {
+			writeError(w, service.ErrInvalid)
+			return
+		}
+		view, err := deps.Service.UpdateSetting(r.Context(), *req.Revision, r.PathValue("key"), req.Value)
+		if !writeError(w, err) {
+			respondJSON(w, http.StatusOK, view)
+		}
+	})
+
+	mux.HandleFunc("POST /api/database/backup", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Path string }
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if !filepath.IsAbs(req.Path) {
+			writeError(w, service.ErrInvalid)
+			return
+		}
+		if err := deps.Service.Backup(r.Context(), req.Path); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// --- Stats ---
@@ -228,13 +258,20 @@ func NewHandler(deps Deps) http.Handler {
 	return mux
 }
 
-// withConfig 读取当前 config、应用 mutator、保存，失败时返回 500。
-func withConfig(w http.ResponseWriter, deps Deps, mutate func(*config.Config)) {
-	cfg := deps.GetConfig()
-	mutate(cfg)
-	if err := deps.SaveConfig(cfg); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+func writeError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, service.ErrInvalid):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, sql.ErrNoRows):
+		http.Error(w, "not found", http.StatusNotFound)
+	case errors.Is(err, repository.ErrConflict):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		http.Error(w, "业务存储操作失败", http.StatusInternalServerError)
 	}
+	return true
 }
 
 // sessionView 是对外暴露的 Session JSON 视图。
@@ -290,8 +327,10 @@ func respondJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF) {
+		http.Error(w, "请求必须是单个有效 JSON 对象", http.StatusBadRequest)
 		return false
 	}
 	return true

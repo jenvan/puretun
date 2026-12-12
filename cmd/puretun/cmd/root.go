@@ -16,7 +16,10 @@ var rootCmd = &cobra.Command{
 	Short: "PureTun - 零客户端 SSH 内网穿透服务",
 }
 
-func Execute() error {
+var defaultConfig []byte
+
+func Execute(template []byte) error {
+	defaultConfig = template
 	return rootCmd.Execute()
 }
 

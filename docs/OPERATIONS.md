@@ -1,448 +1,75 @@
 # PureTun 操作手册
 
-> 本手册对应当前 M0–M8 实现，包括现有 YAML、CLI 参数和认证行为。Web、SQLite 与多用户升级按 [PRD](PRD.md)、[TAD](TAD.md) 和 [编码计划](CODING_PLAN.md) 分阶段开发，届时逐项更新操作步骤。开发任务按 [编码计划的交接约定](CODING_PLAN.md#4-开发交接与任务指派) 指派，目标配置与认证行为以 PRD/TAD 为准。
+本文对应 M9 已实现行为。Web、TOTP、SSH 公钥及持久映射尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
-本手册面向**运维 / 使用者**，覆盖 PureTun 的部署、配置、CLI 子命令与客户端使用。面向开发的架构细节见 `TAD.md`，需求清单见 `PRD.md`。
+## 1. 启动与升级
 
-## 目录
+按 [README](../README.md) 构建并启动。`puretun init [path]` 默认生成工作目录下的 `config.yaml`，已有文件备份为 `config.yaml.bak.<timestamp>`。默认监听 SSH `:42222`、HTTP `:80`、HTTPS `:443` 和管理 socket `/tmp/puretun.sock`；显式设置 `listen.https: ''` 可关闭独立 HTTPS 监听。默认 DB 和 SSH host key 位于工作目录，建议部署在权限受控的持久目录。
 
-1. [快速开始](#1-快速开始)
-2. [配置文件](#2-配置文件)
-3. [CLI 子命令总览](#3-cli-子命令总览)
-4. [serve（启动服务端）](#4-serve启动服务端)
-5. [init（生成默认配置）](#5-init生成默认配置)
-6. [account（账号管理）](#6-account账号管理)
-7. [session（会话管理）](#7-session会话管理)
-8. [cert（证书管理）](#8-cert证书管理)
-9. [stats（统计）](#9-stats统计)
-10. [version](#10-version)
-11. [客户端使用（OpenSSH）](#11-客户端使用openssh)
-12. [全局 flag](#12-全局-flag)
+`APP_SECRET_KEY` 必须为 32 个随机字节的标准 Base64，使用 `puretun generate-key` 生成，初次部署后保持不变。无密钥或密钥与已有数据库不匹配时拒绝启动。初始化空库后，通过本机 Unix socket 创建账号，空库不会进入开放模式。
 
----
+M9 不读取旧 YAML 账号及旧管理 API 配置，也不接受旧监听、日志级别或端口池覆盖 flag。可用 `init` 生成启动文件，按需重配环境变量、通过 `account add` 重建账号及凭据。要保留 SSH 服务端身份，可令 `PURETUN_HOST_KEY` 指向现有私钥。
 
-## 1. 快速开始
+## 2. 配置与生效
+
+完整层级及基础设施白名单见 [TAD §3](TAD.md#3-配置分层与生效)，默认值及环境变量分别见[模板](../cmd/puretun/config.default.yaml)和[示例](../.env.example)。`serve -c <path>` 仅替换工作目录 `config.yaml`，不改变 `.env` 或数据路径的相对基准。`.env` 每行 `KEY=VALUE`，支持整行注释、单引号和双引号，不执行 shell 展开。环境变量的非字符串值使用 YAML 值，如 `false`、`0`、`[40000, 42222]`。
+
+管理命令均通过 Unix socket 鉴权；自定义监听路径时，在客户端传 `--socket /path/to/puretun.sock`。socket 模式为 `0600`，使用服务账号或受信任运维本机身份操作。
 
 ```bash
-# 1) 启动服务端（无配置文件 → 开放模式，任意账号密码可登录）
-./bin/puretun serve
-
-# 2) 生成默认配置文件（推荐先 init）
-./bin/puretun init /tmp/puretun.yaml
-
-# 3) 创建账号（密码自动生成，仅显示一次）
-./bin/puretun account add alice --duration 4h --expiry 720h
-# Account:  alice
-# Password: kJ8h2XqL...（仅显示一次）
-
-# 4) 客户端建立 HTTP 隧道
-ssh -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
+puretun settings show
+printf '0\n' | puretun settings set session.default_duration 0
+puretun settings unset session.default_duration 1
 ```
 
-## 2. 配置文件
+`set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-### 2.1 加载优先级
+- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。
+- 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
+- 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
+- `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
 
-1. `serve` 的 `-c/--config` 显式指定；
-2. 未指定 → 二进制文件所在目录下的 `puretun.yaml`；
-3. 仍不存在 → `/tmp/puretun.yaml`；
-4. 以上均不存在 → 使用内置默认值（开放模式）。
-
-> 优先级：`serve` CLI flag > YAML 配置 > 内置默认值。
-
-### 2.2 配置字段
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `listen.ssh` | string | `:42222` | SSH 监听地址 |
-| `listen.http` | string | `:80` | HTTP 反向代理监听地址 |
-| `listen.https` | string | `:443` | HTTPS 反向代理监听地址 |
-| `listen.admin_socket` | string | `/tmp/puretun.sock` | 管理 Unix socket 路径 |
-| `host_key` | string | `/tmp/puretun_host_ed25519` | SSH 主机私钥路径（首次启动自动生成） |
-| `domain.root` | string | `tunnel.example.com` | HTTP 隧道根域名 |
-| `domain.subdomain_length` | int | 6 | 随机子域名长度（4~16） |
-| `tcp_pool.range` | [int, int] | `[40000, 42222]` | TCP 隧道端口池区间 |
-| `tcp_pool.exclude` | []int | `[]` | 自动分配时排除的端口 |
-| `tls.certs[].cert` / `.key` | string | - | TLS 证书 / 私钥路径（SNI 多证） |
-| `session.default_duration` | duration | `2h` | 会话默认时长，`0` 不过期 |
-| `ratelimit.enabled` | bool | `true` | 鉴权频控开关 |
-| `ratelimit.window` | duration | `1m` | 频控滑动窗口 |
-| `ratelimit.max_attempts` | int | `10` | 窗口内最大尝试次数 |
-| `ratelimit.ban_duration` | duration | `5m` | 超限封禁时长 |
-| `egress.enabled` | bool | `true` | `ssh -D` SOCKS 出站代理开关 |
-| `egress.dial_timeout` | duration | `10s` | 出站拨号超时 |
-| `egress.deny_cidrs` | []string | `[]` | 拒绝访问的目标 CIDR，空 = 不限制 |
-| `admin.http_enabled` | bool | `false` | HTTP 管理 API 开关（默认关闭） |
-| `admin.http_listen` | string | - | HTTP 管理 API 监听地址 |
-| `admin.admin_token_hash` | string | `""` | 管理 token 的 sha256 hex |
-| `admin.ip_allowlist` | []string | - | 管理 API 来源 IP 白名单 |
-| `account_defaults.default_expiry` | duration | `0s` | 新建账号默认有效期，`0` 永不过期 |
-| `accounts` | []AccountEntry | - | 账号列表（空 = 开放模式） |
-
-### 2.3 账号条目字段（`accounts[*]`）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `account` | string | SSH 登录用户名（唯一） |
-| `value_hash` | string | `sha256(明文密码)` hex（落盘只存 hash） |
-| `enabled` | bool | 是否启用（缺省 true） |
-| `duration` | duration | 单次连接时长，`0` 不过期 |
-| `fixed_subdomain` | string | 固定子域名（空则随机） |
-| `allowed_ports` | []int | 允许的 TCP 端口，空 = 仅 `BindPort=0` 随机 |
-| `expiry` | duration | 账号有效期（相对 `created_at`），`0` 永不过期 |
-| `note` | string | 备注 |
-| `created_at` | time | 创建时间 |
-
-### 2.4 完整示例
-
-```yaml
-listen:
-  ssh: ":42222"
-  http: ":80"
-  https: ":443"
-  admin_socket: "/run/puretun/puretun.sock"
-
-host_key: "/etc/puretun/host_ed25519"
-
-domain:
-  root: "tunnel.example.com"
-  subdomain_length: 7
-
-tcp_pool:
-  range: [40000, 42222]
-  exclude: []
-
-tls:
-  certs:
-    - cert: "/etc/puretun/wildcard.pem"
-      key:  "/etc/puretun/wildcard.key"
-
-session:
-  default_duration: 2h
-
-ratelimit:
-  enabled: true
-  window: 1m
-  max_attempts: 10
-  ban_duration: 5m
-
-egress:
-  enabled: true
-  dial_timeout: 10s
-  deny_cidrs: []   # 例 ["10.0.0.0/8"] 防 SSRF
-
-admin:
-  http_enabled: false
-  http_listen: "127.0.0.1:40000"
-  admin_token_hash: ""
-  ip_allowlist: ["127.0.0.1/32"]
-
-account_defaults:
-  default_expiry: 0s
-
-accounts:
-  - account: "alice"
-    value_hash: "<sha256-hex>"
-    enabled: true
-    duration: 4h
-    fixed_subdomain: "alice"
-    allowed_ports: []
-    expiry: 720h
-    note: "Alice 演示"
-    created_at: 2026-08-22T10:00:00+08:00
-```
-
-## 3. CLI 子命令总览
-
-```
-puretun
-├── serve            # 启动服务端
-├── init [path]      # 生成默认配置
-├── version          # 打印版本
-├── account          # 账号管理
-│   ├── list
-│   ├── add <account>
-│   ├── revoke <account>
-│   ├── set-duration <account> <duration|0>
-│   ├── set-subdomain <account> <subdomain>
-│   ├── set-port <account> [port...]
-│   ├── set-expiry <account> <duration|0>
-│   └── set-password <account> [--password <明文>]
-├── session          # 会话管理
-│   ├── list
-│   ├── show <id>
-│   ├── kick <id>
-│   ├── extend <id> <duration>
-│   └── shrink <id> <duration>
-├── cert
-│   └── reload
-└── stats
-```
-
-## 4. serve（启动服务端）
+## 3. 备份、恢复与轮换
 
 ```bash
-puretun serve [flags]
+puretun db backup /受保护目录/puretun.snapshot.db
+# 停止服务后，在原工作目录使用相同配置和密钥恢复：
+puretun db restore /受保护目录/puretun.snapshot.db
 ```
 
-| flag | 说明 | 覆盖的 YAML |
-|------|------|-------------|
-| `-c, --config` | 配置文件路径（默认自动发现，见 2.1） | - |
-| `--ssh-listen` | SSH 监听 | `listen.ssh` |
-| `--http-listen` | HTTP 监听 | `listen.http` |
-| `--https-listen` | HTTPS 监听 | `listen.https` |
-| `--tcp-port-min` | TCP 端口池下限 | `tcp_pool.range[0]` |
-| `--tcp-port-max` | TCP 端口池上限 | `tcp_pool.range[1]` |
-| `--root-domain` | 根域名 | `domain.root` |
-| `--admin-socket` | admin Unix socket 路径 | `listen.admin_socket` |
-| `--log-level` | `debug\|info\|warn\|error` | - |
+备份命令由服务进程执行，目标目录必须已存在且允许服务账号写入，目标文件不能已存在。快照包含 WAL 已提交数据。数据库、对应 `APP_SECRET_KEY` 和 SSH host key 分开备份，不要复制正在运行的单个 SQLite 主文件。恢复会替换目标库；命令持有离线锁，先校验快照完整性、迁移记录和密钥，失败不替换目标数据。
+
+轮换前备份数据库并保留旧密钥，停止服务。将新密钥作为一行标准输入交给 `puretun db rotate-key`，命令用当前启动配置中的旧密钥验证安装记录，并事务化重加密。成功后用新密钥启动；历史备份使用各自对应的旧密钥。不要把密钥放进命令行参数。
+
+## 4. 账号、连接与统计
+
+| 命令 | 行为 |
+|---|---|
+| `account list` | 列出账号，不输出密码或散列 |
+| `account add <account> [--duration 4h] [--expiry 720h] [--subdomain alice] [--note ...]` | 新增或覆盖账密，生成随机密码并只输出一次 |
+| `account revoke <account>` | 删除账号并关闭其在线连接 |
+| `account set-duration <account> <duration>` | 设置新连接时长；M9 保留 `0` 使用全局时长的行为 |
+| `account set-expiry <account> <duration>` | 设置从创建时间计的有效期，`0` 为不限；创建时未指定则继承默认值 |
+| `account set-subdomain <account> <label>` | 设置账号固定子域，M10 转移到映射域模型 |
+| `account set-port <account> [port...]` | 设置允许显式使用的 TCP 端口；省略端口清空列表 |
+| `account set-password <account> [--password-stdin]` | 重置密码；默认随机生成并输出一次，标准输入方式不回显 |
+| `session list/show/kick/extend/shrink` | 列出、查看、踢出、续期或缩短在线 SSH 连接 |
+| `stats` | 统计在线连接与按账号聚合的流量 |
+| `version` | 显示版本与构建时间 |
+
+密码以 Argon2id 散列保存。重置密码影响新登录；可通过 `session kick` 关闭已有连接。自定义密码长度为 12–1024 字节。
+
+## 5. OpenSSH 用法
 
 ```bash
-# 示例
-./bin/puretun serve -c /etc/puretun/config.yaml --ssh-listen :2222 --log-level debug
+ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
+ssh -T -p 42222 -R https:0:localhost:3000 alice@tunnel.example.com
+ssh -T -p 42222 -R tcp:0:localhost:5432 alice@tunnel.example.com
 ```
 
-## 5. init（生成默认配置）
+`-T` 保留隧道分配回显；`-N` 只建隧道，不开启 session channel。服务端拒绝 PTY 和 `exec`。当前每个账号同时允许一条 SSH 连接，其下可建立多个 `-R` 转发。固定端口走账号允许列表。M9 的出站 `ssh -D` 默认关闭，仍只提供现有全局开关和 CIDR 控制，后续阶段引入按用户授权。
 
-```bash
-puretun init [path]
-```
+## 6. 部署
 
-- 默认路径 `configs/puretun.yaml`（若存在则备份为 `<path>.bak.<timestamp>`）。
-- 生成配置中 `ratelimit.enabled` 与 `egress.enabled` 均为 `true`。
-
-## 6. account（账号管理）
-
-### 6.1 list
-
-```bash
-puretun account list
-```
-
-列出所有账号（不含密码 hash 明文，仅账号属性）。
-
-### 6.2 add
-
-```bash
-puretun account add <account> [--duration 2h] [--expiry 720h] [--subdomain alice] [--note "..."]
-```
-
-自动生成随机密码，落盘只存 `sha256`，**明文仅打印一次**。
-
-| flag | 默认 | 说明 |
-|------|------|------|
-| `--duration` | `0` | 单次连接时长，`0` 不过期 |
-| `--expiry` | `0` | 账号有效期，`0` 永不过期 |
-| `--subdomain` | `""` | 固定子域名 |
-| `--note` | `""` | 备注 |
-
-> 同名账号再次 `add` 会**覆盖并重置密码**。
-
-### 6.3 revoke
-
-```bash
-puretun account revoke <account>
-```
-
-删除账号，并立即踢掉该账号所有在线会话。
-
-### 6.4 set-duration
-
-```bash
-puretun account set-duration <account> <duration|0>
-```
-
-设置账号单次连接时长（仅影响后续新建连接）。
-
-### 6.5 set-subdomain
-
-```bash
-puretun account set-subdomain <account> <subdomain>
-```
-
-设置账号固定子域名。
-
-### 6.6 set-port
-
-```bash
-puretun account set-port <account> [port...]
-```
-
-设置账号允许的 TCP 端口列表；不传端口则清空（回到仅 `BindPort=0` 随机）。
-
-### 6.7 set-expiry
-
-```bash
-puretun account set-expiry <account> <duration|0>
-```
-
-设置账号有效期（`0` 永不过期）。
-
-### 6.8 set-password
-
-```bash
-puretun account set-password <account> [--password <明文>]
-```
-
-重置账号密码。
-
-| flag | 说明 |
-|------|------|
-| `--password` | 新密码明文；省略则自动生成并打印一次 |
-
-```bash
-# 自动生成
-./bin/puretun account set-password alice
-# Account:  alice
-# Password: aB3...（仅显示一次）
-
-# 指定明文
-./bin/puretun account set-password alice --password 'MyStr0ng!Pass'
-```
-
-> 修改密码不影响该账号已有的在线连接（连接建立后不再校验密码变更）；新连接使用新密码。
-
-## 7. session（会话管理）
-
-操作单位为 `ConnSession`（一条 SSH 连接）。
-
-### 7.1 list
-
-```bash
-puretun session list
-```
-
-列出在线会话（ID / token / remote / 起止时间 / 隧道数）。
-
-### 7.2 show
-
-```bash
-puretun session show <id>
-```
-
-查看会话详情，含其所有隧道（`http` / `tcp` / `egress`）与流量统计。
-
-### 7.3 kick
-
-```bash
-puretun session kick <id>
-```
-
-强制断开会话。
-
-### 7.4 extend / shrink
-
-```bash
-puretun session extend <id> <duration>
-puretun session shrink <id> <duration>
-```
-
-延长 / 缩短会话剩余时长。
-
-## 8. cert（证书管理）
-
-### 8.1 reload
-
-```bash
-puretun cert reload
-```
-
-按当前配置文件 `tls.certs` 列表热加载证书，不中断已有连接。
-
-## 9. stats（统计）
-
-```bash
-puretun stats
-```
-
-输出 JSON：`active_sessions` 与按账号聚合的 `tokens`（含 `bytes_in` / `bytes_out`，其中 egress 出站流量计入对应账号）。
-
-## 10. version
-
-```bash
-puretun version
-# puretun dev (built unknown)
-```
-
-## 11. 客户端使用（OpenSSH）
-
-零客户端：所有能力都用系统自带 `ssh` 表达。
-
-### 11.1 HTTP 隧道（反向代理）
-
-```bash
-ssh -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
-# 终端输出：HTTP tunnel: http://<随机子域>.tunnel.example.com
-```
-
-HTTPS 同理：
-
-```bash
-ssh -R https:0:localhost:3000 alice@tunnel.example.com -p 42222
-```
-
-### 11.2 TCP 隧道
-
-```bash
-ssh -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
-# 终端输出：TCP tunnel: tunnel.example.com:<分配端口>
-```
-
-指定端口（须在账号 `allowed_ports` 内）：
-
-```bash
-ssh -R tcp:15432:localhost:5432 alice@tunnel.example.com -p 42222
-```
-
-### 11.3 同一连接多隧道
-
-```bash
-ssh -R http:0:localhost:3000 -R tcp:0:localhost:5432 alice@tunnel.example.com -p 42222
-```
-
-### 11.4 SOCKS 出站代理（动态转发 `-D`）
-
-```bash
-ssh -D 1080 alice@tunnel.example.com -p 42222
-```
-
-之后让本地应用走 `socks5://127.0.0.1:1080`，通过服务器出口 IP 访问网络。
-
-### 11.5 无交互 / 后台运行
-
-```bash
-# 纯隧道模式（-N，不申请 session channel，最省资源）
-sshpass -p "$PASSWORD" ssh -N -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
-
-# 需要看到子域名回显：保留 session channel 但不申请 pty
-sshpass -p "$PASSWORD" ssh -T -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
-```
-
-`~/.ssh/config` 示例：
-
-```
-Host tunnel
-  HostName tunnel.example.com
-  Port 42222
-  User alice
-  RequestTTY no
-```
-
-### 11.6 退出
-
-无 pty 分配，`Ctrl+C` 直达 ssh 进程；或直接断开连接，服务端自动释放该连接的所有隧道。
-
-> 服务端拒绝 `pty-req` / `exec`：
-> - 交互终端下会提示 `PTY allocation request failed on channel 0`，属预期，隧道不受影响；加 `-T` / `-N` 可消除。
-> - 显式 `-t` / `-tt` 会因 pty 申请失败被客户端视为致命错误而直接退出（OpenSSH 行为），请改用 `-T` 或 `-N`。
-> - `ssh host <命令>` 会因 `exec` 被拒立即退出。
-
-## 12. 全局 flag
-
-| flag | 默认 | 说明 |
-|------|------|------|
-| `--socket` | `/tmp/puretun.sock` | admin Unix socket 路径（适用于 `account` / `session` / `cert` / `stats`） |
-
-```bash
-./bin/puretun --socket /run/puretun/puretun.sock account list
-```
+- Docker Compose 先在 `.env` 或进程环境配置 `APP_SECRET_KEY`，再执行 `docker compose up -d --build`。示例发布 SSH `42222` 和 HTTP `8080`；公网部署由独立入口提供 TLS，按需发布分配给 TCP 隧道的端口。数据卷保留数据库、SSH host key 和管理 socket。容器内管理可用 `docker compose exec puretun /puretun --socket /data/puretun.sock account list`。
+- [systemd 单元](../deploy/puretun.service)在 `/var/lib/puretun` 运行，可从 `/etc/puretun/puretun.env` 注入基础配置。部署时保护密钥文件，只给服务账号相应数据目录和证书读取权限。

@@ -6,19 +6,25 @@ After=network.target
 Type=simple
 User=puretun
 Group=puretun
+StateDirectory=puretun
+StateDirectoryMode=0700
 RuntimeDirectory=puretun
-RuntimeDirectoryMode=0755
-ExecStart=/usr/local/bin/puretun serve -c /etc/puretun/config.yaml \
-  --admin-socket /run/puretun/puretun.sock --log-level info
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/puretun
+Environment=PURETUN_LISTEN_ADMIN_SOCKET=/run/puretun/puretun.sock
+EnvironmentFile=-/etc/puretun/puretun.env
+# 如需在工作目录之外使用 YAML，可在覆盖单元给 serve 加 `-c`。
+ExecStart=/usr/local/bin/puretun serve
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65536
+UMask=0077
 
-# 隔离
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/run/puretun /var/lib/puretun /etc/puretun
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

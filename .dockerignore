@@ -1,0 +1,8 @@
+.git
+bin
+.env
+config.yaml
+config.yaml.bak.*
+puretun.db*
+puretun_host_ed25519
+web
