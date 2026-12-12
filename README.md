@@ -52,6 +52,9 @@ ssh -D 1080 alice@tunnel.example.com -p 42222
 # 之后让任意支持 SOCKS5 的应用走 socks5://127.0.0.1:1080
 
 # 退出：Ctrl+C 即可（无 pty 分配，SIGINT 直达 ssh 进程）
+# 注：服务端拒绝 pty-req / exec：交互终端会提示 "PTY allocation request failed on channel 0"
+#     （隧道不受影响）；显式 -t/-tt 会因 pty 失败直接退出，请用 -T（保留回显）或 -N（纯隧道）；
+#     `ssh <命令>` 会因 exec 被拒立即退出。
 ```
 
 ## 安装

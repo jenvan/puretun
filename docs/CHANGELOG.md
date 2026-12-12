@@ -2,6 +2,44 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复。格式：`## [YYYY-MM-DD] 简述`，下方写动机与影响面。文档 / 配置类微调可豁免。
 
+## [2026-12-12] session 请求按拒绝语义落地：pty-req / exec 拒绝，仅接受空 shell
+
+### 动机
+
+PRD §4、TAD §4.1/§8、CODING_PLAN M2 都声明"拒绝交互式请求"，但 `internal/sshd` 实际对所有 session 请求一律 `Reply(true)`（包含 `pty-req` / `exec` / `shell`），文档与行为不符；开发期直接按"拒绝"语义落地，不保留旧行为。
+
+### 变更清单
+
+- **Change：`serveSessionRequests`**：从 `serveChannels` 中抽出 session 请求处理，只有 `shell` 回成功（不提供 I/O，仅让 `ssh -R` 客户端保持连接并接收 stderr 回显，R-21），`pty-req` / `exec` 等一律拒绝。
+- **Change：测试**：新增 `TestSessionRequestPolicy`，断言 `pty-req` / `exec` 被拒绝、`shell` 被接受。
+- **Docs**：PRD（R-21、§4 非功能需求）、TAD（§4.1 第 6 条、§8 安全边界）、CODING_PLAN（M2）、OPERATIONS（`-T` 建议与提示说明）、README、AGENTS.md（实现约束）同步。
+
+### 影响面
+
+- `internal/sshd/handle.go`：新增 `serveSessionRequests`，`serveChannels` 改为调用它。
+- `internal/sshd/doc.go`、`internal/sshd/sshd_test.go`。
+- 行为变化：`ssh host <命令>` 收到 `exec request failed on channel 0` 并退出；交互终端（默认 `REQUEST_TTY_AUTO`）提示 `PTY allocation request failed on channel 0` 但隧道不受影响；显式 `-t` / `-tt` 会让客户端把 pty 失败视为致命错误并退出，需改用 `-T`（保留回显）或 `-N`（纯隧道）。
+- 文档：`docs/PRD.md`、`docs/TAD.md`、`docs/CODING_PLAN.md`、`docs/OPERATIONS.md`、`README.md`、`AGENTS.md`。
+
+## [2026-12-12] 规则文件 CLAUDE.md 整理并更名为 AGENTS.md
+
+### 动机
+
+`CLAUDE.md` 同时承载协作规则、架构蓝图、开发命令与目录结构，架构部分与 `docs/TAD.md` 大段重复且逐渐失真（端口默认值、`FixedPort` 等旧命名）；文件名也限制了其他编码 Agent（Codex / DSH）复用。
+
+### 变更清单
+
+- **Chore：`CLAUDE.md` → `AGENTS.md`**：重写为纯"工作规则"文档（速览 / 文档地图 / 更新决策 / 变更日志 / 开发命令 / 目录结构 / 实现约束 / 提交前检查），通用协作准则改为继承全局 `~/.agents/AGENTS.md`。
+- **Change：去重**：架构蓝图、数据结构、关键流程以链接指向 `docs/TAD.md`，仅保留 3 条子系统速览，避免双份正文分裂。
+- **Fix：纠正文档失真**：默认监听改为实际值（SSH `:42222`、TCP 池 `[40000, 42222]`），补充 `--root-domain` / `--admin-socket` flag，去掉不存在的"环境变量注入"，更新仓库结构树与依赖清单（Go 1.25、`log/slog`）。
+- **Fix：`docs/TAD.md`**：§10 默认值表更正为代码实际默认值并补齐两个 flag；加载流程去掉不存在的 env 步骤；§8 `FixedPort` 改为 `AllowedPorts`。
+- **Fix：`docs/CODING_PLAN.md`**：3 处"回写 `CLAUDE.md`"改为 `AGENTS.md`。
+
+### 影响面
+
+- `CLAUDE.md` → `AGENTS.md`（重命名 + 重写），`docs/TAD.md`（§8/§10），`docs/CODING_PLAN.md`。
+- 无代码与配置变更，运行行为不受影响。
+
 ## [2026-08-22] account 支持改密码 + 完整操作手册
 
 ### 动机

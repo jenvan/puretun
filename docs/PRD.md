@@ -22,7 +22,7 @@ PureTun（纯洞）是一个**零客户端**内网穿透服务。用户仅需系
 | R-04 | HTTP 子域分配 | 随机分配 6-8 位无歧义字符二级域名 |
 | R-05 | TCP 端口分配 | `BindPort=0` 走全局池随机（不受 AllowedPorts 约束）；`BindPort!=0` 必须在账号 `AllowedPorts` 列表内才接受 |
 | R-06 | HTTPS 证书 | 服务端 443 端口绑定 TLS 证书，**TLS 在服务端终止**，向客户端转发明文 HTTP；证书支持 SNI 多证 + 热加载 |
-| R-21 | 客户端回显 | 隧道建立后，分配的子域/端口信息在客户端终端可见（通过 session channel stderr 输出）；`-N` 模式下通过 `tcpip-forward` reply 中的端口号让 OpenSSH 打印 "Allocated port X" |
+| R-21 | 客户端回显 | 隧道建立后，分配的子域/端口信息在客户端终端可见（通过 session channel stderr 输出；服务端拒绝 `pty-req` / `exec`，仅接受空 `shell` 请求以保持连接）；`-N` 模式下通过 `tcpip-forward` reply 中的端口号让 OpenSSH 打印 "Allocated port X" |
 | R-19 | 固定子域 | 管理员可为指定账号预绑定固定二级域名，连接时优先使用 |
 | R-20 | 允许端口列表 | `AccountEntry.AllowedPorts []int` 支持账号绑定多个允许端口；客户端 `BindPort!=0` 必须在此列表内 |
 | R-22 | 监听参数可配 | `serve` 子命令支持通过 CLI flag 或 YAML 指定 sshd / http / https 监听端口及 TCP 端口范围；CLI 优先级高于配置文件 |
@@ -62,7 +62,7 @@ PureTun（纯洞）是一个**零客户端**内网穿透服务。用户仅需系
 ## 4. 非功能需求
 
 - 并发：每 SSH 连接 + 每外部连接各一个 goroutine，支持至少 1000 并发隧道。
-- 安全：拒绝 shell / exec 请求；账号独占连接防止横向串扰；空密码不绕过认证。
+- 安全：拒绝 `pty-req` / `exec` 等交互式请求（`shell` 请求仅回成功用于保持连接与回显，不提供 I/O）；账号独占连接防止横向串扰；空密码不绕过认证。
 - 可观测：结构化日志（启动、鉴权、隧道分配、连接断开）、按账号流量统计。
 - 部署：单二进制、无外部依赖、支持 systemd / Docker / 跨平台交叉编译（`make build-linux`）。
 - 易用：`puretun init` 一键生成默认配置；无配置文件可直接启动（开放模式）。

@@ -409,8 +409,11 @@ ssh -D 1080 alice@tunnel.example.com -p 42222
 ### 11.5 无交互 / 后台运行
 
 ```bash
-# 纯隧道模式（-N，不分配 shell）
+# 纯隧道模式（-N，不申请 session channel，最省资源）
 sshpass -p "$PASSWORD" ssh -N -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
+
+# 需要看到子域名回显：保留 session channel 但不申请 pty
+sshpass -p "$PASSWORD" ssh -T -R http:0:localhost:3000 alice@tunnel.example.com -p 42222
 ```
 
 `~/.ssh/config` 示例：
@@ -426,6 +429,11 @@ Host tunnel
 ### 11.6 退出
 
 无 pty 分配，`Ctrl+C` 直达 ssh 进程；或直接断开连接，服务端自动释放该连接的所有隧道。
+
+> 服务端拒绝 `pty-req` / `exec`：
+> - 交互终端下会提示 `PTY allocation request failed on channel 0`，属预期，隧道不受影响；加 `-T` / `-N` 可消除。
+> - 显式 `-t` / `-tt` 会因 pty 申请失败被客户端视为致命错误而直接退出（OpenSSH 行为），请改用 `-T` 或 `-N`。
+> - `ssh host <命令>` 会因 `exec` 被拒立即退出。
 
 ## 12. 全局 flag
 

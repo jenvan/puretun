@@ -6,7 +6,7 @@
 
 ## 里程碑 M0：项目骨架（半天）✓ 完成
 
-- `go mod init github.com/.../puretun`（路径在落地时决定并写回 `CLAUDE.md`）。
+- `go mod init github.com/.../puretun`（路径在落地时决定并写回 `AGENTS.md`）。
 - 建立目录树：`cmd/puretun`、`internal/{config,sshd,proxy/http,proxy/tcp,session,admin,util}`、`configs/`。
 - 引入基础依赖：`golang.org/x/crypto/ssh`、`gopkg.in/yaml.v3`、`github.com/spf13/cobra`、`log/slog`。
 - 编写最小 `main.go`，能识别 `serve` / `version` 子命令但不实际启动。
@@ -29,7 +29,7 @@
 
 - `internal/sshd`：实例化 `ssh.ServerConfig`，注册 `PasswordCallback` 校验 token。
 - **认证前置频控**：`PasswordCallback` 内首先调用 `ratelimit.Check(remoteIP)`，超限直接返回认证失败（R-23）。
-- 拒绝 `exec` / `shell` / `pty` 请求，但接受 session channel 用于 stderr 输出（R-21）。
+- 拒绝 `exec` / `pty-req` 请求；接受 session channel 与空 `shell` 用于 stderr 输出（R-21）。
 - 解析 `tcpip-forward` 全局请求，根据 `BindPort` 分流；当前仅打印日志，不分配资源。
 - token 独占检测：进入 `Registry.byToken` 前判断重复连接。
 - **验收**：用 `ssh -R` 连接成功，日志正确打印 token 与 BindPort 解析结果；重复 token 被拒绝；连续错误密码触发频控封禁。
@@ -80,7 +80,7 @@
 
 ## 时间汇总
 
-约 **11.5 工作日**（不含联调与文档润色）。建议每完成一个里程碑写一条 `docs/CHANGELOG.md` 并把外部依赖、目录变化回写到 `CLAUDE.md`。
+约 **11.5 工作日**（不含联调与文档润色）。建议每完成一个里程碑写一条 `docs/CHANGELOG.md` 并把外部依赖、目录变化回写到 `AGENTS.md`。
 
 ## 测试策略
 
@@ -101,5 +101,5 @@
 
 - 每个里程碑结束：
   - 更新 `docs/CHANGELOG.md` 一条。
-  - 把新增依赖 / 选型 / 目录变更回写 `CLAUDE.md`。
+  - 把新增依赖 / 选型 / 目录变更回写 `AGENTS.md`。
   - 接口或行为变化体现在 `docs/TAD.md`。

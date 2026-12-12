@@ -151,16 +151,7 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 		} else {
 			st.stderrMu.Unlock()
 		}
-		go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
-			for req := range reqs {
-				if req.WantReply {
-					// 接受 pty-req（避免 "PTY allocation request failed" 警告），
-					// 但不实际分配 pty。stdin 读 goroutine 监听 Ctrl+C。
-					_ = req.Reply(true, nil)
-				}
-			}
-			_ = ch.Close()
-		}(ch, reqs)
+		go st.serveSessionRequests(ch, reqs)
 		// 监听 stdin：Ctrl+C (0x03) 或 EOF 触发整个 SSH 连接关闭
 		go func(ch ssh.Channel) {
 			buf := make([]byte, 64)
@@ -178,6 +169,20 @@ func (st *connState) serveChannels(chans <-chan ssh.NewChannel) {
 			}
 		}(ch)
 	}
+}
+
+// serveSessionRequests 处理 session channel 上的请求。
+// PureTun 不提供交互式会话：pty-req / exec 等一律拒绝，只有 shell 请求回成功——
+// 让 `ssh -R`（不带 -N）客户端保持连接，并在 stderr 上接收隧道回显（R-21）。
+// shell 请求通过后不会分配任何 I/O，客户端也就不会出现可用的交互提示符。
+func (st *connState) serveSessionRequests(ch ssh.Channel, reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		if !req.WantReply {
+			continue
+		}
+		_ = req.Reply(req.Type == "shell", nil)
+	}
+	_ = ch.Close()
 }
 
 // handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道：

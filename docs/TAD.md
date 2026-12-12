@@ -99,7 +99,7 @@ type Registry struct {
    - 通过则记录账号上下文（通过 `Permissions.Extensions["puretun-account"]`）。
 4. **不注册** `KeyboardInteractiveCallback`，避免协议层探测。
 5. 连接握手完成后，通过 `AccountByName(account)` 查找账号配置（不再校验密码），创建 `ConnSession`，计算 `ExpiresAt = now + (account.Duration or globalDefault)`，启动 `time.AfterFunc` 关闭整条 sshConn。
-6. 拒绝该连接发起的 `exec` / `shell`，但**接受 `pty-req` 与 session channel 本身**（用于 stderr 回显，R-21）；监听 stdin 的 0x03/0x04 字节，触发整条连接关闭以支持 Ctrl+C / Ctrl+D。
+6. 拒绝该连接发起的 `pty-req` / `exec` 等交互式请求，但**接受 session channel 与空 `shell` 请求**（不提供 I/O，仅用于 stderr 回显并让客户端保持连接，R-21）；监听 stdin 的 0x03/0x04 字节，触发整条连接关闭以支持 Ctrl+C / Ctrl+D。
 
 ### 4.2 隧道建立（每个 tcpip-forward）
 
@@ -265,13 +265,13 @@ accounts:
 
 ## 8. 安全与边界
 
-- SSH 服务**接受 session channel**（用于 stderr 回显，R-21），但拒绝 `exec` / `shell` / `pty-req` 请求。
+- SSH 服务**接受 session channel**（用于 stderr 回显，R-21）：拒绝 `pty-req` / `exec`，`shell` 请求回成功但不提供终端与命令执行。交互终端下客户端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），可用 `ssh -T` / `-N` 规避；显式 `-t` / `-tt` 会因 pty 失败被客户端视为致命错误而退出。
 - **预鉴权防护**：握手超时（10s）、单 IP 并发握手数上限、全局 in-flight 连接上限，避免握手洪水耗尽。
 - **账号密码落盘存 hash**（sha256 hex，由 `puretun account add` 自动生成 24 字节随机明文 + 计算 hash），创建时由 CLI 打印一次明文，原文不入磁盘。
 - **管理面 token 与业务账号 完全隔离**：`admin.admin_token_hash` 独立配置；HTTP 管理 API 默认关闭，开启时强制 token + IP 白名单。
 - 管理 socket 默认 `0600`，仅本机访问。
 - 子域池避免易混淆字符（去掉 `0/o/1/l/I`）。
-- TCP 端口分配「随机 + 探测可用」，自动分配跳过 `listen.http/https` 端口与 `tcp_pool.exclude` 列表，账号 `FixedPort` 不受约束。
+- TCP 端口分配「随机 + 探测可用」，自动分配跳过 `listen.http/https` 端口与 `tcp_pool.exclude` 列表，账号 `AllowedPorts` 不受此约束（`BindPort=0` 始终走全局池随机）。
 
 ## 9. 鉴权频控
 
@@ -297,13 +297,15 @@ accounts:
 
 | flag | YAML key | 默认值 |
 |------|----------|--------|
-| `--ssh-listen` | `listen.ssh` | `:22` |
+| `--ssh-listen` | `listen.ssh` | `:42222` |
 | `--http-listen` | `listen.http` | `:80` |
 | `--https-listen` | `listen.https` | `:443` |
-| `--tcp-port-min` | `tcp_pool.range[0]` | `10000` |
-| `--tcp-port-max` | `tcp_pool.range[1]` | `20000` |
+| `--tcp-port-min` | `tcp_pool.range[0]` | `40000` |
+| `--tcp-port-max` | `tcp_pool.range[1]` | `42222` |
+| `--root-domain` | `domain.root` | `tunnel.com` |
+| `--admin-socket` | `listen.admin_socket` | `/tmp/puretun.sock` |
 
-`internal/config` 加载流程：load YAML → apply env → apply CLI flags → validate → freeze。
+`internal/config` 加载流程：load YAML（文件缺失则纯默认值）→ `ApplyDefaults` → apply CLI flags → `Validate`。
 
 ## 11. 风险与未决项
 

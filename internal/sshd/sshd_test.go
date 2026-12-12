@@ -492,3 +492,47 @@ func TestEchoForwardBeforeSession(t *testing.T) {
 		t.Fatalf("回显内容不符: %q", line)
 	}
 }
+
+// TestSessionRequestPolicy 校验 session channel 请求策略：
+// 只接受 shell（保持连接 + stderr 回显，R-21），pty-req / exec 等交互式请求一律拒绝。
+func TestSessionRequestPolicy(t *testing.T) {
+	h := newHarness(t, ratelimit.Config{})
+	h.addToken("policy", 0)
+	client, err := dialClient(t, h.addr, "policy")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+
+	ch, reqs, err := client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("open session channel: %v", err)
+	}
+	defer ch.Close()
+	go ssh.DiscardRequests(reqs)
+
+	ptyPayload := ssh.Marshal(struct {
+		Term                         string
+		Columns, Rows, Width, Height uint32
+		Modes                        string
+	}{Term: "xterm", Columns: 80, Rows: 24})
+
+	cases := []struct {
+		name    string
+		payload []byte
+		want    bool
+	}{
+		{"pty-req", ptyPayload, false},
+		{"exec", ssh.Marshal(struct{ Command string }{Command: "true"}), false},
+		{"shell", nil, true},
+	}
+	for _, tc := range cases {
+		ok, err := ch.SendRequest(tc.name, true, tc.payload)
+		if err != nil {
+			t.Fatalf("%s 发送失败: %v", tc.name, err)
+		}
+		if ok != tc.want {
+			t.Fatalf("%s 期望 accept=%v，实际 accept=%v", tc.name, tc.want, ok)
+		}
+	}
+}
