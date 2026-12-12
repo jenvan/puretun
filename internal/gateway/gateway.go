@@ -55,5 +55,6 @@ func backendPath(p string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/") ||
 		p == "/ws" || strings.HasPrefix(p, "/ws/") ||
 		p == "/webhooks" || strings.HasPrefix(p, "/webhooks/") ||
+		p == "/authorize" ||
 		p == "/health"
 }

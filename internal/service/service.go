@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -37,6 +39,7 @@ var (
 	ErrTOTPInvalid        = errors.New("验证码无效或已使用")
 	ErrTOTPEnabled        = errors.New("已启用两步验证，请先关闭再重新绑定")
 	ErrTOTPNotEnabled     = errors.New("尚未启用两步验证")
+	ErrGatewayCodeInvalid = errors.New("授权码无效、已使用或已过期")
 )
 
 var cryptoRandRead = rand.Read
@@ -64,6 +67,9 @@ type Runtime interface {
 	AdoptMapping(bindingID string, m model.Mapping) error
 	BindingView(id string) (session.BindingView, bool)
 	MappingOnline(mappingID string) bool
+	SetMappingAnonymous(mappingID string, anonymous bool) bool
+	BindingStats(mappingID string) (online bool, bytesIn, bytesOut int64)
+	MappingBinding(mappingID string) (session.BindingView, bool)
 }
 
 // VerifyKey 不写入数据库，供离线恢复核对。
@@ -868,6 +874,9 @@ func (s *Service) UpdateMapping(ctx context.Context, id, username string, patch 
 		if normalized.Enabled != original.Enabled {
 			s.runtime.SetMappingEnabled(id, normalized.Enabled)
 		}
+		if normalized.Anonymous != original.Anonymous {
+			s.runtime.SetMappingAnonymous(id, normalized.Anonymous)
+		}
 	}
 	return result, nil
 }
@@ -1431,4 +1440,153 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// GatewayTTL 返回子域网关会话有效期。
+func (s *Service) GatewayTTL() time.Duration { return s.webConfigLocked().GatewayTTL }
+
+// MappingStats 返回映射在线状态与绑定累计流量。
+func (s *Service) MappingStats(mappingID string) (online bool, bytesIn, bytesOut int64) {
+	if s.runtime == nil {
+		return false, 0, 0
+	}
+	return s.runtime.BindingStats(mappingID)
+}
+
+// MappingBinding 返回映射当前在线绑定。
+func (s *Service) MappingBinding(mappingID string) (session.BindingView, bool) {
+	if s.runtime == nil {
+		return session.BindingView{}, false
+	}
+	return s.runtime.MappingBinding(mappingID)
+}
+
+// MappingBySubdomain 供 HTTP 网关按 Host 查找映射。
+func (s *Service) MappingBySubdomain(ctx context.Context, sub string) (model.Mapping, error) {
+	return s.store.MappingBySubdomain(ctx, sub)
+}
+
+// validReturnPath 只接受站内相对路径，拒绝协议、主机、控制字符与过长输入。
+func validReturnPath(p string) bool {
+	if p == "" || len(p) > 2048 || p[0] != '/' || strings.HasPrefix(p, "//") {
+		return false
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) gatewaySchemeLocked() string {
+	if s.current.Config.Listen.HTTPS != "" {
+		return "https"
+	}
+	return "http"
+}
+
+// AuthorizeGateway 为映射所有者签发一次性授权码，返回子域回调地址。
+func (s *Service) AuthorizeGateway(ctx context.Context, sess model.WebSession, mappingID, returnPath, rootHost string) (string, error) {
+	if !sess.IsFull() {
+		return "", ErrUnauthorized
+	}
+	if !validReturnPath(returnPath) {
+		return "", fmt.Errorf("%w: 回跳路径必须是站内相对路径", ErrInvalid)
+	}
+	m, err := s.store.Mapping(ctx, mappingID)
+	if err != nil {
+		return "", err
+	}
+	if m.Username != sess.Username {
+		return "", ErrForbidden
+	}
+	if !m.Enabled {
+		return "", fmt.Errorf("%w: 映射已停用", ErrForbidden)
+	}
+	if m.Protocol != model.ProtocolHTTP || m.Subdomain == "" {
+		return "", fmt.Errorf("%w: 仅 HTTP 映射需要网关授权", ErrInvalid)
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	cfg := s.webConfigLocked()
+	if err = s.store.PutGatewayCode(ctx, hash, m.ID, m.Username, sess.ID, returnPath, now, now.Add(cfg.GatewayCodeTTL)); err != nil {
+		return "", err
+	}
+	scheme := s.gatewaySchemeLocked()
+	if rootHost == "" {
+		rootHost = s.rootDomainLocked()
+	}
+	return fmt.Sprintf("%s://%s.%s/__puretun/callback?code=%s", scheme, m.Subdomain, rootHost, token), nil
+}
+
+func (s *Service) rootDomainLocked() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.Domain.Root
+}
+
+type gatewayGrant struct {
+	Mapping   string `json:"m"`
+	Username  string `json:"u"`
+	Session   string `json:"s"`
+	ExpiresAt int64  `json:"e"`
+}
+
+// ConsumeGatewayCode 原子消费授权码并签发子域网关会话 token。
+func (s *Service) ConsumeGatewayCode(ctx context.Context, code string) (model.Mapping, string, string, error) {
+	mappingID, username, sessionID, returnPath, err := s.store.ConsumeGatewayCode(ctx, auth.TokenDigest(code), time.Now().UTC())
+	if err != nil {
+		return model.Mapping{}, "", "", ErrGatewayCodeInvalid
+	}
+	m, err := s.store.Mapping(ctx, mappingID)
+	if err != nil || m.Username != username || !m.Enabled {
+		return model.Mapping{}, "", "", ErrGatewayCodeInvalid
+	}
+	grant := gatewayGrant{
+		Mapping: mappingID, Username: username, Session: sessionID,
+		ExpiresAt: time.Now().Add(s.webConfigLocked().GatewayTTL).Unix(),
+	}
+	raw, err := json.Marshal(grant)
+	if err != nil {
+		return model.Mapping{}, "", "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(s.sealer.Seal("gateway:v1", raw))
+	return m, token, returnPath, nil
+}
+
+// GatewayAccess 校验子域网关 token：映射、所有者、用户状态与根会话均需有效。
+func (s *Service) GatewayAccess(ctx context.Context, token string) (model.Mapping, model.User, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	plain, err := s.sealer.Open("gateway:v1", raw, auth.KeyVersion)
+	if err != nil {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	var grant gatewayGrant
+	if err := json.Unmarshal(plain, &grant); err != nil {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	clear(plain)
+	if time.Now().Unix() >= grant.ExpiresAt {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	m, err := s.store.Mapping(ctx, grant.Mapping)
+	if err != nil || !m.Enabled || m.Username != grant.Username {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	user := s.ActiveUser(ctx, grant.Username)
+	if user == nil {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	sess, err := s.store.WebSessionByID(ctx, grant.Session)
+	if err != nil || sess.Revoked || time.Now().After(sess.ExpiresAt) {
+		return model.Mapping{}, model.User{}, ErrUnauthorized
+	}
+	return m, *user, nil
 }

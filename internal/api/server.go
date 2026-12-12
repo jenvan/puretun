@@ -63,6 +63,14 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/me/totp/disable", h.withSession(true, h.totpDisable))
 	mux.HandleFunc("POST /api/me/recovery-codes", h.withSession(true, h.regenerateRecoveryCodes))
 
+	mux.HandleFunc("GET /api/mappings", h.withSession(true, h.listMappings))
+	mux.HandleFunc("POST /api/mappings", h.withSession(true, h.createMapping))
+	mux.HandleFunc("PATCH /api/mappings/{id}", h.withSession(true, h.updateMapping))
+	mux.HandleFunc("DELETE /api/mappings/{id}", h.withSession(true, h.deleteMapping))
+	mux.HandleFunc("POST /api/mappings/{id}/enable", h.withSession(true, h.setMappingEnabled(true)))
+	mux.HandleFunc("POST /api/mappings/{id}/disable", h.withSession(true, h.setMappingEnabled(false)))
+	mux.HandleFunc("GET /authorize", h.authorize)
+
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "接口不存在")
 	})

@@ -251,6 +251,50 @@ func (r *Registry) CloseUser(username string) int {
 	return n
 }
 
+// SetMappingAnonymous 在映射切回私有时关闭其匿名业务连接。
+func (r *Registry) SetMappingAnonymous(mappingID string, anonymous bool) bool {
+	r.mu.RLock()
+	b, ok := r.byMapping[mappingID]
+	r.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !anonymous {
+		b.CloseAnonymous()
+	}
+	return true
+}
+
+// MappingBinding 返回映射当前在线绑定快照。
+func (r *Registry) MappingBinding(mappingID string) (BindingView, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	b, ok := r.byMapping[mappingID]
+	if !ok {
+		return BindingView{}, false
+	}
+	out := BindingView{
+		ID: b.ID, ConnID: b.ConnID, MappingID: b.MappingID, Type: b.Type.String(), Protocol: b.Protocol,
+		Subdomain: b.Subdomain, Port: b.Port, LogicalPort: b.LogicalPort,
+		BytesIn: b.BytesIn.Load(), BytesOut: b.BytesOut.Load(), Enabled: b.Enabled(),
+	}
+	if conn, ok := r.conns[b.ConnID]; ok {
+		out.Username = conn.Username
+	}
+	return out, true
+}
+
+// BindingStats 返回映射当前在线状态与累计流量。
+func (r *Registry) BindingStats(mappingID string) (online bool, bytesIn, bytesOut int64) {
+	r.mu.RLock()
+	b, ok := r.byMapping[mappingID]
+	r.mu.RUnlock()
+	if !ok {
+		return false, 0, 0
+	}
+	return true, b.BytesIn.Load(), b.BytesOut.Load()
+}
+
 // SetMappingEnabled 切换映射绑定的放行状态；停用时终止其已承载的业务会话。
 func (r *Registry) SetMappingEnabled(mappingID string, enabled bool) bool {
 	r.mu.RLock()

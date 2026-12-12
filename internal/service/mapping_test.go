@@ -63,6 +63,17 @@ func (f *fakeRuntime) MappingOnline(id string) bool {
 	_, ok := f.bindings["map:"+id]
 	return ok
 }
+func (f *fakeRuntime) SetMappingAnonymous(id string, anonymous bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.enabled["anon:"+id] = anonymous
+	return true
+}
+func (f *fakeRuntime) BindingStats(id string) (bool, int64, int64) { return false, 0, 0 }
+func (f *fakeRuntime) MappingBinding(id string) (session.BindingView, bool) {
+	v, ok := f.bindings[id]
+	return v, ok
+}
 
 func intPtr(v int) *int { return &v }
 
@@ -211,6 +222,14 @@ func TestMappingRuntimeHooksAndUserDisable(t *testing.T) {
 	}
 	if rt.enabled[m.ID] {
 		t.Fatalf("停用未同步运行时")
+	}
+	// 匿名开关需同步给运行时，以便关闭既有匿名业务流。
+	anonymous := true
+	if _, err = svc.UpdateMapping(ctx, m.ID, "hook-user", MappingPatch{Anonymous: &anonymous}); err != nil {
+		t.Fatal(err)
+	}
+	if !rt.enabled["anon:"+m.ID] {
+		t.Fatalf("匿名开关未同步运行时")
 	}
 	if err = svc.DeleteMapping(ctx, m.ID, "hook-user"); err != nil {
 		t.Fatal(err)

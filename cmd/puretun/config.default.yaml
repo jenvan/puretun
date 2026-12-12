@@ -35,4 +35,6 @@ web:
   session_ttl: 12h
   reauth_ttl: 5m
   setup_token_ttl: 30m
+  gateway_ttl: 2h
+  gateway_code_ttl: 1m
 assets_base_url: ''

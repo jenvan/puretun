@@ -286,3 +286,21 @@ type fakeCloser struct{ closed atomic.Bool }
 func (f *fakeCloser) Close() error { f.closed.Store(true); return nil }
 
 var _ io.Closer = (*fakeCloser)(nil)
+
+func TestAnonymousConnectionsClosedWhenPrivate(t *testing.T) {
+	b := httpBinding("b1", "alpha")
+	owner, anon := &fakeCloser{}, &fakeCloser{}
+	b.Track(owner)
+	b.TrackAnonymous(anon)
+	b.CloseAnonymous()
+	if !anon.closed.Load() {
+		t.Fatalf("匿名连接应被关闭")
+	}
+	if owner.closed.Load() {
+		t.Fatalf("所有者连接不应被匿名撤销影响")
+	}
+	b.SetEnabled(false)
+	if !owner.closed.Load() {
+		t.Fatalf("停用映射应关闭所有业务连接")
+	}
+}

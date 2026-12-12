@@ -87,6 +87,9 @@ type WebConfig struct {
 	SessionTTL    time.Duration `yaml:"session_ttl"`
 	ReauthTTL     time.Duration `yaml:"reauth_ttl"`
 	SetupTokenTTL time.Duration `yaml:"setup_token_ttl"`
+	// GatewayTTL 是子域网关会话有效期；GatewayCodeTTL 是根域授权码一次性有效期。
+	GatewayTTL     time.Duration `yaml:"gateway_ttl"`
+	GatewayCodeTTL time.Duration `yaml:"gateway_code_ttl"`
 }
 
 type AccountDefaults struct {
@@ -107,7 +110,10 @@ func Defaults() Config {
 		RateLimit:       RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
 		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
-		Web:             WebConfig{SessionTTL: 12 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute},
+		Web: WebConfig{
+			SessionTTL: 12 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
+			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
+		},
 	}
 }
 
@@ -178,8 +184,9 @@ func (c *Config) Validate() error {
 	if c.AccountDefaults.MaxConnections < 1 || c.AccountDefaults.MaxMappings < 1 {
 		return errors.New("config: account_defaults 的连接与映射配额必须大于零")
 	}
-	if c.Web.SessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 {
-		return errors.New("config: web 的会话、再认证与初始化令牌有效期必须大于零")
+	if c.Web.SessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 ||
+		c.Web.GatewayTTL <= 0 || c.Web.GatewayCodeTTL <= 0 {
+		return errors.New("config: web 的会话、再认证、初始化令牌与网关有效期必须大于零")
 	}
 	for _, p := range c.TCPPool.Exclude {
 		if p <= 0 || p > 65535 {

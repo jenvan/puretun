@@ -52,7 +52,7 @@ type TunnelBinding struct {
 	closed  atomic.Bool
 
 	mu       sync.Mutex
-	sessions map[io.Closer]struct{}
+	sessions map[io.Closer]bool // true 表示该业务连接由匿名访问建立
 	closer   func() error
 
 	// renameSubdomain 由 HTTP 绑定注入，用于在线切换子域路由。
@@ -64,7 +64,7 @@ func (b *TunnelBinding) SetSubdomainRenamer(fn func(old, new string)) { b.rename
 
 // NewBinding 构造一个默认启用、尚未关闭的绑定。
 func NewBinding(id string) *TunnelBinding {
-	b := &TunnelBinding{ID: id, sessions: make(map[io.Closer]struct{})}
+	b := &TunnelBinding{ID: id, sessions: make(map[io.Closer]bool)}
 	b.enabled.Store(true)
 	return b
 }
@@ -79,14 +79,19 @@ func (b *TunnelBinding) Enabled() bool { return b.enabled.Load() }
 func (b *TunnelBinding) SetEnabled(enabled bool) {
 	b.enabled.Store(enabled)
 	if !enabled {
-		b.closeSessions()
+		b.closeSessions(false)
 	}
 }
 
-// Track 登记一条正在承载的业务连接；返回注销函数。
-func (b *TunnelBinding) Track(c io.Closer) func() {
+// Track 登记一条由所有者授权建立的业务连接；返回注销函数。
+func (b *TunnelBinding) Track(c io.Closer) func() { return b.track(c, false) }
+
+// TrackAnonymous 登记一条匿名访问建立的业务连接；映射转为私有时会被关闭。
+func (b *TunnelBinding) TrackAnonymous(c io.Closer) func() { return b.track(c, true) }
+
+func (b *TunnelBinding) track(c io.Closer, anonymous bool) func() {
 	b.mu.Lock()
-	b.sessions[c] = struct{}{}
+	b.sessions[c] = anonymous
 	b.mu.Unlock()
 	return func() {
 		b.mu.Lock()
@@ -95,13 +100,18 @@ func (b *TunnelBinding) Track(c io.Closer) func() {
 	}
 }
 
-func (b *TunnelBinding) closeSessions() {
+// CloseAnonymous 关闭所有匿名业务连接（映射从公开切回私有时调用）。
+func (b *TunnelBinding) CloseAnonymous() { b.closeSessions(true) }
+
+func (b *TunnelBinding) closeSessions(onlyAnonymous bool) {
 	b.mu.Lock()
 	conns := make([]io.Closer, 0, len(b.sessions))
-	for c := range b.sessions {
+	for c, anonymous := range b.sessions {
+		if onlyAnonymous && !anonymous {
+			continue
+		}
 		conns = append(conns, c)
 	}
-	b.sessions = make(map[io.Closer]struct{})
 	b.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
@@ -113,7 +123,7 @@ func (b *TunnelBinding) Close() error {
 	if !b.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	b.closeSessions()
+	b.closeSessions(false)
 	if b.closer == nil {
 		return nil
 	}

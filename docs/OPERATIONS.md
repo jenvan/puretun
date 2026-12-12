@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M11 已实现行为。Web 控制台（初始化、登录、个人中心、TOTP、公钥与设备会话）已可用；持久映射页面与 Web SSH/VNC/RDP 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
+本文对应 M12 已实现行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）已可用；Web SSH/VNC/RDP、管理后台与 PWA 尚未实现，后续安排见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -24,7 +24,7 @@ puretun settings unset session.default_duration 1
 
 `set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。
+- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期。
 - 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
 - 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
 - `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
@@ -111,6 +111,13 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - 敏感操作（改密、公钥、TOTP、撤销其他设备）需要在 `web.reauth_ttl`（默认 5 分钟）内重新输入密码；启用 TOTP 后还需动态码或恢复码。
 - TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。
 - 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun account reset-totp <username>` 救援，忘记密码用 `puretun account set-password <username>`。
+
+映射页面 `/mappings`：
+
+- 新建/编辑映射：名称、分组、协议（HTTP/TCP/SSH/VNC/RDP）、声明目标与端口；目标端口 22/5900/3389 会给出类型建议，仍可修改。HTTP 映射可留空子域自动生成；非 HTTP 映射可选「仅 Web 入口 / 随机端口 / 固定端口」（固定端口须已被用户允许）。
+- 列表按分组展示，支持搜索、协议与状态（在线/离线/停用）筛选；每行显示访问入口、累计流量、客户端命令，可复制命令、打开 HTTP 入口、启停、编辑与删除。
+- 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
+- HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
 
 Web 会话 cookie 在启用 HTTPS 监听时为 `__Host-puretun_session`（Secure、HttpOnly、SameSite=Lax），纯 HTTP 开发实例使用 `puretun_session`。所有写请求要求 CSRF 双提交 token 与同源 Origin。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
 

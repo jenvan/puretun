@@ -13,6 +13,19 @@ import (
 // ErrMappingDisabled 表示映射已被停用，网关应拒绝新访问。
 var ErrMappingDisabled = errors.New("mapping disabled")
 
+type accessKey struct{}
+
+// WithAnonymous 标记请求由匿名访问建立，供通道层区分业务连接类型。
+func WithAnonymous(ctx context.Context, anonymous bool) context.Context {
+	return context.WithValue(ctx, accessKey{}, anonymous)
+}
+
+// IsAnonymous 报告请求是否由匿名访问建立。
+func IsAnonymous(ctx context.Context) bool {
+	anonymous, _ := ctx.Value(accessKey{}).(bool)
+	return anonymous
+}
+
 // DialFunc 建立一条到客户端本地服务的连接（通常是 SSH forwarded-tcpip 通道）。
 type DialFunc func(ctx context.Context) (net.Conn, error)
 

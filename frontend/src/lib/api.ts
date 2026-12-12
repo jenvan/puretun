@@ -100,3 +100,33 @@ export interface WebSession {
   user_agent: string
   current: boolean
 }
+
+export interface MappingCard {
+  id: string
+  username: string
+  name: string
+  group: string
+  protocol: "http" | "tcp" | "ssh" | "vnc" | "rdp"
+  target_host: string
+  target_port: number
+  enabled: boolean
+  anonymous: boolean
+  subdomain?: string
+  tcp_mode: "none" | "auto" | "fixed"
+  tcp_port?: number
+  revision: number
+  created_at: string
+  updated_at: string
+  online: boolean
+  url?: string
+  public_address?: string
+  command: string
+  bytes_in: number
+  bytes_out: number
+}
+
+export interface MappingUpdateResult {
+  mapping: MappingCard
+  restart_required: boolean
+  reason?: string
+}

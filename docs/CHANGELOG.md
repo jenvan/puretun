@@ -2,6 +2,29 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] M12 用户映射与私有 HTTP 网关
+
+### 动机
+
+M10 的映射只能通过 CLI 管理，HTTP 映射对公网完全开放；按 PRD R-03–R-04、R-19–R-20、R-28–R-30、R-35–R-37 交付映射页面与默认私有的 HTTP 网关，并提供一次性授权与匿名访问控制。
+
+### 变更清单
+
+- **Added：映射页面**。`/mappings` 按分组展示，支持搜索、协议/状态筛选、在线优先、流量与状态、命令复制、HTTP 入口打开、启停、编辑与删除；新建表单按目标端口 22/5900/3389 推荐 SSH/VNC/RDP 类型，允许修改；协议或公网端口变化展示重建命令提示。
+- **Added：映射 API**。`/api/mappings` 用户自助 CRUD/开关，返回访问地址、命令与绑定流量；所有权强制使用当前会话用户，管理员不绕过。
+- **Added：私有 HTTP 网关**（R-35）。HTTP 映射默认仅所有者可访问：子域跳转根域 `/authorize?mapping&return`，校验所有者与全量认证后签发一次性 code（默认 60 秒），子域 `/__puretun/callback` 原子消费并设置 host-only 网关 cookie；每次请求校验映射启停、用户有效与根会话未撤销。授权/回调响应禁止缓存并限制 Referrer，回跳仅允许站内相对路径。
+- **Added：匿名访问控制**。映射可切换允许匿名；匿名请求标记为匿名业务连接，切回私有时立即关闭既有匿名 HTTP/SSE/WebSocket 流，新请求重新授权。停用映射关闭全部业务连接，启用但离线返回明确 503。
+- **Added：凭据隔离**。代理前后剥离 `puretun_*` / `__Host-puretun_*` 保留 cookie 与 `X-Puretun-*` 内部头；用户服务无法覆盖网关 cookie。
+- **Changed：配置与数据**。新增 `web.gateway_ttl`（2h）与 `web.gateway_code_ttl`（1m）；迁移 004 建立 `gateway_codes`（code 摘要、映射/用户/根会话/回跳绑定、过期与一次性消费）。
+- **Fixed：跳转端口**。授权与回调跳转保留请求 Host 的非标准端口，开发或非 80/443 部署不再丢失端口。
+- **Docs**：TAD §7.2/§7.3、§4 迁移与配置；OPERATIONS 映射页面与私有/匿名流程；AGENTS 基线/结构/网关约束；CODING_PLAN M12 验证记录；README、CHANGELOG 同步。
+
+### 影响面
+
+- 新增 `internal/api/mappings.go`、`internal/gateway/privacy.go`、迁移 004、`frontend/src/views/MappingsView.vue`。
+- 修改 `internal/{api,gateway,service,session,repository,sshd,proxy/http}`、`internal/config`、`cmd/puretun/cmd/serve.go`、`cmd/puretun/config.default.yaml`、`.env.example`、`frontend` 路由/导航/API 类型。
+- HTTP 映射默认私有，旧匿名访问需要显式开启；子域网关 cookie 与根域会话独立，根会话撤销或映射停用后立即失效。
+
 ## [2026-12-12] M11 Web 骨架、身份与个人中心
 
 ### 动机

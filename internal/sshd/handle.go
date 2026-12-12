@@ -443,7 +443,7 @@ func (st *connState) allocateHTTP(req *ssh.Request, bindAddr string, clientPort 
 		}
 		go ssh.DiscardRequests(reqs)
 		conn := &channelConn{ch: ch, local: st.sshConn.LocalAddr(), remote: st.sshConn.RemoteAddr()}
-		return newTrackedConn(conn, binding), nil
+		return newTrackedConn(conn, binding, httpproxy.IsAnonymous(ctx)), nil
 	}
 	router.Add(currentSub, dial)
 	binding.SetSubdomainRenamer(func(old, new string) {
@@ -625,7 +625,7 @@ func (st *connState) bridgeExternal(ext net.Conn, binding *session.TunnelBinding
 	}
 	go ssh.DiscardRequests(reqs)
 	tunConn := &channelConn{ch: ch, local: ext.LocalAddr(), remote: ext.RemoteAddr()}
-	tracked := newTrackedConn(ext, binding)
+	tracked := newTrackedConn(ext, binding, false)
 	tcpproxy.Forward(tracked, tunConn,
 		func(n int64) { binding.BytesIn.Add(n) },
 		func(n int64) { binding.BytesOut.Add(n) },
@@ -667,9 +667,13 @@ type trackedConn struct {
 	once    sync.Once
 }
 
-func newTrackedConn(c net.Conn, b *session.TunnelBinding) *trackedConn {
+func newTrackedConn(c net.Conn, b *session.TunnelBinding, anonymous bool) *trackedConn {
 	t := &trackedConn{Conn: c, binding: b}
-	t.untrack = b.Track(t)
+	if anonymous {
+		t.untrack = b.TrackAnonymous(t)
+	} else {
+		t.untrack = b.Track(t)
+	}
 	return t
 }
 

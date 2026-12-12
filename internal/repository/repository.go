@@ -196,6 +196,10 @@ func scanMapping(s rowScanner) (model.Mapping, error) {
 	return m, nil
 }
 
+func (s Store) MappingBySubdomain(ctx context.Context, sub string) (model.Mapping, error) {
+	return scanMapping(s.DB.QueryRowContext(ctx, "SELECT "+mappingColumns+" FROM mappings WHERE subdomain=?", sub))
+}
+
 func (s Store) Mapping(ctx context.Context, id string) (model.Mapping, error) {
 	return scanMapping(s.DB.QueryRowContext(ctx, "SELECT "+mappingColumns+" FROM mappings WHERE id=?", id))
 }
@@ -662,4 +666,40 @@ func (s Store) RecoveryCodeCount(ctx context.Context, username string) (int, err
 	var n int
 	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM totp_recovery_codes WHERE username=? AND used_at IS NULL", username).Scan(&n)
 	return n, err
+}
+
+// --- 私有 HTTP 网关授权码 ---
+
+// PutGatewayCode 保存一次性授权码摘要，并顺带清理过期记录。
+func (s Store) PutGatewayCode(ctx context.Context, codeHash, mappingID, username, sessionID, returnPath string, now, expires time.Time) error {
+	if _, err := s.DB.ExecContext(ctx, "DELETE FROM gateway_codes WHERE expires_at<?", now.Add(-time.Hour).UnixNano()); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_codes(code_hash,mapping_id,username,session_id,return_path,created_at,expires_at,used_at)
+ VALUES(?,?,?,?,?,?,?,NULL)`, codeHash, mappingID, username, sessionID, returnPath, now.UnixNano(), expires.UnixNano())
+	return err
+}
+
+// ConsumeGatewayCode 原子消费一次授权码，返回绑定的映射、会话与回跳路径。
+func (s Store) ConsumeGatewayCode(ctx context.Context, codeHash string, now time.Time) (mappingID, username, sessionID, returnPath string, err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE gateway_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>?", now.UnixNano(), codeHash, now.UnixNano())
+	if err != nil {
+		return "", "", "", "", err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if n != 1 {
+		return "", "", "", "", ErrInvalidSetupToken
+	}
+	if err = tx.QueryRowContext(ctx, "SELECT mapping_id,username,session_id,return_path FROM gateway_codes WHERE code_hash=?", codeHash).Scan(&mappingID, &username, &sessionID, &returnPath); err != nil {
+		return "", "", "", "", err
+	}
+	return mappingID, username, sessionID, returnPath, tx.Commit()
 }

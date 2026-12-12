@@ -53,9 +53,9 @@ const expires = computed(() => {
       <Card>
         <h2 class="text-base font-semibold">映射</h2>
         <p class="mt-3 text-sm text-neutral-500">
-          持久映射、访问入口与命令复制将在 M12 提供。当前可使用本机 CLI：
-          <code class="mt-2 block rounded bg-neutral-100 p-2 text-xs dark:bg-neutral-800">puretun mapping list</code>
+          在映射页创建 HTTP/TCP/SSH/VNC/RDP 映射，复制命令到客户端建立反向隧道，并控制私有或匿名访问。
         </p>
+        <RouterLink to="/mappings" class="mt-4 inline-block text-sm font-medium underline underline-offset-4">前往映射页</RouterLink>
       </Card>
     </div>
   </div>

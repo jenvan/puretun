@@ -393,3 +393,80 @@ func TestAPINotFoundAndHealth(t *testing.T) {
 		t.Fatalf("health 异常: %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestMappingAPILifecycle(t *testing.T) {
+	srv, svc, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	createUser(t, svc, "bob")
+	c := newClient(t, srv.URL)
+	if resp, _ := c.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("登录失败")
+	}
+
+	var card struct {
+		ID        string `json:"id"`
+		Subdomain string `json:"subdomain"`
+		Command   string `json:"command"`
+		URL       string `json:"url"`
+		Anonymous bool   `json:"anonymous"`
+		Enabled   bool   `json:"enabled"`
+	}
+	resp, body := c.do(http.MethodPost, "/api/mappings", map[string]any{
+		"name": "web", "protocol": "http", "target_host": "localhost", "target_port": 3000,
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("创建映射失败: %d %s", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.ID == "" || card.Subdomain == "" || !card.Enabled || card.Anonymous {
+		t.Fatalf("映射默认状态异常: %s", body)
+	}
+	if !strings.Contains(card.Command, "-R "+card.ID+":0:localhost:3000") || !strings.Contains(card.URL, card.Subdomain) {
+		t.Fatalf("命令或访问地址异常: %s", body)
+	}
+
+	var list struct {
+		Mappings []json.RawMessage `json:"mappings"`
+	}
+	if resp, body = c.do(http.MethodGet, "/api/mappings", nil, nil); resp.StatusCode != http.StatusOK || json.Unmarshal(body, &list) != nil || len(list.Mappings) != 1 {
+		t.Fatalf("映射列表异常: %d %s", resp.StatusCode, body)
+	}
+
+	// 所有权：bob 不能修改 alice 的映射。
+	bob := newClient(t, srv.URL)
+	if resp, _ := bob.login("bob", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("bob 登录失败")
+	}
+	if resp, body = bob.do(http.MethodPatch, "/api/mappings/"+card.ID, map[string]any{"name": "hijack"}, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("跨用户修改应被拒绝: %d %s", resp.StatusCode, body)
+	}
+
+	// 切换匿名并停用/恢复。
+	if resp, body = c.do(http.MethodPatch, "/api/mappings/"+card.ID, map[string]any{"anonymous": true}, nil); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"anonymous":true`)) {
+		t.Fatalf("切换匿名失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = c.do(http.MethodPost, "/api/mappings/"+card.ID+"/disable", nil, nil); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"enabled":false`)) {
+		t.Fatalf("停用失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = c.do(http.MethodPost, "/api/mappings/"+card.ID+"/enable", nil, nil); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"enabled":true`)) {
+		t.Fatalf("启用失败: %d %s", resp.StatusCode, body)
+	}
+
+	// 根域授权入口返回一次性回调地址，且不跟随跳转。
+	noRedirect := &http.Client{Jar: c.http.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/authorize?mapping="+card.ID+"&return=%2Fapp", nil)
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "/__puretun/callback?code=") {
+		t.Fatalf("授权跳转异常: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	if resp, body = c.do(http.MethodDelete, "/api/mappings/"+card.ID, nil, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("删除映射失败: %d %s", resp.StatusCode, body)
+	}
+}
