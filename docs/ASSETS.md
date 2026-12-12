@@ -19,7 +19,8 @@
 - 可执行文件 `bin/puretun`：30,511,010 B（约 29.1 MiB），内含上述原始资源及每文件 `.gz` 副本；相较 M14 的 21,837,778 B 增加约 8.67 MB（IronRDP 原始 + gzip + 元数据）。体积主体仍为 Go 运行时、SQLite 与远程资源。
 - RDP 资源只由 `/rdp/<id>` 路由动态加载；SSH/VNC 首屏不会下载 IronRDP。
 - 浏览器实测（本机、已登录、连接目标后）：SSH 页面 load 15 ms、JS heap 27 MB；VNC 页面 load 14 ms、JS heap 33 MB。为单次本机采样，未做网络限速、冷缓存或多次统计，正式基准在 M15 复测。
-- 许可证与来源：`dist/licenses/ghostty-web-LICENSE.txt`（MIT）、`novnc-LICENSE.txt`（MPL-2.0）、`novnc-AUTHORS.txt`；`dist/assets-manifest.json` 记录每个资源的逻辑路径、原始/压缩长度、SHA-256 与目标版本。
+- 浏览器实测 RDP 页面：证书探测/首屏 load 179 ms（冷）、刷新后约 26 ms，JS heap 约 21 MB；IronRDP 只在点击连接后加载（首次下载约 6.2 MB 原始/2.27 MB gzip，第二次命中缓存）。未进入真实 NLA，因此不含 RDP 桌面渲染的启动/内存数据。
+- 许可证与来源：`dist/licenses/ghostty-web-LICENSE.txt`（MIT）、`novnc-LICENSE.txt`（MPL-2.0）、`novnc-AUTHORS.txt`、`ironrdp-NOTICE.txt`（MIT OR Apache-2.0）；`dist/assets-manifest.json` 记录每个资源的逻辑路径、原始/压缩长度、SHA-256 与目标版本。
 - 未包含：SQLite 数据、HTTP 头、Go 代码、嵌入元数据；RDP 资源在 M16 单独测量并追加。
 
 ### 复测口径

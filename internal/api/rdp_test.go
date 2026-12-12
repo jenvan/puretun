@@ -267,3 +267,32 @@ func getJSONWithCookie(t *testing.T, base, path, cookie string, out any) (int, s
 	}
 	return resp.StatusCode, string(raw)
 }
+
+func TestRDPAccessControl(t *testing.T) {
+	targetAddr, _ := startRDPTarget(t)
+	base, cookie, mappingID, svc, _ := setupRemoteFixture(t, model.ProtocolRDP, targetAddr, "")
+
+	// 跨用户：bob 不能访问 alice 的 RDP 映射。
+	if _, bobToken, err := svc.CreateWebSession(t.Context(), "bob", model.AuthFull, "127.0.0.1", "test"); err != nil {
+		t.Fatal(err)
+	} else {
+		u, _ := url.Parse(base)
+		u.Scheme = "ws"
+		u.Path = "/api/ws/rdp/" + mappingID
+		if _, _, err := websocket.Dial(t.Context(), u.String(), &websocket.DialOptions{HTTPHeader: map[string][]string{
+			"Cookie": {"puretun_session=" + bobToken},
+		}}); err == nil {
+			t.Fatalf("跨用户 RDP WebSocket 应被拒绝")
+		}
+	}
+
+	// 跨源 Origin 被拒绝。
+	u, _ := url.Parse(base)
+	u.Scheme = "ws"
+	u.Path = "/api/ws/rdp/" + mappingID
+	if _, _, err := websocket.Dial(t.Context(), u.String(), &websocket.DialOptions{HTTPHeader: map[string][]string{
+		"Cookie": {cookie}, "Origin": {"https://evil.test"},
+	}}); err == nil {
+		t.Fatalf("跨源 RDP WebSocket 应被拒绝")
+	}
+}

@@ -6,11 +6,13 @@ cd "$(dirname "$0")/.."
 test -x bin/puretun || { echo "缺少 bin/puretun，请先 make build" >&2; exit 1; }
 test -f internal/web/dist/index.html || { echo "缺少前端构建" >&2; exit 1; }
 test -f internal/web/dist/assets-manifest.json || { echo "缺少资源清单" >&2; exit 1; }
+test -f internal/web/dist/vendor/rdp/iron-remote-desktop-rdp.js || { echo "缺少 IronRDP 资源" >&2; exit 1; }
 python3 - <<'PY'
 import json
 m = json.load(open("internal/web/dist/assets-manifest.json"))
 assert m.get("targets", {}).get("ghostty"), "清单缺少 ghostty 目标"
 assert m.get("targets", {}).get("novnc"), "清单缺少 noVNC 目标"
+assert m.get("targets", {}).get("rdp"), "清单缺少 IronRDP 目标"
 missing = [p for p, v in m["assets"].items() if not v.get("sha256") or not v.get("gzip_bytes")]
 assert not missing, f"清单缺少摘要/压缩信息: {missing[:3]}"
 sw = open("internal/web/dist/sw.js", encoding="utf-8").read()

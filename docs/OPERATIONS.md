@@ -181,6 +181,7 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 - **凭据**：输入 `DOMAIN\user`、`user@domain` 或本地用户名与密码；凭据只进入浏览器 IronRDP 的 CredSSP 会话。服务端终结目标 TLS，因此能接触 CredSSP 材料；不会写入数据库、日志或审计。
 - **范围与限制**：本机模拟 X.224+TLS 目标已验证 RDCleanPath、证书确认/变化、证书链与字节桥接，浏览器 IronRDP 已进入 CredSSP。真实 Windows 的 NLA、域账号、桌面显示、键盘、剪贴板、缩放及支持版本尚未验收；目标必须是支持 `SSL|HYBRID|HYBRID_EX` 协商的 RDP 服务。IronRDP 资源（约 5.8 MB 原始 / 2.1 MB gzip）仅在 RDP 路由加载。
 - **安全边界**：仅映射所有者可访问；管理员不绕过归属；同一映射并发受 `remote.max_sessions` 限制；断开/停用/撤权会关闭会话。
+- **当前验收矩阵**：模拟 X.224+TLS 目标已验证 RDCleanPath、证书首次确认/变化/替换、证书链与字节桥接；浏览器已验证 IronRDP 加载、证书变化提示与进入 CredSSP。真实 Windows 的 NLA、域账号、桌面显示、键盘、剪贴板、缩放及断线/撤权待目标环境，页面显示“原型支持”。
 
 ## 5. OpenSSH 用法
 

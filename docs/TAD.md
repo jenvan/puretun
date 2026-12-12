@@ -320,6 +320,15 @@ M16 原型实现 `/rdp/<映射ID>` 与 `GET /api/ws/rdp/{id}`，复用 §8 的�
 
 **原型验收状态**：本机模拟 X.224+TLS 目标已验证证书探测、首次确认、变化拦截/替换、RDCleanPath 应答、证书链与双向字节桥接；浏览器 IronRDP 成功加载并进入 CredSSP，因模拟目标不实现 NLA 而停止。真实 Windows 10/11/Server 的 NLA、域账号、RDP 图形、键盘、剪贴板与缩放矩阵尚未验证，页面标注“原型支持”。在提供可访问的 Windows RDP 目标与凭据前，不宣称 M16 完成。
 
+| 验收项 | 状态 |
+|---|---|
+| RDCleanPath v1 / X.224 透传 / 目标 TLS 终结 / 证书链 | 本机模拟目标通过 |
+| 证书首次确认、变化阻断、显式替换、审计 | Go 测试 + 浏览器通过（轮换模拟证书触发“已变化”） |
+| IronRDP 资源加载与初始化、CredSSP 启动 | 浏览器通过（模拟目标 NLA 不可用，报 InvalidToken） |
+| 跨用户/跨源 WS、并发配额、管理员不绕过归属 | Go 测试通过（复用 M14 会话边界） |
+| Windows 10/11/Server NLA、域账号、桌面显示 | 待真实目标 |
+| 键盘、剪贴板、缩放、断线/撤权矩阵、RDP 启动/内存 | 待真实目标 |
+
 ### 8.4 资源交付
 
 Vite 构建后生成 gzip 副本、第三方许可与 `assets-manifest.json`（逻辑路径、原始/压缩长度、SHA-256、版本），Go 内嵌并按 `Accept-Encoding` 发送预压缩表示，区分 `ETag`/`Vary`，缺失表示回退原始文件。SSH/VNC 库按路由懒加载；`assets_base_url` 配置后仅对 ghostty-web 单文件启用同版本镜像：要求镜像清单 SHA-256 与本地构建一致，浏览器校验后再以 blob 导入，任何失败回退内嵌副本。noVNC 模块树保留同源加载。实测见[资源评估](ASSETS.md)。
