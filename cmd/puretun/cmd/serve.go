@@ -141,7 +141,6 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		remoteMgr := remote.New(svc, logger)
 		apiHandler := api.NewHandler(api.Deps{
 			Service: svc, Web: webSrc, Logger: logger,
-			CookieSecure: cfg.Listen.HTTPS != "", RateLimit: cfg.RateLimit,
 			Registry: registry, CertMgr: certMgr, CertConf: func() []httpproxy.CertConfig { return certConfigs },
 			SSHLimiter: limiter, Version: Version, BuildTime: BuildTime, Remote: remoteMgr,
 		})

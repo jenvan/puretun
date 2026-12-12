@@ -2,6 +2,24 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-12] 修复 HTTP 访问时 Secure cookie 导致 CSRF 缺失
+
+### 动机
+
+同一实例同时启用 HTTP/HTTPS 时，cookie 名称与 Secure 由静态配置（`listen.https` 非空）决定。用户经 HTTP 访问 `niuren.cn` 初始化页面时，服务端写入 `__Host-puretun_csrf; Secure`，浏览器在 HTTP 下拒收，随后 POST 报“缺少 CSRF 凭据”。
+
+### 变更清单
+
+- **Fixed：cookie 安全属性按请求协议决定**。TLS 请求或 `X-Forwarded-Proto: https` 使用 `__Host-` 前缀与 Secure；纯 HTTP 使用 `puretun_csrf` / `puretun_session`，不再受是否配置 HTTPS 监听影响。
+- **Fixed：CSRF 接口重复 Set-Cookie**。`/api/auth/csrf` 不再经中间件预置 cookie，只由 handler 生成一次。
+- **Tests**：新增 `TestCookieSecurityFollowsRequestScheme`，覆盖 HTTP 无前缀/非 Secure 与 HTTPS 反代 `__Host-`/Secure；全量 API 测试通过。
+- **Docs**：TAD §7.2、OPERATIONS §4.2、AGENTS 更新 cookie 约定。
+
+### 影响面
+
+- 修改 `internal/api/{server,auth,me,mappings}.go`、`cmd/puretun/cmd/serve.go`；移除静态 `Deps.CookieSecure`。
+- 同一实例可同时用 HTTP 与 HTTPS 访问；切换协议后需重新登录（会话 cookie 名称不同）。反向代理部署可传 `X-Forwarded-Proto: https` 保留 `__Host-`。
+
 ## [2026-12-12] M16 RDP 原型与 RDCleanPath
 
 ### 动机

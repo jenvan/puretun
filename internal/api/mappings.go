@@ -142,14 +142,14 @@ func (h *handler) deleteMapping(w http.ResponseWriter, r *http.Request, sess mod
 // authorize 在根域为映射所有者签发一次性授权码，并跳转子域回调。
 func (h *handler) authorize(w http.ResponseWriter, r *http.Request) {
 	redirect := r.URL.RequestURI()
-	cookie, err := r.Cookie(h.sessionCookieName())
+	cookie, err := r.Cookie(h.sessionCookieName(r))
 	if err != nil || cookie.Value == "" {
 		http.Redirect(w, r, "/login?redirect="+escape(redirect), http.StatusFound)
 		return
 	}
 	sess, _, err := h.Service.WebSession(r.Context(), cookie.Value)
 	if err != nil {
-		h.clearSessionCookie(w)
+		h.clearSessionCookie(w, r)
 		http.Redirect(w, r, "/login?redirect="+escape(redirect), http.StatusFound)
 		return
 	}

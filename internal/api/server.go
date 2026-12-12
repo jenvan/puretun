@@ -20,11 +20,10 @@ import (
 
 // Deps 是 Web API 的运行时依赖。
 type Deps struct {
-	Service      *service.Service
-	Web          http.Handler
-	Logger       *slog.Logger
-	CookieSecure bool
-	RateLimit    config.RateLimit
+	Service   *service.Service
+	Web       http.Handler
+	Logger    *slog.Logger
+	RateLimit config.RateLimit
 
 	Registry   *session.Registry
 	CertMgr    *httpproxy.CertManager
@@ -167,50 +166,62 @@ func isUnsafe(method string) bool {
 	return false
 }
 
-func (h *handler) sessionCookieName() string {
-	if h.CookieSecure {
+// secureRequest 以实际请求协议决定 cookie 前缀与 Secure，
+// 避免 HTTP 请求被写入 Secure 的 __Host- cookie 而被浏览器丢弃。
+func secureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func (h *handler) sessionCookieName(r *http.Request) string {
+	if secureRequest(r) {
 		return "__Host-puretun_session"
 	}
 	return "puretun_session"
 }
 
-func (h *handler) csrfCookieName() string {
-	if h.CookieSecure {
+func (h *handler) csrfCookieName(r *http.Request) string {
+	if secureRequest(r) {
 		return "__Host-puretun_csrf"
 	}
 	return "puretun_csrf"
 }
 
-func (h *handler) setCookie(w http.ResponseWriter, name, value string, maxAge int, httpOnly bool) {
+func (h *handler) setCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int, httpOnly bool) {
 	c := &http.Cookie{
 		Name: name, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: httpOnly, Secure: h.CookieSecure, SameSite: http.SameSiteLaxMode,
+		HttpOnly: httpOnly, Secure: secureRequest(r), SameSite: http.SameSiteLaxMode,
 	}
 	http.SetCookie(w, c)
 }
 
-func (h *handler) setSessionCookie(w http.ResponseWriter, token string) {
+func (h *handler) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	ttl := int((12 * time.Hour).Seconds())
 	if cfg, err := h.Service.SettingsCached(); err == nil {
 		ttl = int(cfg.Web.SessionTTL.Seconds())
 	}
-	h.setCookie(w, h.sessionCookieName(), token, ttl, true)
+	h.setCookie(w, r, h.sessionCookieName(r), token, ttl, true)
 }
 
-func (h *handler) clearSessionCookie(w http.ResponseWriter) {
-	h.setCookie(w, h.sessionCookieName(), "", -1, true)
+func (h *handler) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	h.setCookie(w, r, h.sessionCookieName(r), "", -1, true)
 }
 
 // ensureCSRF 在任何请求上保证存在可被前端读取的 CSRF cookie。
 func (h *handler) ensureCSRF(w http.ResponseWriter, r *http.Request) {
-	if _, err := r.Cookie(h.csrfCookieName()); err == nil {
+	if r.URL.Path == "/api/auth/csrf" {
+		return // 由 csrfHandler 生成，避免同一响应重复 Set-Cookie
+	}
+	if _, err := r.Cookie(h.csrfCookieName(r)); err == nil {
 		return
 	}
 	token, _, err := auth.NewToken()
 	if err != nil {
 		return
 	}
-	h.setCookie(w, h.csrfCookieName(), token, 0, false)
+	h.setCookie(w, r, h.csrfCookieName(r), token, 0, false)
 }
 
 // checkCSRF 校验 Origin 与双提交 CSRF token；失败直接写响应。
@@ -222,7 +233,7 @@ func (h *handler) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
 			return false
 		}
 	}
-	cookie, err := r.Cookie(h.csrfCookieName())
+	cookie, err := r.Cookie(h.csrfCookieName(r))
 	if err != nil || cookie.Value == "" {
 		writeError(w, http.StatusForbidden, codeForbidden, "缺少 CSRF 凭据")
 		return false
@@ -244,14 +255,14 @@ func normalizeHost(hostport string) string {
 }
 
 func (h *handler) csrfHandler(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(h.csrfCookieName())
+	cookie, err := r.Cookie(h.csrfCookieName(r))
 	if err != nil || cookie.Value == "" {
 		token, _, genErr := auth.NewToken()
 		if genErr != nil {
 			writeError(w, http.StatusInternalServerError, codeInternal, "无法生成 CSRF 凭据")
 			return
 		}
-		h.setCookie(w, h.csrfCookieName(), token, 0, false)
+		h.setCookie(w, r, h.csrfCookieName(r), token, 0, false)
 		cookie = &http.Cookie{Value: token}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"csrf_token": cookie.Value})
@@ -260,14 +271,14 @@ func (h *handler) csrfHandler(w http.ResponseWriter, r *http.Request) {
 // withSession 解析会话并注入处理函数；full=true 时拒绝待完成 TOTP 的会话。
 func (h *handler) withSession(full bool, fn func(http.ResponseWriter, *http.Request, model.WebSession, model.User)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(h.sessionCookieName())
+		cookie, err := r.Cookie(h.sessionCookieName(r))
 		if err != nil || cookie.Value == "" {
 			writeError(w, http.StatusUnauthorized, codeUnauthorized, "请先登录")
 			return
 		}
 		sess, user, err := h.Service.WebSession(r.Context(), cookie.Value)
 		if err != nil {
-			h.clearSessionCookie(w)
+			h.clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, codeUnauthorized, "会话已失效，请重新登录")
 			return
 		}

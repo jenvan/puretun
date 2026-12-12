@@ -47,7 +47,7 @@ func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	h.limit.reset("setup:" + ip)
 	h.audit(r, user.Username, "auth.setup", "user", user.Username, "success", nil)
-	h.setSessionCookie(w, token)
+	h.setSessionCookie(w, r, token)
 	h.Logger.Info("管理员初始化完成", "username", user.Username, "ip", ip)
 	writeJSON(w, http.StatusCreated, map[string]any{"username": user.Username, "role": "admin", "session_id": sess.ID})
 }
@@ -83,21 +83,21 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	h.limit.reset(key)
 	h.audit(r, user.Username, "auth.login", "user", user.Username, "success", map[string]any{"totp_required": !sess.IsFull()})
-	h.setSessionCookie(w, token)
+	h.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username": user.Username, "totp_required": !sess.IsFull(), "session_id": sess.ID,
 	})
 }
 
 func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(h.sessionCookieName())
+	cookie, err := r.Cookie(h.sessionCookieName(r))
 	if err != nil || cookie.Value == "" {
 		writeError(w, http.StatusUnauthorized, codeUnauthorized, "请先登录")
 		return
 	}
 	sess, _, err := h.Service.WebSession(r.Context(), cookie.Value)
 	if err != nil {
-		h.clearSessionCookie(w)
+		h.clearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, codeUnauthorized, "会话已失效，请重新登录")
 		return
 	}
@@ -129,13 +129,13 @@ func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.limit.reset(key)
 	h.audit(r, sess.Username, "auth.totp", "user", sess.Username, "success", nil)
-	h.setSessionCookie(w, token)
+	h.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{"username": rotated.Username, "session_id": rotated.ID})
 }
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
 	_ = h.Service.RevokeWebSession(r.Context(), sess.ID)
-	h.clearSessionCookie(w)
+	h.clearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -134,7 +134,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
 - HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
 
-Web 会话 cookie 在启用 HTTPS 监听时为 `__Host-puretun_session`（Secure、HttpOnly、SameSite=Lax），纯 HTTP 开发实例使用 `puretun_session`。所有写请求要求 CSRF 双提交 token 与同源 Origin。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
+Web 会话与 CSRF cookie 按请求实际协议选择：HTTPS（或反代传入 `X-Forwarded-Proto=https`）使用 `__Host-` 前缀与 Secure/HttpOnly/SameSite=Lax，纯 HTTP 使用无前缀名；因此同一实例可同时提供 HTTP 与 HTTPS，不会因 Secure cookie 在 HTTP 下缺失而报 CSRF 错误。所有写请求要求 CSRF 双提交 token 与同源 Origin。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
 
 ## 4.3 前端开发与静态来源
 

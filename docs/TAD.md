@@ -254,7 +254,7 @@ M11 锁定以下 Web 接口约定：
 
 - 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
-- Cookie：会话 cookie 在 HTTPS 监听启用时为 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax），否则开发用 `puretun_session`；CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
+- Cookie：按实际请求协议选择名称与属性。TLS 请求（或带 `X-Forwarded-Proto: https` 的反代请求）使用 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax）；纯 HTTP 使用无前缀 `puretun_session`，避免浏览器丢弃 Secure cookie。CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。
 - 频控：登录、TOTP、再认证、初始化按来源 IP（登录/TOTP 含用户名）滑动窗口计数，超限返回 429 与 `Retry-After`。
 - 初始化：无管理员时启动或 `puretun setup-token` 生成一次性令牌，仅在控制台/本机 socket 输出；创建管理员在同一事务内校验“无管理员”并消费令牌，支持并发安全。

@@ -53,7 +53,7 @@ func newTestAPIWith(t *testing.T, rl config.RateLimit, mutate func(*Deps)) (*htt
 		t.Fatal(err)
 	}
 	web := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "web-shell") })
-	deps := Deps{Service: svc, Web: web, CookieSecure: false, RateLimit: rl, Registry: reg, Version: "test", BuildTime: "now"}
+	deps := Deps{Service: svc, Web: web, RateLimit: rl, Registry: reg, Version: "test", BuildTime: "now"}
 	if mutate != nil {
 		mutate(&deps)
 	}
@@ -482,5 +482,31 @@ func TestMappingAPILifecycle(t *testing.T) {
 
 	if resp, body = c.do(http.MethodDelete, "/api/mappings/"+card.ID, nil, nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("删除映射失败: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestCookieSecurityFollowsRequestScheme(t *testing.T) {
+	srv, _, _, _ := newTestAPI(t, config.RateLimit{Enabled: false, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	// HTTP 请求必须使用无前缀、非 Secure 的 cookie。
+	resp, err := http.Get(srv.URL + "/api/auth/csrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	httpCookie := strings.Join(resp.Header.Values("Set-Cookie"), "\n")
+	if !strings.Contains(httpCookie, "puretun_csrf=") || strings.Contains(httpCookie, "Secure") {
+		t.Fatalf("HTTP CSRF cookie 应无前缀且非 Secure: %s", httpCookie)
+	}
+	// TLS 终结在反向代理时，按 X-Forwarded-Proto 使用 __Host- 与 Secure。
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/auth/csrf", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	httpsCookie := strings.Join(resp2.Header.Values("Set-Cookie"), "\n")
+	if !strings.Contains(httpsCookie, "__Host-puretun_csrf=") || !strings.Contains(httpsCookie, "Secure") {
+		t.Fatalf("HTTPS CSRF cookie 应为 __Host- 且 Secure: %s", httpsCookie)
 	}
 }

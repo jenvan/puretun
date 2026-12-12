@@ -154,7 +154,7 @@ func (h *handler) revokeSession(w http.ResponseWriter, r *http.Request, sess mod
 		return
 	}
 	if target == sess.ID {
-		h.clearSessionCookie(w)
+		h.clearSessionCookie(w, r)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -201,7 +201,7 @@ func (h *handler) totpEnable(w http.ResponseWriter, r *http.Request, sess model.
 	// 权限变化轮换会话标识。
 	rotated, token, err := h.Service.RotateWebSession(r.Context(), sess, model.AuthFull)
 	if err == nil {
-		h.setSessionCookie(w, token)
+		h.setSessionCookie(w, r, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "session_id": rotated.ID})
 }
@@ -222,7 +222,7 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request, sess model
 	}
 	h.audit(r, sess.Username, "totp.disable", "user", sess.Username, "success", nil)
 	if _, token, err := h.Service.RotateWebSession(r.Context(), sess, model.AuthFull); err == nil {
-		h.setSessionCookie(w, token)
+		h.setSessionCookie(w, r, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
