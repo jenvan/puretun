@@ -176,7 +176,7 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 ## 4.4 PWA、主题与移动端
 
 - **安装**：根域在安全上下文（HTTPS 或 localhost）下提供 `manifest.webmanifest`、192/512/maskable 图标和公共壳 Service Worker。登录后进入“设置 → 配额与账户”的“安装应用”卡片，浏览器提供安装入口时显示“安装到桌面”；Chrome/Edge/Android 也可从地址栏或菜单安装，iOS Safari 用“分享 → 添加到主屏幕”。HTTP 公网地址不会注册 Service Worker，也没有安装入口，页面会明确提示改用 HTTPS。standalone 启动进入根域，映射子域是独立 origin，跨子域按普通浏览器导航打开，根域会话与子域 cookie 各自独立。
-- **多标签**：manifest 使用 Chrome tabbed 应用模式，home tab 固定根域首页，新标签按钮打开映射页；首页和映射页的在线服务使用 `target=_blank` 链接，不替换当前页面；RDP/VNC/SSH 进入新的应用标签，页面标题显示“映射名 · 协议 - PureTun”。HTTP 子域通过 manifest `scope_extensions` 接入：登录后 manifest 带签名票据，最多枚举 10 个已启用 HTTP 映射；支持的 Chrome 桌面会将 HTTP 子域作为应用标签打开，不支持/超出上限时回退浏览器标签。子域统一由网关返回 `/.well-known/web-app-origin-association`。
+- **多标签**：manifest 使用 Chrome tabbed 应用模式，home tab 固定根域首页，新标签按钮打开映射页；首页和映射页的在线服务使用 `target=_blank` 链接，不替换当前页面；RDP/VNC/SSH 进入新的应用标签，页面标题显示“映射名 · 协议 - PureTun”。HTTP 子域通过 manifest `scope_extensions` 接入：登录后服务端返回的 HTML 直接带签名 manifest link（24 小时票据），最多枚举 10 个已启用 HTTP 映射；支持的 Chrome 桌面会将 HTTP 子域作为应用标签打开，不支持/超出上限时回退浏览器标签。子域统一由网关返回 `/.well-known/web-app-origin-association`。
 - **离线与缓存边界**：SW 只缓存应用壳、图标和带指纹的静态资源；认证、API、私有内容、`/authorize`、`/__puretun/`、WebSocket 与远程会话字节不进入缓存。离线时导航回退缓存的壳或 `offline.html`；升级后构建号变化会清理旧缓存，API 实时请求，不会复用失效会话。清除站点数据可移除已安装的 PWA 与缓存。
 - **协议切换**：从 HTTP 切到 HTTPS 时服务端使用 `__Host-` cookie；旧 HTTP cookie 不会再被前端用于 CSRF。页面异常时可硬刷新或清除站点数据后重新登录。
 - **主题**：默认跟随系统 `prefers-color-scheme`，右上角按钮在浅色/深色间切换并写入 `localStorage`；刷新不闪白。终端固定深色画布，VNC 画布由目标画面决定。

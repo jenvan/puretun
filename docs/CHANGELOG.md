@@ -8,10 +8,12 @@
 
 - manifest 改为动态端点：带当前用户签名票据时，枚举最多 10 个已启用 HTTP
   映射子域写入 `scope_extensions`；无票据仍返回合法 manifest，不泄露设备清单。
-- 票据 HMAC 绑定用户与 24 小时有效期，放在 manifest query 中；前端登录后
-  自动更新 `<link rel="manifest">`。
+- 票据 HMAC 绑定用户与 24 小时有效期，放在 manifest query 中；服务端返回
+  根域 HTML 时直接注入带票据的 `<link rel="manifest">`，避免登录后 JS 更新
+  错过 Chrome 首次安装，前端仍保留动态更新作为兜底。
 - 所有映射子域全局拦截 `/.well-known/web-app-origin-association`，返回根域
-  manifest id 的关联文件；不受登录/内网应用影响。
+  manifest id 的关联文件；不受登录/内网应用影响。关联键为 `https://根域/`，
+  与 manifest `id: "/"` 解析结果一致。
 - 新增 API/service/gateway 测试，覆盖 scope_extensions、匿名 manifest 与关联文件。
 - 更新 PRD/TAD/OPERATIONS/AGENTS。
 
