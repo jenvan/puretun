@@ -160,7 +160,8 @@ function commandFor(list: MappingCard[]): string {
 const combinedCommand = computed(() => commandFor(selectedMappings.value))
 const reconnectCommand = computed(() => {
   if (!combinedCommand.value) return ""
-  return `trap 'echo -e "\nBye ~\n"; exit 0' INT; while true; do echo -e "\nStarting ... \n"; ${combinedCommand.value}; echo -e "\nPress Ctrl + C to exit in 3 seconds ... \n"; sleep 3; done`
+  // 保留字面量 \n（反斜杠+n），复制结果才是单行 shell，而不是真实换行。
+  return `trap 'printf "\\nBye ~\\n"; exit 0' INT; while true; do printf "\\nStarting ...\\n"; ${combinedCommand.value}; printf "\\nPress Ctrl + C to exit in 3 seconds ...\\n"; sleep 3; done`
 })
 
 function isSelected(id: string) {
