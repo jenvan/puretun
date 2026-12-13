@@ -4,14 +4,18 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1126,6 +1130,46 @@ func (s *Service) Inspect(ctx context.Context) (SettingsView, error) {
 // Backup 在同一数据库连接上排队执行 SQLite 一致性快照。
 func (s *Service) Backup(ctx context.Context, path string) error {
 	return database.Backup(ctx, s.store.DB, path)
+}
+
+// PWAManifestToken 为当前用户的 HTTP 子域清单签发短期票据。
+// 浏览器取 manifest 时不带 cookie，只能靠 URL 携带票据；票据不授予会话能力。
+func (s *Service) PWAManifestToken(username string) string {
+	s.mu.Lock()
+	secret := s.current.Config.AppSecretKey
+	s.mu.Unlock()
+	exp := time.Now().Add(24 * time.Hour).UnixMilli()
+	payload := base64.RawURLEncoding.EncodeToString([]byte(username)) + "." + strconv.FormatInt(exp, 10)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("pwa-manifest|" + username + "|" + strconv.FormatInt(exp, 10)))
+	return payload + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// PWAManifestUsername 校验 manifest 票据并返回用户名。
+func (s *Service) PWAManifestUsername(token string) (string, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || len(raw) == 0 {
+		return "", false
+	}
+	username := string(raw)
+	exp, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || time.Now().UnixMilli() > exp {
+		return "", false
+	}
+	s.mu.Lock()
+	secret := s.current.Config.AppSecretKey
+	s.mu.Unlock()
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("pwa-manifest|" + username + "|" + parts[1]))
+	want := hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[2]), []byte(want)) {
+		return "", false
+	}
+	return username, true
 }
 
 // RotateKey 只用于持有离线数据库锁的本机 CLI；全部密文和校验记录同事务更新。

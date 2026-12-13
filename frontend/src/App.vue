@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { Download, Home, Map, Moon, Settings, Shield, Sun } from "lucide-vue-next"
 import { logout, state } from "@/lib/session"
 import BrandLogo from "@/components/BrandLogo.vue"
-import { usePwaInstall } from "@/lib/pwa"
+import { setManifestToken, usePwaInstall } from "@/lib/pwa"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 
 const route = useRoute()
@@ -14,6 +14,12 @@ const signedIn = computed(() => !!state.me && !state.me.pending_totp)
 const bare = computed(() => route.meta.fullscreen === true || route.meta.admin === true || route.meta.bare === true)
 const isAdmin = computed(() => state.me?.role === "admin")
 const { canInstall, install } = usePwaInstall()
+
+watch(
+  () => state.me,
+  (me) => setManifestToken(me?.pwa_manifest_token),
+  { immediate: true },
+)
 
 function switchTheme() {
   theme.value = toggleTheme()

@@ -15,19 +15,20 @@ type quotaView struct {
 }
 
 type meView struct {
-	Username        string     `json:"username"`
-	Role            string     `json:"role"`
-	Enabled         bool       `json:"enabled"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	AllowedPorts    []int      `json:"allowed_ports"`
-	Quotas          quotaView  `json:"quotas"`
-	TOTPEnabled     bool       `json:"totp_enabled"`
-	PendingTOTP     bool       `json:"pending_totp"`
-	RecoveryCodes   int        `json:"recovery_codes"`
-	ActiveSessions  int        `json:"active_sessions"`
-	ReauthFresh     bool       `json:"reauth_fresh"`
-	AssetsBaseURL   string     `json:"assets_base_url,omitempty"`
-	SubdomainPrefix string     `json:"subdomain_prefix,omitempty"`
+	Username         string     `json:"username"`
+	Role             string     `json:"role"`
+	Enabled          bool       `json:"enabled"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	AllowedPorts     []int      `json:"allowed_ports"`
+	Quotas           quotaView  `json:"quotas"`
+	TOTPEnabled      bool       `json:"totp_enabled"`
+	PendingTOTP      bool       `json:"pending_totp"`
+	RecoveryCodes    int        `json:"recovery_codes"`
+	ActiveSessions   int        `json:"active_sessions"`
+	ReauthFresh      bool       `json:"reauth_fresh"`
+	AssetsBaseURL    string     `json:"assets_base_url,omitempty"`
+	SubdomainPrefix  string     `json:"subdomain_prefix,omitempty"`
+	PWAManifestToken string     `json:"pwa_manifest_token,omitempty"`
 }
 
 func (h *handler) profile(w http.ResponseWriter, r *http.Request, sess model.WebSession, user model.User) {
@@ -35,8 +36,9 @@ func (h *handler) profile(w http.ResponseWriter, r *http.Request, sess model.Web
 	sessions, _ := h.Service.WebSessions(r.Context(), user.Username)
 	cfg, _ := h.Service.SettingsCached()
 	view := meView{
-		AssetsBaseURL: cfg.AssetsBaseURL,
-		Username:      user.Username, Role: user.Role, Enabled: user.IsEnabled(),
+		AssetsBaseURL:    cfg.AssetsBaseURL,
+		PWAManifestToken: h.Service.PWAManifestToken(user.Username),
+		Username:         user.Username, Role: user.Role, Enabled: user.IsEnabled(),
 		AllowedPorts:    user.AllowedPorts,
 		SubdomainPrefix: user.SubdomainPrefix,
 		Quotas: quotaView{

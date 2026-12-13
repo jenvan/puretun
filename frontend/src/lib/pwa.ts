@@ -30,6 +30,13 @@ if (typeof window !== "undefined") {
   })
 }
 
+export function setManifestToken(token?: string) {
+  if (typeof document === "undefined") return
+  const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
+  if (!link) return
+  link.href = token ? `/manifest.webmanifest?t=${encodeURIComponent(token)}` : "/manifest.webmanifest"
+}
+
 export function usePwaInstall() {
   const canInstall = computed(() => !installed.value && !!deferredPrompt.value)
 

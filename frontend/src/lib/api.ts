@@ -86,6 +86,7 @@ export interface Me {
   reauth_fresh: boolean
   assets_base_url?: string
   subdomain_prefix?: string
+  pwa_manifest_token?: string
 }
 
 export interface SSHKey {

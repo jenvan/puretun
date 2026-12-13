@@ -30,6 +30,12 @@ func normalizeHost(hostport string) string {
 
 // ServeHTTP 只接受根域、单层映射子域，其他 Host 一律 404。
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// PWA scope_extensions 关联文件：所有映射子域统一由网关回答，
+	// 不能转发给内网应用，也不能要求登录（Chromium 取它不带 cookie）。
+	if r.URL.Path == "/.well-known/web-app-origin-association" {
+		h.serveOriginAssociation(w, r)
+		return
+	}
 	host := normalizeHost(r.Host)
 	switch {
 	case host == h.root:
@@ -50,11 +56,34 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// serveOriginAssociation 输出当前根域的 PWA 关联文件。
+func (h *Handler) serveOriginAssociation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	scheme := "https"
+	if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "http"
+	}
+	authority := h.root
+	if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "80" && port != "443" {
+		authority += ":" + port
+	}
+	body := `{"` + scheme + `://` + authority + `/":{"scope":"/"},"` + scheme + `://` + authority + `":{"scope":"/"}}`
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write([]byte(body))
+}
+
 // backendPath 报告路径属于服务端保留路由，禁止 SPA 回退接管。
 func backendPath(p string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/") ||
 		p == "/ws" || strings.HasPrefix(p, "/ws/") ||
 		p == "/webhooks" || strings.HasPrefix(p, "/webhooks/") ||
 		p == "/authorize" ||
+		p == "/manifest.webmanifest" ||
 		p == "/health"
 }

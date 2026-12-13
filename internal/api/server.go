@@ -53,6 +53,7 @@ func NewHandler(d Deps) http.Handler {
 	}
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /manifest.webmanifest", h.pwaManifestHandler)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

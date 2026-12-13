@@ -43,3 +43,17 @@ func TestHostDispatch(t *testing.T) {
 }
 
 var _ = http.MethodGet
+
+func TestOriginAssociationOnAnySubdomain(t *testing.T) {
+	g := New("tunnel.test", tagHandler("api"), tagHandler("web"), tagHandler("tunnel"))
+	req := httptest.NewRequest("GET", "/.well-known/web-app-origin-association", nil)
+	req.Host = "nas.tunnel.test"
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("关联文件响应异常: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Body.String() != `{"http://tunnel.test/":{"scope":"/"},"http://tunnel.test":{"scope":"/"}}` {
+		t.Fatalf("关联文件内容异常: %s", rec.Body.String())
+	}
+}

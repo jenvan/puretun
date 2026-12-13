@@ -2,6 +2,19 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] PWA scope_extensions 接入 HTTP 子域
+
+### 变更
+
+- manifest 改为动态端点：带当前用户签名票据时，枚举最多 10 个已启用 HTTP
+  映射子域写入 `scope_extensions`；无票据仍返回合法 manifest，不泄露设备清单。
+- 票据 HMAC 绑定用户与 24 小时有效期，放在 manifest query 中；前端登录后
+  自动更新 `<link rel="manifest">`。
+- 所有映射子域全局拦截 `/.well-known/web-app-origin-association`，返回根域
+  manifest id 的关联文件；不受登录/内网应用影响。
+- 新增 API/service/gateway 测试，覆盖 scope_extensions、匿名 manifest 与关联文件。
+- 更新 PRD/TAD/OPERATIONS/AGENTS。
+
 ## [2026-12-13] 多选命令增加自动重连复制
 
 ### 变更

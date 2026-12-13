@@ -286,7 +286,7 @@ M12 已落地以下行为：
 
 ### 7.4 PWA 与用户交互
 
-manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；HTTP 子域服务位于其他 origin，进入浏览器标签。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
+manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；HTTP 子域通过动态 manifest 的 `scope_extensions` 接入（签名票据、最多 10 个），每个子域由网关统一回答 `/.well-known/web-app-origin-association`；不支持或超出上限时回退浏览器标签。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
 
 Service Worker 只缓存公共静态外壳与指纹资源，更新时清理旧版本。不缓存认证 API、用户服务 HTML、远程会话、凭据或私有数据。离线展示可理解状态，恢复网络后重新鉴权。
 
