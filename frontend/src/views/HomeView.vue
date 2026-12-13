@@ -35,6 +35,11 @@ const groups = computed(() => {
 const quota = computed(() => state.me?.quotas)
 
 
+function openHref(m: MappingCard): string | undefined {
+  if (m.protocol === "http" && m.url) return `/open/${m.id}`
+  return m.url || m.web_path || undefined
+}
+
 function protocolClass(protocol: MappingCard["protocol"]): string {
   switch (protocol) {
     case "http": return "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
@@ -104,9 +109,9 @@ onMounted(load)
           :is="m.url || m.web_path ? 'a' : 'div'"
           v-for="m in group.items"
           :key="m.id"
-          :href="m.url || m.web_path || undefined"
-          :target="m.url || m.web_path ? '_blank' : undefined"
-          :rel="m.url || m.web_path ? 'noopener' : undefined"
+          :href="openHref(m)"
+          :target="openHref(m) ? '_blank' : undefined"
+          :rel="openHref(m) ? 'noopener' : undefined"
           class="group flex w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-3 text-left transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-blue-700 dark:hover:bg-blue-950/30"
         >
           <div class="min-w-0">

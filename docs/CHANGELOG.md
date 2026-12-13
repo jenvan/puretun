@@ -2,6 +2,16 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] HTTP 服务同源跳转页
+
+### 变更
+
+- 新增 `/open/{id}` 同源跳转页：HTTP 映射先在同源新标签打开该页，再
+  `location.replace` 到子域 URL，避免 Chrome 桌面把跨源 `target=_blank`
+  直接交给普通浏览器。
+- 首页/映射页 HTTP 入口改为 `/open/{id}`；RDP/VNC/SSH 仍直接打开同源页面。
+- 保留 scope_extensions 关联文件；配合签名的初始 manifest link 使用。
+
 ## [2026-12-13] PWA scope_extensions 接入 HTTP 子域
 
 ### 变更

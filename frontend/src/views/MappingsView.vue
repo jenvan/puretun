@@ -157,6 +157,11 @@ function commandFor(list: MappingCard[]): string {
   return `ssh -T -p ${first.ssh_port} ${first.username}@${first.ssh_host} ${forwards.join(" ")}`
 }
 
+function openHref(m: MappingCard): string | undefined {
+  if (m.protocol === "http" && m.url) return `/open/${m.id}`
+  return m.url || m.web_path || undefined
+}
+
 const combinedCommand = computed(() => commandFor(selectedMappings.value))
 const reconnectCommand = computed(() => {
   if (!combinedCommand.value) return ""
@@ -428,8 +433,8 @@ onMounted(load)
                 <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
               </button>
               <a
-                v-if="m.online && (m.url || m.web_path)"
-                :href="m.url || m.web_path"
+                v-if="m.online && openHref(m)"
+                :href="openHref(m)"
                 target="_blank"
                 rel="noopener"
                 class="ml-1 flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
