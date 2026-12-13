@@ -10,6 +10,8 @@ const mapping = ref<MappingCard | null>(null)
 const terminalEl = ref<HTMLElement | null>(null)
 const status = ref<"login" | "connecting" | "hostkey" | "ready" | "closed">("login")
 const confirmLabel = ref("重连")
+const keyPanelOpen = ref(false)
+const privateKey = ref("")
 
 interface Term {
   cols: number
@@ -37,6 +39,7 @@ let phase: "username" | "password" | "connecting" | "hostkey" | "ready" | "close
 let resizeHandler: (() => void) | null = null
 let pendingTrust = ""
 let pendingReplace = false
+let usePrivateKey = false
 const encoder = new TextEncoder()
 
 function write(text: string) {
@@ -92,6 +95,7 @@ function connect(trust = "", replace = false) {
       username,
       password,
       trust,
+      private_key: usePrivateKey ? privateKey.value : "",
       replace_hostkey: replace,
       cols: term?.cols ?? 80,
       rows: term?.rows ?? 24,
@@ -130,6 +134,8 @@ function connect(trust = "", replace = false) {
         status.value = "ready"
         confirmLabel.value = "断开"
         password = ""
+        privateKey.value = ""
+        usePrivateKey = false
         write("\r\n")
         await nextTick()
         fitAddon?.fit()
@@ -198,8 +204,12 @@ function handleLoginData(data: string) {
         }
         username = line.trim()
         line = ""
-        phase = "password"
-        write("password: ")
+        if (usePrivateKey && privateKey.value) {
+          connect("")
+        } else {
+          phase = "password"
+          write("password: ")
+        }
       } else if (phase === "password") {
         password = line
         line = ""
@@ -271,6 +281,25 @@ function reconnectOrDisconnect() {
   promptLogin()
 }
 
+function openKeyPanel() {
+  keyPanelOpen.value = true
+}
+
+function applyPrivateKey() {
+  const key = privateKey.value.trim()
+  if (!key) return
+  usePrivateKey = true
+  privateKey.value = key
+  keyPanelOpen.value = false
+  write("\r\n已加载临时私钥（仅本次会话内存）。\r\n")
+  promptLogin()
+}
+
+function clearPrivateKey() {
+  usePrivateKey = false
+  privateKey.value = ""
+}
+
 function leave() {
   ws?.close()
   router.push("/mappings")
@@ -309,7 +338,28 @@ onBeforeUnmount(() => {
         >
           {{ phase === "ready" ? "断开" : confirmLabel }}
         </button>
+        <button v-if="phase !== 'ready'" type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="openKeyPanel">私钥</button>
         <button type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="leave">退出</button>
+      </div>
+    </div>
+
+    <div v-if="keyPanelOpen" class="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4">
+      <div class="w-full max-w-lg rounded-xl border border-white/10 bg-neutral-950/95 p-4 text-neutral-100 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold">临时私钥登录</h2>
+          <button type="button" class="text-xs text-neutral-400 hover:text-white" @click="keyPanelOpen = false">关闭</button>
+        </div>
+        <p class="mt-1 text-xs text-neutral-400">私钥仅用于本次连接，不写入数据库、日志或浏览器持久存储。加载后输入 login as 即用私钥认证。</p>
+        <textarea
+          v-model="privateKey"
+          rows="6"
+          class="mt-2 w-full rounded-md border border-white/15 bg-black/50 p-2 font-mono text-xs text-neutral-100 focus:border-blue-500 focus:outline-none"
+          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+        />
+        <div class="mt-3 flex justify-end gap-2">
+          <button type="button" class="rounded-md border border-white/15 px-3 py-1.5 text-xs text-neutral-300 hover:bg-white/10" @click="keyPanelOpen = false">取消</button>
+          <button type="button" class="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500" @click="applyPrivateKey">加载私钥</button>
+        </div>
       </div>
     </div>
   </div>

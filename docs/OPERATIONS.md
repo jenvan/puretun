@@ -163,7 +163,7 @@ make web-dev         # Vite 开发服务器（默认 127.0.0.1:5173）
 SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/ssh/<映射ID>` 或 `/vnc/<映射ID>`；仅映射所有者可访问，管理员也不例外。
 
 - **页面形态**：SSH/VNC/RDP 都在新标签页打开独立全屏页面，不显示根域导航、卡片边框或页面 padding；控制菜单以半透明浮动条显示在右上角（VNC 使用 noVNC 自带控制栏）。
-- **SSH**：TTY 登录流程已在 mock 目标验证；真实目标请使用客户端侧可达的 SSH 主机（映射目标由客户端 `-R` 决定）。终端内依次提示 `login as:` 与 `password:`，凭据直接输入 TTY；首次连接的指纹确认也在终端中以 yes/no 完成。目标主机密钥变化会显示警告，输入 yes 才会替换并写入审计。终端支持 UTF-8、窗口 resize 与退出状态；凭据不写入数据库、日志或浏览器持久存储；浮动菜单可断开、重连或退出。
+- **SSH**：TTY 登录流程已在 mock 目标验证；真实目标请使用客户端侧可达的 SSH 主机（映射目标由客户端 `-R` 决定）。终端内依次提示 `login as:` 与 `password:`，凭据直接输入 TTY；浮动菜单“私钥”可加载仅本次会话有效的临时私钥，加载后输入 `login as` 即用私钥认证。首次连接的指纹确认也在终端中以 yes/no 完成。目标主机密钥变化会显示警告，输入 yes 才会替换并写入审计。终端支持 UTF-8、窗口 resize 与退出状态；凭据不写入数据库、日志或浏览器持久存储；浮动菜单可断开、重连或退出。
 - **VNC**：已在真实 Windows VNC 目标上通过密码认证并显示桌面（noVNC 原生界面/控制栏）。使用 noVNC 原生 `vnc.html` 控制界面（`?ui=lite` 切换 `vnc_lite.html`），支持 URL 参数 `resize=scale|remote`、`view_only`、`quality`、`compression`、`show_dot`、`reconnect`。RFB 与认证在目标端完成，密码由 noVNC 的凭证面板输入；缩放、全屏、剪贴板等使用 noVNC 原生控制。VNC 的 AES 认证依赖 Web Crypto，页面必须运行在 HTTPS 或 localhost 安全上下文，HTTP 公网访问会报 `crypto.subtle` 不可用。
 - **RDP**：独立全屏页面，登录面板与右上角控制条浮动显示；桌面尺寸按当前视口计算并使用 fit 缩放，避免固定高度裁切。关闭登录面板后可随时从浮动条重新打开。
 - **会话边界**：每映射并发受 `remote.max_sessions` 限制，空闲超过 `remote.idle_timeout` 自动断开；映射停用、用户停用、会话撤权或隧道断开时连接关闭。WebSocket 要求同源且校验映射归属、协议、enabled/online。
