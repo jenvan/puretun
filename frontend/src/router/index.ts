@@ -4,13 +4,13 @@ import { refreshMe, state } from "@/lib/session"
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", redirect: "/mappings" },
+    { path: "/", name: "home", component: () => import("@/views/HomeView.vue"), meta: { auth: true } },
     { path: "/mappings", name: "mappings", component: () => import("@/views/MappingsView.vue"), meta: { auth: true } },
     { path: "/ssh/:id", name: "ssh", component: () => import("@/views/SshView.vue"), meta: { auth: true, fullscreen: true } },
     { path: "/rdp/:id", name: "rdp", component: () => import("@/views/RdpView.vue"), meta: { auth: true, fullscreen: true } },
     { path: "/vnc/:id", name: "vnc", component: () => import("@/views/VncView.vue"), meta: { auth: true, fullscreen: true } },
     { path: "/admin", name: "admin", component: () => import("@/views/AdminView.vue"), meta: { auth: true, admin: true } },
-    { path: "/dashboard", redirect: "/mappings" },
+    { path: "/dashboard", redirect: "/" },
     { path: "/settings", name: "settings", component: () => import("@/views/SettingsView.vue"), meta: { auth: true } },
     { path: "/login", name: "login", component: () => import("@/views/LoginView.vue"), meta: { bare: true } },
     { path: "/setup", name: "setup", component: () => import("@/views/SetupView.vue"), meta: { bare: true } },
@@ -23,12 +23,12 @@ router.beforeEach(async (to) => {
   if (state.needsSetup) {
     return to.name === "setup" ? true : { name: "setup" }
   }
-  if (to.name === "setup") return { name: "mappings" }
+  if (to.name === "setup") return { name: "home" }
   if (to.meta.auth) {
     if (!state.me) return { name: "login", query: { redirect: to.fullPath } }
     if (state.me.pending_totp) return { name: "login", query: { step: "totp" } }
   }
-  if ((to.name === "login" || to.name === "setup") && state.me) return { name: "mappings" }
+  if ((to.name === "login" || to.name === "setup") && state.me) return { name: "home" }
   return true
 })
 

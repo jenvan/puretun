@@ -208,11 +208,11 @@ onMounted(async () => {
 <template>
   <div v-if="me" class="space-y-5">
     <div class="flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div class="hidden sm:block">
         <h1 class="text-xl font-semibold sm:text-2xl">设置</h1>
         <p class="mt-1 text-sm text-neutral-500">安全、公钥、登录设备与账户配额。</p>
       </div>
-      <div class="text-right text-xs text-neutral-500">
+      <div class="hidden text-right text-xs text-neutral-500 sm:block">
         <p>{{ me.username }} · {{ me.role === "admin" ? "管理员" : "用户" }}</p>
         <p v-if="me.subdomain_prefix">子域前缀 {{ me.subdomain_prefix }}</p>
       </div>
@@ -221,7 +221,7 @@ onMounted(async () => {
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
-    <div class="flex gap-1 overflow-x-auto border-b border-neutral-200 pb-2 text-sm dark:border-neutral-800">
+    <div class="sticky top-14 z-20 -mx-4 flex gap-1 overflow-x-auto border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
       <button
         v-for="item in [
           { id: 'security', label: '账户安全' },

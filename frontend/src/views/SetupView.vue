@@ -27,7 +27,7 @@ async function submit() {
   try {
     await api.post("/api/setup", { token: token.value.trim(), username: username.value.trim(), password: password.value })
     await refreshMe()
-    await router.push({ name: "mappings" })
+    await router.push({ name: "home" })
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : "初始化失败"
   } finally {

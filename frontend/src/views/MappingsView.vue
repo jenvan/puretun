@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue"
-import { Copy, Check } from "lucide-vue-next"
+import { Check, Copy, ExternalLink, Pencil, Plus, Trash2 } from "lucide-vue-next"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 import { state } from "@/lib/session"
 import Button from "@/components/ui/Button.vue"
@@ -19,7 +19,6 @@ const search = ref("")
 const protocolFilter = ref("all")
 const statusFilter = ref("all")
 const editorOpen = ref(false)
-const commandOpen = ref(false)
 const editingID = ref<string | null>(null)
 const protocolTouched = ref(false)
 const recommendation = ref("")
@@ -117,7 +116,6 @@ const groups = computed(() => {
 
 const selectedMappings = computed(() => mappings.value.filter((m) => selected.value.has(m.id)))
 const onlineCount = computed(() => mappings.value.filter((m) => m.enabled && m.online).length)
-const allVisibleSelected = computed(() => filtered.value.length > 0 && filtered.value.every((m) => selected.value.has(m.id)))
 
 function formatBytes(n: number): string {
   if (!n) return "0 B"
@@ -164,10 +162,6 @@ function toggleSelect(id: string) {
   selected.value = next
 }
 
-function selectAllVisible() {
-  selected.value = allVisibleSelected.value ? new Set() : new Set(filtered.value.map((m) => m.id))
-}
-
 function selectGroup(items: MappingCard[], checked: boolean) {
   const next = new Set(selected.value)
   for (const m of items) {
@@ -198,11 +192,6 @@ async function copyText(text: string, key: string) {
     if (copied.value === key) copied.value = ""
   }, 1500)
   notice.value = "命令已复制。"
-}
-
-function openMultiCommand() {
-  if (!selected.value.size) return
-  commandOpen.value = true
 }
 
 watch(
@@ -353,47 +342,31 @@ onMounted(load)
 
 <template>
   <div class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h1 class="text-lg font-semibold sm:text-xl">映射</h1>
-        <p class="text-xs text-neutral-500">{{ onlineCount }} 在线 / 共 {{ mappings.length }} 个 · 配额 {{ state.me?.quotas.max_mappings ?? "-" }} · 勾选多项可生成一条命令</p>
+    <div class="flex items-end justify-between gap-2">
+      <div class="hidden sm:block">
+        <h1 class="text-xl font-semibold">映射</h1>
+        <p class="text-xs text-neutral-500">{{ onlineCount }} 在线 / 共 {{ mappings.length }} 个 · 配额 {{ state.me?.quotas.max_mappings ?? "-" }} · 勾选多项自动生成命令</p>
       </div>
-      <Button size="sm" @click="openCreate">新建映射</Button>
+      <div class="hidden sm:block"><Button size="sm" @click="openCreate">新建映射</Button></div>
     </div>
 
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
-    <div class="flex flex-wrap items-end gap-2">
-      <div class="min-w-48 flex-1">
-        <Input v-model="search" placeholder="搜索名称、子域、目标或 ID" />
+    <div class="sticky top-14 z-20 -mx-4 flex flex-wrap items-center gap-2 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:bg-neutral-950/95 sm:static sm:mx-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+      <div class="min-w-40 flex-1">
+        <Input v-model="search" placeholder="搜索映射" />
       </div>
-      <div>
-        <Label class="sr-only">协议</Label>
-        <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
-          <option value="all">全部</option>
-          <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
-        </select>
-      </div>
-      <div>
-        <Label class="sr-only">状态</Label>
-        <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
-          <option value="all">全部</option>
-          <option value="online">在线</option>
-          <option value="offline">离线</option>
-          <option value="disabled">停用</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800">
-      <label class="flex items-center gap-2">
-        <input type="checkbox" class="h-4 w-4" :checked="allVisibleSelected" @change="selectAllVisible" />
-        全选当前筛选
-      </label>
-      <span class="text-neutral-500">已选 {{ selected.size }} 项</span>
-      <Button size="sm" :disabled="!selected.size" @click="openMultiCommand">生成一条命令</Button>
-      <Button v-if="selected.size" size="sm" variant="ghost" @click="clearSelection">清空</Button>
+      <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+        <option value="all">全部协议</option>
+        <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
+      </select>
+      <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+        <option value="all">全部状态</option>
+        <option value="online">在线</option>
+        <option value="offline">离线</option>
+        <option value="disabled">停用</option>
+      </select>
     </div>
 
     <div v-if="loading" class="text-sm text-neutral-500">加载中…</div>
@@ -438,8 +411,8 @@ onMounted(load)
                 </p>
                 <p class="break-all font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
               </div>
-              <div class="flex shrink-0 items-center gap-2">
-                <span class="text-xs text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
+              <div class="ml-auto flex shrink-0 items-center gap-2">
+                <span class="hidden text-xs text-neutral-500 sm:inline">{{ m.enabled ? "启用" : "停用" }}</span>
                 <button
                   type="button"
                   role="switch"
@@ -449,11 +422,13 @@ onMounted(load)
                   :class="m.enabled ? 'bg-blue-600' : 'bg-neutral-300 dark:bg-neutral-700'"
                   @click="toggle(m)"
                 >
-                  <span
-                    class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
-                    :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'"
-                  />
+                  <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
                 </button>
+                <div class="flex items-center gap-0.5 border-l border-neutral-200 pl-1.5 dark:border-neutral-800">
+                  <button v-if="m.url || m.web_path" type="button" class="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="打开" aria-label="打开" @click="openMapping(m)"><ExternalLink class="h-3.5 w-3.5" /></button>
+                  <button type="button" class="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="编辑" aria-label="编辑" @click="openEdit(m)"><Pencil class="h-3.5 w-3.5" /></button>
+                  <button type="button" class="rounded p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400" title="删除" aria-label="删除" @click="remove(m)"><Trash2 class="h-3.5 w-3.5" /></button>
+                </div>
               </div>
             </div>
 
@@ -471,33 +446,31 @@ onMounted(load)
               </button>
             </div>
 
-            <div class="flex flex-wrap justify-end gap-2">
-              <Button v-if="m.url || m.web_path" size="sm" variant="outline" @click="openMapping(m)">打开</Button>
-              <Button size="sm" variant="outline" @click="openEdit(m)">编辑</Button>
-              <Button size="sm" variant="destructive" @click="remove(m)">删除</Button>
-            </div>
           </div>
         </article>
       </Card>
     </section>
 
-    <div v-if="commandOpen" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
-      <div class="mt-12 w-full max-w-2xl rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900">
-        <div class="flex items-center justify-between gap-3">
-          <h2 class="text-lg font-semibold">合并命令（{{ selectedMappings.length }} 条映射）</h2>
-          <Button variant="outline" size="sm" @click="commandOpen = false">关闭</Button>
-        </div>
-        <p class="mt-1 text-xs text-neutral-500">在末尾追加新的 <code>-R</code> 即可继续增加映射；命令使用当前账号与 SSH 端口。</p>
-        <pre class="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-neutral-100 p-3 font-mono text-xs dark:bg-neutral-950">{{ combinedCommand }}</pre>
-        <div class="mt-4 flex justify-end gap-2">
-          <Button @click="copyText(combinedCommand, 'combined')">
-            <Check v-if="copied === 'combined'" class="mr-1 h-4 w-4" />
-            <Copy v-else class="mr-1 h-4 w-4" />
-            复制命令
-          </Button>
-        </div>
+    <div v-if="selected.size" class="fixed inset-x-0 bottom-16 z-40 mx-auto max-w-3xl px-3 sm:bottom-5">
+      <div class="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white/95 p-2 shadow-xl backdrop-blur dark:border-neutral-700 dark:bg-neutral-900/95">
+        <span class="shrink-0 text-xs text-neutral-500">{{ selected.size }} 项</span>
+        <code class="min-w-0 flex-1 truncate rounded bg-neutral-100 px-2 py-1 font-mono text-[11px] text-neutral-700 dark:bg-neutral-950 dark:text-neutral-300">{{ combinedCommand }}</code>
+        <button type="button" class="shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="复制命令" @click="copyText(combinedCommand, 'combined')">
+          <Check v-if="copied === 'combined'" class="h-4 w-4" /><Copy v-else class="h-4 w-4" />
+        </button>
+        <button type="button" class="shrink-0 text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100" @click="clearSelection">清空</button>
       </div>
     </div>
+
+    <button
+      v-if="!selected.size"
+      type="button"
+      class="fixed bottom-20 right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-blue-600 text-white shadow-lg shadow-blue-600/30 sm:hidden"
+      aria-label="新建映射"
+      @click="openCreate"
+    >
+      <Plus class="h-5 w-5" />
+    </button>
 
     <div v-if="editorOpen" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
       <div class="mt-12 w-full max-w-xl rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900">
