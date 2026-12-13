@@ -1148,6 +1148,40 @@ func RotateKey(ctx context.Context, db *sql.DB, previous, next string) error {
 			return err
 		}
 	}
+	certRows, err := tx.QueryContext(ctx, "SELECT id,key_cipher,key_version FROM tls_certificates")
+	if err != nil {
+		return err
+	}
+	type certChange struct {
+		id     string
+		cipher []byte
+	}
+	var certChanges []certChange
+	for certRows.Next() {
+		var id string
+		var cipherText []byte
+		var version int
+		if err = certRows.Scan(&id, &cipherText, &version); err != nil {
+			_ = certRows.Close()
+			return err
+		}
+		purpose := tlsCertKeyPurpose + ":" + id + ":v1"
+		plain, err := before.Open(purpose, cipherText, version)
+		if err != nil {
+			_ = certRows.Close()
+			return err
+		}
+		certChanges = append(certChanges, certChange{id: id, cipher: after.Seal(purpose, plain)})
+		clear(plain)
+	}
+	if err = errors.Join(certRows.Err(), certRows.Close()); err != nil {
+		return err
+	}
+	for _, c := range certChanges {
+		if _, err = tx.ExecContext(ctx, "UPDATE tls_certificates SET key_cipher=?,key_version=? WHERE id=?", c.cipher, auth.KeyVersion, c.id); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, "UPDATE install_key SET verifier=? WHERE id=1", after.Seal(keyPurpose, keyProbe)); err != nil {
 		return err
 	}
