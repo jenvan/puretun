@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue"
-import { Check, Copy, ExternalLink, Pencil, Plus, Trash2 } from "lucide-vue-next"
+import { Check, Copy, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 import { state } from "@/lib/session"
 import Button from "@/components/ui/Button.vue"
@@ -158,6 +158,10 @@ function commandFor(list: MappingCard[]): string {
 }
 
 const combinedCommand = computed(() => commandFor(selectedMappings.value))
+const reconnectCommand = computed(() => {
+  if (!combinedCommand.value) return ""
+  return `trap 'echo -e "\nBye ~\n"; exit 0' INT; while true; do echo -e "\nStarting ... \n"; ${combinedCommand.value}; echo -e "\nPress Ctrl + C to exit in 3 seconds ... \n"; sleep 3; done`
+})
 
 function isSelected(id: string) {
   return selected.value.has(id)
@@ -475,6 +479,15 @@ onMounted(load)
         <code class="min-w-0 flex-1 truncate rounded bg-neutral-100 px-2 py-1 font-mono text-[11px] text-neutral-700 dark:bg-neutral-950 dark:text-neutral-300">{{ combinedCommand }}</code>
         <button type="button" class="shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="复制命令" @click="copyText(combinedCommand, 'combined')">
           <Check v-if="copied === 'combined'" class="h-4 w-4" /><Copy v-else class="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          :title="copied === 'reconnect' ? '已复制自动重连命令' : '复制自动重连命令（Ctrl+C 退出）'"
+          aria-label="复制自动重连命令"
+          @click="copyText(reconnectCommand, 'reconnect')"
+        >
+          <Check v-if="copied === 'reconnect'" class="h-4 w-4" /><RefreshCw v-else class="h-4 w-4" />
         </button>
         <button type="button" class="shrink-0 text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100" @click="clearSelection">清空</button>
       </div>
