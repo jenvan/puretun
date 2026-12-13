@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 
@@ -20,6 +20,14 @@ let component: any = null
 let rdpModule: any = null
 
 const title = computed(() => mapping.value?.name || "RDP")
+
+watch(
+  title,
+  (value) => {
+    document.title = `${value} · RDP - PureTun`
+  },
+  { immediate: true },
+)
 
 async function loadMapping() {
   try {

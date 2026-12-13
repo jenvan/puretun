@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue"
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 import { loadGhostty } from "@/lib/assets"
@@ -7,6 +7,14 @@ import { loadGhostty } from "@/lib/assets"
 const route = useRoute()
 const router = useRouter()
 const mapping = ref<MappingCard | null>(null)
+
+watch(
+  mapping,
+  (m) => {
+    document.title = m?.name ? `${m.name} · SSH - PureTun` : "SSH - PureTun"
+  },
+  { immediate: true },
+)
 const terminalEl = ref<HTMLElement | null>(null)
 const status = ref<"login" | "connecting" | "hostkey" | "ready" | "closed">("login")
 const confirmLabel = ref("重连")

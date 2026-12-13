@@ -12,6 +12,7 @@
 - 映射卡片的“在线/打开”改为 `<a target="_blank" rel="noopener">`；首页在线
   卡同样使用链接。HTTP 映射打开地图子域，RDP/VNC/SSH 打开同源 Web 入口，均
   在新标签页中打开，不再替换当前页面。
+- RDP/VNC/SSH 页面标题改为“映射名 · 协议 - PureTun”，不再全部显示 PureTun；HTTP 子域为独立 origin，仍按浏览器安全模型进入浏览器标签。
 - release-check 增加 tabbed/home tab/new tab/图标文件检查。
 - 更新 OPERATIONS/AGENTS 的 PWA 行为说明。
 
