@@ -73,13 +73,14 @@ export interface Me {
   enabled: boolean
   expires_at?: string
   allowed_ports: number[]
-  quotas: { max_connections: number; max_mappings: number; allow_tcp: boolean }
+  quotas: { max_connections: number; max_mappings: number; allow_tcp: boolean; allow_http: boolean }
   totp_enabled: boolean
   pending_totp: boolean
   recovery_codes: number
   active_sessions: number
   reauth_fresh: boolean
   assets_base_url?: string
+  subdomain_prefix?: string
 }
 
 export interface SSHKey {
@@ -146,9 +147,15 @@ export interface AdminUser {
   MaxMappings?: number
   AllowTCP?: boolean
   AllowEgress?: boolean
+  AllowHTTP?: boolean
+  SubdomainPrefix?: string
+  allow_http_effective: boolean
+  allow_tcp_effective: boolean
   TOTPEnabled: boolean
   online_connections: number
   mapping_count: number
+  CreatedAt?: string
+  Note?: string
 }
 
 export interface AdminOverview {

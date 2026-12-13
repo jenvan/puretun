@@ -116,6 +116,7 @@ const groups = computed(() => {
 })
 
 const selectedMappings = computed(() => mappings.value.filter((m) => selected.value.has(m.id)))
+const onlineCount = computed(() => mappings.value.filter((m) => m.enabled && m.online).length)
 const allVisibleSelected = computed(() => filtered.value.length > 0 && filtered.value.every((m) => selected.value.has(m.id)))
 
 function formatBytes(n: number): string {
@@ -351,32 +352,31 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex flex-wrap items-center justify-between gap-3">
+  <div class="space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h1 class="text-2xl font-semibold">映射</h1>
-        <p class="mt-1 text-sm text-neutral-500">勾选多条映射可生成一条 SSH 命令；账号@主机在前，-R 可继续追加。</p>
+        <h1 class="text-lg font-semibold sm:text-xl">映射</h1>
+        <p class="text-xs text-neutral-500">{{ onlineCount }} 在线 / 共 {{ mappings.length }} 个 · 配额 {{ state.me?.quotas.max_mappings ?? "-" }} · 勾选多项可生成一条命令</p>
       </div>
-      <Button @click="openCreate">新建映射</Button>
+      <Button size="sm" @click="openCreate">新建映射</Button>
     </div>
 
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
-    <div class="flex flex-wrap items-end gap-3">
-      <div class="min-w-56 flex-1">
-        <Label>搜索</Label>
-        <Input v-model="search" placeholder="名称、子域、目标或 ID" />
+    <div class="flex flex-wrap items-end gap-2">
+      <div class="min-w-48 flex-1">
+        <Input v-model="search" placeholder="搜索名称、子域、目标或 ID" />
       </div>
       <div>
-        <Label>协议</Label>
+        <Label class="sr-only">协议</Label>
         <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
           <option value="all">全部</option>
           <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
         </select>
       </div>
       <div>
-        <Label>状态</Label>
+        <Label class="sr-only">状态</Label>
         <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
           <option value="all">全部</option>
           <option value="online">在线</option>
@@ -386,7 +386,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800">
+    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800">
       <label class="flex items-center gap-2">
         <input type="checkbox" class="h-4 w-4" :checked="allVisibleSelected" @change="selectAllVisible" />
         全选当前筛选

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue"
+import { useRouter } from "vue-router"
+import { ArrowLeft, Moon, Sun } from "lucide-vue-next"
 import {
   api,
   ApiError,
@@ -12,30 +14,35 @@ import {
   type MappingCard,
   type SettingsView,
 } from "@/lib/api"
+import { logout, state } from "@/lib/session"
+import { currentTheme, toggleTheme } from "@/lib/theme"
 import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
-import Card from "@/components/ui/Card.vue"
 import Alert from "@/components/ui/Alert.vue"
 import Badge from "@/components/ui/Badge.vue"
 
-type Tab = "overview" | "users" | "mappings" | "connections" | "settings" | "audit"
+type Tab = "overview" | "users" | "mappings" | "connections" | "certs" | "settings" | "audit"
 const tab = ref<Tab>("overview")
 const tabs: { id: Tab; label: string }[] = [
   { id: "overview", label: "概览" },
   { id: "users", label: "用户" },
   { id: "mappings", label: "映射" },
   { id: "connections", label: "连接" },
+  { id: "certs", label: "证书" },
   { id: "settings", label: "系统设置" },
   { id: "audit", label: "安全审计" },
 ]
+const router = useRouter()
+const theme = ref(currentTheme())
 
 const error = ref("")
 const notice = ref("")
+const busy = ref(false)
 function report(err: unknown, fallback = "操作失败") {
   error.value = err instanceof ApiError ? err.message : fallback
 }
-function clear() {
+function clearMessages() {
   error.value = ""
   notice.value = ""
 }
@@ -47,67 +54,74 @@ const connections = ref<AdminConnection[]>([])
 const settings = ref<SettingsView | null>(null)
 const audit = ref<AuditLog[]>([])
 const backups = ref<BackupInfo[]>([])
-const certs = ref<CertInfo[]>([])
+const activeCerts = ref<CertInfo[]>([])
+const uploadedCerts = ref<{ id: string; name: string; not_after: string; created_at: string }[]>([])
 const auditFilter = reactive({ actor: "", action: "" })
 const createForm = reactive({ username: "", password: "" })
-const busy = ref(false)
 
 async function loadOverview() {
   overview.value = await api.get<AdminOverview>("/api/admin/overview")
-  certs.value = overview.value.certs ?? []
+  activeCerts.value = overview.value.certs ?? []
 }
 async function loadUsers() {
-  const resp = await api.get<{ users: AdminUser[] }>("/api/admin/users")
-  users.value = resp.users ?? []
+  users.value = (await api.get<{ users: AdminUser[] }>("/api/admin/users")).users ?? []
 }
 async function loadMappings() {
-  const resp = await api.get<{ mappings: MappingCard[] }>("/api/admin/mappings")
-  mappings.value = resp.mappings ?? []
+  mappings.value = (await api.get<{ mappings: MappingCard[] }>("/api/admin/mappings")).mappings ?? []
 }
 async function loadConnections() {
-  const resp = await api.get<{ connections: AdminConnection[] }>("/api/admin/connections")
-  connections.value = resp.connections ?? []
+  connections.value = (await api.get<{ connections: AdminConnection[] }>("/api/admin/connections")).connections ?? []
+}
+async function loadCerts() {
+  const resp = await api.get<{ certs: CertInfo[]; uploaded: { id: string; name: string; not_after: string; created_at: string }[] }>("/api/admin/certs")
+  activeCerts.value = resp.certs ?? []
+  uploadedCerts.value = resp.uploaded ?? []
 }
 async function loadSettings() {
   settings.value = await api.get<SettingsView>("/api/admin/settings")
-  const resp = await api.get<{ backups: BackupInfo[] }>("/api/admin/backups")
-  backups.value = resp.backups ?? []
+  backups.value = (await api.get<{ backups: BackupInfo[] }>("/api/admin/backups")).backups ?? []
 }
 async function loadAudit() {
   const params = new URLSearchParams()
   if (auditFilter.actor) params.set("actor", auditFilter.actor)
   if (auditFilter.action) params.set("action", auditFilter.action)
-  const resp = await api.get<{ audit: AuditLog[] }>(`/api/admin/audit?${params.toString()}`)
-  audit.value = resp.audit ?? []
+  audit.value = (await api.get<{ audit: AuditLog[] }>(`/api/admin/audit?${params.toString()}`)).audit ?? []
 }
 
 async function loadTab() {
-  clear()
+  clearMessages()
   try {
     if (tab.value === "overview") await loadOverview()
     if (tab.value === "users") await loadUsers()
     if (tab.value === "mappings") await loadMappings()
     if (tab.value === "connections") await loadConnections()
+    if (tab.value === "certs") await loadCerts()
     if (tab.value === "settings") await loadSettings()
     if (tab.value === "audit") await loadAudit()
   } catch (err) {
     report(err, "读取管理数据失败")
   }
 }
-
 function switchTab(next: Tab) {
   tab.value = next
   void loadTab()
 }
+function switchTheme() {
+  theme.value = toggleTheme()
+}
+async function signOut() {
+  await logout()
+  await router.push({ name: "login" })
+}
 
 async function createUser() {
-  clear()
+  clearMessages()
   busy.value = true
   try {
     await api.post("/api/admin/users", { Username: createForm.username.trim(), Password: createForm.password })
     createForm.username = ""
     createForm.password = ""
-    notice.value = "用户已创建。"
+    notice.value = "用户已创建，可在列表中继续配置权限。"
     await loadUsers()
   } catch (err) {
     report(err, "创建用户失败")
@@ -116,8 +130,112 @@ async function createUser() {
   }
 }
 
+// --- 用户编辑 ---
+const editorUser = ref<AdminUser | null>(null)
+const userForm = reactive({
+  enabled: true,
+  prefix: "",
+  allowHTTP: true,
+  allowTCP: true,
+  allowEgress: false,
+  allowedPorts: "",
+  maxConnections: "" as number | "",
+  maxMappings: "" as number | "",
+  durationValue: 2 as number | "",
+  durationUnit: "h",
+  expiry: "",
+  password: "",
+})
+const units = [
+  { value: "m", label: "分钟", seconds: 60 },
+  { value: "h", label: "小时", seconds: 3600 },
+  { value: "d", label: "天", seconds: 86400 },
+]
+function durationString(value: number | "", unit: string): string {
+  if (value === "" || Number(value) <= 0) return "0s"
+  const u = units.find((x) => x.value === unit)?.seconds ?? 3600
+  return `${Number(value) * u}s`
+}
+function durationParts(ns: number): { value: number | ""; unit: string } {
+  if (!ns) return { value: "", unit: "h" }
+  const seconds = ns / 1e9
+  if (seconds % 86400 === 0) return { value: seconds / 86400, unit: "d" }
+  if (seconds % 3600 === 0) return { value: seconds / 3600, unit: "h" }
+  return { value: Math.max(1, Math.round(seconds / 60)), unit: "m" }
+}
+function toDateInput(value: string | number | Date): string {
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+function openUserEditor(user: AdminUser) {
+  editorUser.value = user
+  const parts = durationParts(user.Duration ?? 0)
+  const expiryAt = user.CreatedAt && user.Expiry ? new Date(new Date(user.CreatedAt).getTime() + Number(user.Expiry) / 1e6) : null
+  Object.assign(userForm, {
+    enabled: user.Enabled ?? true,
+    prefix: user.SubdomainPrefix ?? "",
+    allowHTTP: user.allow_http_effective,
+    allowTCP: user.allow_tcp_effective,
+    allowEgress: user.AllowEgress ?? false,
+    allowedPorts: (user.AllowedPorts ?? []).join(", "),
+    maxConnections: user.MaxConnections ?? "",
+    maxMappings: user.MaxMappings ?? "",
+    durationValue: parts.value,
+    durationUnit: parts.unit,
+    expiry: expiryAt ? toDateInput(expiryAt) : "",
+    password: "",
+  })
+  clearMessages()
+}
+async function saveUser() {
+  if (!editorUser.value) return
+  clearMessages()
+  busy.value = true
+  try {
+    const ports = userForm.allowedPorts
+      .split(/[\s,，]+/)
+      .map((v) => Number(v))
+      .filter((v) => Number.isInteger(v) && v > 0 && v <= 65535)
+    const patch: Record<string, unknown> = {
+      enabled: userForm.enabled,
+      subdomain_prefix: userForm.prefix.trim(),
+      allow_http: userForm.allowHTTP,
+      allow_tcp: userForm.allowTCP,
+      allow_egress: userForm.allowEgress,
+      allowed_ports: ports,
+      duration: durationString(userForm.durationValue, userForm.durationUnit),
+      expiry_at: userForm.expiry ? new Date(userForm.expiry + "T23:59:59").toISOString() : "",
+    }
+    if (userForm.maxConnections !== "") patch.max_connections = Number(userForm.maxConnections)
+    if (userForm.maxMappings !== "") patch.max_mappings = Number(userForm.maxMappings)
+    if (userForm.password) patch.password = userForm.password
+    await api.patch(`/api/admin/users/${encodeURIComponent(editorUser.value.Username)}`, patch)
+    notice.value = "用户设置已保存。"
+    editorUser.value = null
+    await loadUsers()
+  } catch (err) {
+    report(err, "保存用户失败")
+  } finally {
+    busy.value = false
+  }
+}
+async function resetUserQuotas() {
+  if (!editorUser.value) return
+  clearMessages()
+  try {
+    await api.patch(`/api/admin/users/${encodeURIComponent(editorUser.value.Username)}`, { reset_quotas: true })
+    notice.value = "配额已恢复全局默认。"
+    await loadUsers()
+    const fresh = users.value.find((u) => u.Username === editorUser.value?.Username)
+    if (fresh) openUserEditor(fresh)
+  } catch (err) {
+    report(err, "重置配额失败")
+  }
+}
 async function toggleUser(user: AdminUser) {
-  clear()
+  clearMessages()
   try {
     await api.patch(`/api/admin/users/${encodeURIComponent(user.Username)}`, { enabled: !(user.Enabled ?? true) })
     await loadUsers()
@@ -125,10 +243,9 @@ async function toggleUser(user: AdminUser) {
     report(err, "更新用户失败")
   }
 }
-
 async function resetTOTP(user: AdminUser) {
   if (!window.confirm(`清除 ${user.Username} 的两步验证与恢复码？`)) return
-  clear()
+  clearMessages()
   try {
     await api.post(`/api/admin/users/${encodeURIComponent(user.Username)}/reset-totp`)
     notice.value = "已清除两步验证。"
@@ -137,10 +254,9 @@ async function resetTOTP(user: AdminUser) {
     report(err, "清除两步验证失败")
   }
 }
-
 async function deleteUser(user: AdminUser) {
   if (!window.confirm(`删除用户 ${user.Username}？其映射与公钥会一并删除。`)) return
-  clear()
+  clearMessages()
   try {
     await api.del(`/api/admin/users/${encodeURIComponent(user.Username)}`)
     await loadUsers()
@@ -149,8 +265,9 @@ async function deleteUser(user: AdminUser) {
   }
 }
 
+// --- 映射与连接 ---
 async function toggleMapping(m: MappingCard) {
-  clear()
+  clearMessages()
   try {
     await api.post(`/api/admin/mappings/${m.id}/${m.enabled ? "disable" : "enable"}`)
     await loadMappings()
@@ -158,10 +275,9 @@ async function toggleMapping(m: MappingCard) {
     report(err, "更新映射失败")
   }
 }
-
 async function deleteMapping(m: MappingCard) {
   if (!window.confirm(`删除映射 ${m.name}？`)) return
-  clear()
+  clearMessages()
   try {
     await api.del(`/api/admin/mappings/${m.id}`)
     await loadMappings()
@@ -169,10 +285,28 @@ async function deleteMapping(m: MappingCard) {
     report(err, "删除映射失败")
   }
 }
-
+const durationTarget = ref<AdminConnection | null>(null)
+const durationForm = reactive({ value: 30 as number | "", unit: "m" })
+function openDuration(c: AdminConnection) {
+  durationTarget.value = c
+  durationForm.value = 30
+  durationForm.unit = "m"
+}
+async function adjustConnection(extend: boolean) {
+  if (!durationTarget.value) return
+  clearMessages()
+  try {
+    const duration = durationString(durationForm.value, durationForm.unit)
+    await api.post(`/api/admin/connections/${durationTarget.value.id}/${extend ? "extend" : "shrink"}`, { duration })
+    durationTarget.value = null
+    await loadConnections()
+  } catch (err) {
+    report(err, "调整连接失败")
+  }
+}
 async function kickConnection(c: AdminConnection) {
   if (!window.confirm(`断开 ${c.username} 的连接 ${c.id.slice(0, 8)}？`)) return
-  clear()
+  clearMessages()
   try {
     await api.del(`/api/admin/connections/${c.id}`)
     await loadConnections()
@@ -181,50 +315,66 @@ async function kickConnection(c: AdminConnection) {
   }
 }
 
-async function adjustConnection(c: AdminConnection, extend: boolean) {
-  const duration = window.prompt(`${extend ? "延长" : "缩短"}多少时长？（如 30m、1h）`, "30m")
-  if (!duration) return
-  clear()
+// --- 证书 ---
+const certForm = reactive({ name: "", cert: "", key: "" })
+async function uploadCert() {
+  clearMessages()
+  busy.value = true
   try {
-    await api.post(`/api/admin/connections/${c.id}/${extend ? "extend" : "shrink"}`, { duration })
-    await loadConnections()
+    await api.post("/api/admin/certs", { name: certForm.name.trim(), cert: certForm.cert, key: certForm.key })
+    certForm.name = ""
+    certForm.cert = ""
+    certForm.key = ""
+    notice.value = "证书已上传并热加载；上传证书优先于配置文件证书。"
+    await loadCerts()
   } catch (err) {
-    report(err, "调整连接失败")
+    report(err, "上传证书失败")
+  } finally {
+    busy.value = false
   }
 }
-
-async function editSetting(key: string) {
-  const current = settings.value
-  if (!current) return
-  const existing = current.desired?.[key]
-  const value = window.prompt(`设置 ${key}（留空表示删除覆盖，恢复下层值）`, existing?.value ? String(existing.value) : "")
-  if (value === null) return
-  clear()
+async function deleteCert(id: string) {
+  if (!window.confirm("删除该上传证书并热加载？")) return
+  clearMessages()
   try {
-    await api.patch(`/api/admin/settings/${encodeURIComponent(key)}`, {
-      revision: current.revision,
-      ...(value === "" ? { unset: true } : { value }),
-    })
-    notice.value = "设置已保存；可热生效的项立即生效，其余按状态提示重启。"
-    await loadSettings()
+    await api.del(`/api/admin/certs/${encodeURIComponent(id)}`)
+    notice.value = "证书已删除并热加载。"
+    await loadCerts()
   } catch (err) {
-    report(err, "保存设置失败")
+    report(err, "删除证书失败")
   }
 }
-
 async function reloadCerts() {
-  clear()
+  clearMessages()
   try {
     await api.post("/api/admin/certs/reload")
     notice.value = "证书已重新加载。"
-    await loadSettings()
+    await loadCerts()
   } catch (err) {
     report(err, "证书加载失败（已保留旧证书）")
   }
 }
 
+// --- 设置/审计 ---
+async function editSetting(key: string) {
+  if (!settings.value) return
+  const existing = settings.value.desired?.[key]
+  const value = window.prompt(`设置 ${key}（留空删除覆盖）`, existing?.value ? String(existing.value) : "")
+  if (value === null) return
+  clearMessages()
+  try {
+    await api.patch(`/api/admin/settings/${encodeURIComponent(key)}`, {
+      revision: settings.value.revision,
+      ...(value === "" ? { unset: true } : { value }),
+    })
+    notice.value = "设置已保存；可热生效项立即生效。"
+    await loadSettings()
+  } catch (err) {
+    report(err, "保存设置失败")
+  }
+}
 async function createBackup() {
-  clear()
+  clearMessages()
   try {
     await api.post("/api/admin/backups")
     notice.value = "已生成一致性备份。"
@@ -233,227 +383,218 @@ async function createBackup() {
     report(err, "备份失败")
   }
 }
-
 function formatBytes(n: number): string {
   if (!n) return "0 B"
   const units = ["B", "KiB", "MiB", "GiB"]
-  let value = n
+  let v = n
   let i = 0
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
     i++
   }
-  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
 }
-
 const effectiveRows = computed(() => {
   const s = settings.value
   if (!s?.effective) return []
-  return Object.entries(s.effective).map(([key, value]) => ({
-    key,
-    effective: value,
-    desired: s.desired?.[key],
-  }))
+  return Object.entries(s.effective).map(([key, value]) => ({ key, effective: value, desired: s.desired?.[key] }))
 })
 
 onMounted(loadTab)
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div>
-      <h1 class="text-2xl font-semibold">管理后台</h1>
-      <p class="mt-1 text-sm text-neutral-500">用户、映射、连接、系统设置与安全审计。管理员不自动获得用户私有服务的访问权限。</p>
-    </div>
-
-    <div class="flex flex-wrap gap-2 border-b border-neutral-200 pb-2 dark:border-neutral-800">
-      <Button v-for="t in tabs" :key="t.id" size="sm" :variant="tab === t.id ? 'default' : 'ghost'" @click="switchTab(t.id)">{{ t.label }}</Button>
-    </div>
-
-    <Alert v-if="error" tone="error">{{ error }}</Alert>
-    <Alert v-if="notice" tone="success">{{ notice }}</Alert>
-
-    <template v-if="tab === 'overview' && overview">
-      <div class="grid gap-4 md:grid-cols-4">
-        <Card><p class="text-sm text-neutral-500">在线用户</p><p class="mt-2 text-3xl font-semibold">{{ overview.users_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.users_total }} 个用户</p></Card>
-        <Card><p class="text-sm text-neutral-500">在线连接</p><p class="mt-2 text-3xl font-semibold">{{ overview.connections_online }}</p></Card>
-        <Card><p class="text-sm text-neutral-500">在线映射</p><p class="mt-2 text-3xl font-semibold">{{ overview.mappings_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.mappings_total }} 个映射</p></Card>
-        <Card><p class="text-sm text-neutral-500">版本</p><p class="mt-2 text-lg font-semibold">{{ overview.version }}</p><p class="text-xs text-neutral-500">构建于 {{ overview.build_time }}</p></Card>
+  <div class="min-h-screen bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <header class="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/90">
+      <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4">
+        <div class="flex items-center gap-3">
+          <span class="text-base font-semibold">PureTun</span>
+          <Badge tone="warning">管理后台</Badge>
+        </div>
+        <div class="flex items-center gap-2 text-sm">
+          <RouterLink to="/mappings" class="inline-flex items-center gap-1 rounded-md border border-neutral-300 px-2.5 py-1.5 text-xs dark:border-neutral-700">
+            <ArrowLeft class="h-3.5 w-3.5" /> 用户面板
+          </RouterLink>
+          <button type="button" class="rounded-md border border-neutral-300 p-1.5 dark:border-neutral-700" :aria-label="theme === 'dark' ? '浅色' : '深色'" @click="switchTheme">
+            <Sun v-if="theme === 'dark'" class="h-3.5 w-3.5" /><Moon v-else class="h-3.5 w-3.5" />
+          </button>
+          <span class="hidden text-xs text-neutral-500 sm:inline">{{ state.me?.username }}</span>
+          <button type="button" class="text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100" @click="signOut">退出</button>
+        </div>
       </div>
-      <div class="grid gap-4 md:grid-cols-2">
-        <Card>
-          <h2 class="text-base font-semibold">近 7 天 Top 用户</h2>
-          <ul class="mt-3 space-y-2 text-sm">
-            <li v-for="u in overview.top_users" :key="u.username" class="flex justify-between">
-              <span>{{ u.username }}</span>
-              <span class="font-mono text-xs text-neutral-500">↓{{ formatBytes(u.bytes_in) }} ↑{{ formatBytes(u.bytes_out) }}</span>
-            </li>
-            <li v-if="!overview.top_users.length" class="text-neutral-500">暂无流量汇总（按周期聚合）。</li>
-          </ul>
-          <p class="mt-3 text-xs text-neutral-500">统计每 {{ overview.refresh_seconds }} 秒刷新；流量按周期汇总，异常退出可能丢失最后一个窗口。</p>
-        </Card>
-        <Card>
-          <h2 class="text-base font-semibold">证书</h2>
-          <ul class="mt-3 space-y-2 text-sm">
-            <li v-for="c in overview.certs" :key="c.subject" class="flex justify-between gap-2">
-              <span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span>
-              <span class="shrink-0 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span>
-            </li>
-            <li v-if="!overview.certs.length" class="text-neutral-500">未加载证书。</li>
-          </ul>
-          <RouterLink to="/admin" class="mt-3 inline-block text-xs underline" @click="switchTab('settings')">前往设置管理证书</RouterLink>
-        </Card>
+      <div class="mx-auto max-w-7xl overflow-x-auto px-4">
+        <div class="flex gap-1 border-t border-neutral-100 py-2 text-sm dark:border-neutral-900">
+          <button
+            v-for="t in tabs"
+            :key="t.id"
+            type="button"
+            class="shrink-0 rounded-md px-3 py-1.5"
+            :class="tab === t.id ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
+            @click="switchTab(t.id)"
+          >
+            {{ t.label }}
+          </button>
+        </div>
       </div>
-    </template>
+    </header>
 
-    <template v-if="tab === 'users'">
-      <Card>
-        <h2 class="text-base font-semibold">新建用户</h2>
-        <form class="mt-3 grid gap-3 md:grid-cols-3" @submit.prevent="createUser">
-          <div class="space-y-1.5"><Label>用户名</Label><Input v-model="createForm.username" required /></div>
-          <div class="space-y-1.5"><Label>初始密码（12+ 字节）</Label><Input v-model="createForm.password" type="password" required /></div>
-          <div class="flex items-end"><Button type="submit" :disabled="busy">创建</Button></div>
-        </form>
-      </Card>
-      <Card class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="text-xs text-neutral-500">
-            <tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="py-2">用户</th><th>角色</th><th>状态</th><th>连接</th><th>映射</th><th>两步验证</th><th>操作</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="u in users" :key="u.Username" class="border-b border-neutral-100 dark:border-neutral-900">
-              <td class="py-2 font-medium">{{ u.Username }}</td>
-              <td>{{ u.Role === "admin" ? "管理员" : "用户" }}</td>
-              <td><Badge :tone="u.Enabled ?? true ? 'success' : 'danger'">{{ u.Enabled ?? true ? "启用" : "停用" }}</Badge></td>
-              <td>{{ u.online_connections }}</td>
-              <td>{{ u.mapping_count }}</td>
-              <td>{{ u.TOTPEnabled ? "已启用" : "未启用" }}</td>
-              <td class="flex flex-wrap gap-1 py-2">
-                <Button size="sm" variant="outline" @click="toggleUser(u)">{{ u.Enabled ?? true ? "停用" : "启用" }}</Button>
-                <Button size="sm" variant="outline" @click="resetTOTP(u)">重置 TOTP</Button>
-                <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </Card>
-    </template>
+    <main class="mx-auto max-w-7xl space-y-4 px-4 py-4">
+      <Alert v-if="error" tone="error">{{ error }}</Alert>
+      <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
-    <template v-if="tab === 'mappings'">
-      <Card class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="py-2">映射</th><th>所有者</th><th>协议</th><th>目标</th><th>访问</th><th>状态</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="m in mappings" :key="m.id" class="border-b border-neutral-100 dark:border-neutral-900">
-              <td class="py-2">{{ m.name }}</td>
-              <td>{{ m.username }}</td>
-              <td>{{ m.protocol.toUpperCase() }}</td>
-              <td>{{ m.target_host }}:{{ m.target_port }}</td>
-              <td class="font-mono text-xs">{{ m.url || m.public_address || "Web-only" }}</td>
-              <td><Badge :tone="!m.enabled ? 'danger' : m.online ? 'success' : 'warning'">{{ !m.enabled ? "停用" : m.online ? "在线" : "离线" }}</Badge></td>
-              <td class="flex flex-wrap gap-1 py-2">
-                <Button size="sm" variant="outline" @click="toggleMapping(m)">{{ m.enabled ? "停用" : "启用" }}</Button>
-                <Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </Card>
-    </template>
+      <template v-if="tab === 'overview' && overview">
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线用户</p><p class="mt-1 text-2xl font-semibold">{{ overview.users_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.users_total }}</p></div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线连接</p><p class="mt-1 text-2xl font-semibold">{{ overview.connections_online }}</p></div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线映射</p><p class="mt-1 text-2xl font-semibold">{{ overview.mappings_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.mappings_total }}</p></div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">版本</p><p class="mt-1 text-lg font-semibold">{{ overview.version }}</p><p class="text-xs text-neutral-500">{{ overview.build_time }}</p></div>
+        </div>
+        <div class="grid gap-3 lg:grid-cols-2">
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+            <h2 class="text-sm font-semibold">近 7 天 Top 用户</h2>
+            <ul class="mt-2 space-y-1 text-sm"><li v-for="u in overview.top_users" :key="u.username" class="flex justify-between"><span>{{ u.username }}</span><span class="font-mono text-xs text-neutral-500">↓{{ formatBytes(u.bytes_in) }} ↑{{ formatBytes(u.bytes_out) }}</span></li><li v-if="!overview.top_users.length" class="text-neutral-500">暂无汇总。</li></ul>
+          </div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+            <h2 class="text-sm font-semibold">证书</h2>
+            <ul class="mt-2 space-y-1 text-sm"><li v-for="c in activeCerts" :key="c.subject" class="flex justify-between gap-2"><span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span><span class="text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></li><li v-if="!activeCerts.length" class="text-neutral-500">未加载证书。</li></ul>
+          </div>
+        </div>
+      </template>
 
-    <template v-if="tab === 'connections'">
-      <Card class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="py-2">连接</th><th>用户</th><th>来源</th><th>开始</th><th>到期</th><th>绑定</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="c in connections" :key="c.id" class="border-b border-neutral-100 dark:border-neutral-900">
-              <td class="py-2 font-mono text-xs">{{ c.id.slice(0, 8) }}</td>
-              <td>{{ c.username }}</td>
-              <td class="text-xs">{{ c.remote_addr }}</td>
-              <td class="text-xs">{{ new Date(c.started_at).toLocaleString() }}</td>
-              <td class="text-xs">{{ c.expires_at && c.expires_at !== "0001-01-01T00:00:00Z" ? new Date(c.expires_at).toLocaleString() : "不限" }}</td>
-              <td>{{ c.bindings?.length ?? 0 }}</td>
-              <td class="flex flex-wrap gap-1 py-2">
-                <Button size="sm" variant="outline" @click="adjustConnection(c, true)">续期</Button>
-                <Button size="sm" variant="outline" @click="adjustConnection(c, false)">缩短</Button>
-                <Button size="sm" variant="destructive" @click="kickConnection(c)">踢出</Button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </Card>
-    </template>
-
-    <template v-if="tab === 'settings' && settings">
-      <Card>
-        <h2 class="text-base font-semibold">系统设置</h2>
-        <p class="mt-1 text-sm text-neutral-500">
-          修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · 状态
-          <Badge :tone="settings.status === 'applied' ? 'success' : settings.status === 'failed' ? 'danger' : 'warning'">{{ settings.status }}</Badge>
-        </p>
-        <p class="mt-1 text-xs text-neutral-500">可热生效的项立即生效；其他项保存后重启应用。点击“编辑”修改或删除覆盖。</p>
-        <div class="mt-3 max-h-96 overflow-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="py-1">键</th><th>有效值</th><th>来源</th><th>期望</th><th></th></tr></thead>
+      <template v-if="tab === 'users'">
+        <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+          <h2 class="text-sm font-semibold">新建用户</h2>
+          <form class="mt-2 grid gap-2 sm:grid-cols-3" @submit.prevent="createUser">
+            <Input v-model="createForm.username" required placeholder="用户名" />
+            <Input v-model="createForm.password" type="password" required placeholder="初始密码（12+ 字节）" />
+            <Button type="submit" :disabled="busy">创建</Button>
+          </form>
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+          <table class="w-full min-w-[760px] text-left text-sm">
+            <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="p-3">用户</th><th>前缀</th><th>状态</th><th>权限</th><th>映射</th><th>有效期</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="row in effectiveRows" :key="row.key" class="border-b border-neutral-100 dark:border-neutral-900">
-                <td class="py-1 font-mono">{{ row.key }}</td>
-                <td class="max-w-64 break-all">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</td>
-                <td>{{ row.effective.source }}</td>
-                <td class="break-all text-neutral-500">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</td>
-                <td><Button size="sm" variant="ghost" @click="editSetting(row.key)">编辑</Button></td>
+              <tr v-for="u in users" :key="u.Username" class="border-b border-neutral-100 dark:border-neutral-900">
+                <td class="p-3 font-medium">{{ u.Username }}</td>
+                <td class="font-mono text-xs">{{ u.SubdomainPrefix || "-" }}</td>
+                <td><Badge :tone="(u.Enabled ?? true) ? 'success' : 'danger'">{{ (u.Enabled ?? true) ? "启用" : "停用" }}</Badge></td>
+                <td class="text-xs">HTTP {{ u.allow_http_effective ? "✓" : "✕" }} · TCP {{ u.allow_tcp_effective ? "✓" : "✕" }}</td>
+                <td>{{ u.mapping_count }}</td>
+                <td class="text-xs">{{ u.CreatedAt && u.Expiry ? new Date(new Date(u.CreatedAt).getTime() + Number(u.Expiry) / 1e6).toLocaleDateString() : "不限" }}</td>
+                <td class="space-x-1 p-3 text-right">
+                  <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
+                  <Button size="sm" variant="outline" @click="toggleUser(u)">{{ (u.Enabled ?? true) ? "停用" : "启用" }}</Button>
+                  <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
-      </Card>
-      <div class="grid gap-4 md:grid-cols-2">
-        <Card>
-          <div class="flex items-center justify-between"><h2 class="text-base font-semibold">证书</h2><Button size="sm" variant="outline" @click="reloadCerts">热加载</Button></div>
-          <ul class="mt-3 space-y-1 text-sm">
-            <li v-for="c in certs" :key="c.subject" class="flex justify-between gap-2">
-              <span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span>
-              <span class="text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span>
-            </li>
-            <li v-if="!certs.length" class="text-neutral-500">未加载证书（HTTP 开发实例可忽略）。</li>
-          </ul>
-        </Card>
-        <Card>
-          <div class="flex items-center justify-between"><h2 class="text-base font-semibold">数据库备份</h2><Button size="sm" variant="outline" @click="createBackup">立即备份</Button></div>
-          <ul class="mt-3 space-y-1 text-sm">
-            <li v-for="b in backups" :key="b.name" class="flex justify-between gap-2">
-              <span class="truncate font-mono text-xs">{{ b.name }}</span>
-              <span class="text-xs text-neutral-500">{{ formatBytes(b.size) }}</span>
-            </li>
-            <li v-if="!backups.length" class="text-neutral-500">暂无备份。恢复需停服后使用 CLI。</li>
-          </ul>
-        </Card>
-      </div>
-    </template>
+      </template>
 
-    <template v-if="tab === 'audit'">
-      <Card>
-        <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadAudit">
-          <div class="space-y-1"><Label>操作者</Label><Input v-model="auditFilter.actor" placeholder="root" /></div>
-          <div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.create" /></div>
-          <Button type="submit" variant="outline">筛选</Button>
-        </form>
-        <div class="mt-3 max-h-[32rem] overflow-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="py-1">时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th><th>来源</th></tr></thead>
+      <template v-if="tab === 'mappings'">
+        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+          <table class="w-full min-w-[760px] text-left text-sm">
+            <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="p-3">映射</th><th>用户</th><th>协议</th><th>目标</th><th>访问</th><th>状态</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="a in audit" :key="a.id" class="border-b border-neutral-100 dark:border-neutral-900">
-                <td class="py-1">{{ new Date(a.at).toLocaleString() }}</td>
-                <td>{{ a.actor }}</td>
-                <td class="font-mono">{{ a.action }}</td>
-                <td>{{ a.target_type }}:{{ a.target_id }}</td>
-                <td><Badge :tone="a.outcome === 'success' ? 'success' : 'danger'">{{ a.outcome }}</Badge></td>
-                <td>{{ a.ip }}</td>
+              <tr v-for="m in mappings" :key="m.id" class="border-b border-neutral-100 dark:border-neutral-900">
+                <td class="p-3">{{ m.name }}</td><td>{{ m.username }}</td><td>{{ m.protocol.toUpperCase() }}</td><td>{{ m.target_host }}:{{ m.target_port }}</td><td class="max-w-56 truncate font-mono text-xs">{{ m.url || m.public_address || "Web-only" }}</td>
+                <td><Badge :tone="!m.enabled ? 'danger' : m.online ? 'success' : 'warning'">{{ !m.enabled ? "停用" : m.online ? "在线" : "离线" }}</Badge></td>
+                <td class="space-x-1 p-3 text-right"><Button size="sm" variant="outline" @click="toggleMapping(m)">{{ m.enabled ? "停用" : "启用" }}</Button><Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button></td>
               </tr>
             </tbody>
           </table>
         </div>
-      </Card>
-    </template>
+      </template>
+
+      <template v-if="tab === 'connections'">
+        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+          <table class="w-full min-w-[720px] text-left text-sm">
+            <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 dark:border-neutral-800"><th class="p-3">连接</th><th>用户</th><th>来源</th><th>到期</th><th>绑定</th><th class="pr-3 text-right">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="c in connections" :key="c.id" class="border-b border-neutral-100 dark:border-neutral-900">
+                <td class="p-3 font-mono text-xs">{{ c.id.slice(0, 8) }}</td><td>{{ c.username }}</td><td class="text-xs">{{ c.remote_addr }}</td><td class="text-xs">{{ c.expires_at && c.expires_at !== "0001-01-01T00:00:00Z" ? new Date(c.expires_at).toLocaleString() : "不限" }}</td><td>{{ c.bindings?.length ?? 0 }}</td>
+                <td class="space-x-1 p-3 text-right"><Button size="sm" variant="outline" @click="openDuration(c)">调整时长</Button><Button size="sm" variant="destructive" @click="kickConnection(c)">踢出</Button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <template v-if="tab === 'certs'">
+        <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">根域证书</h2>
+            <Button size="sm" variant="outline" @click="reloadCerts">重新加载</Button>
+          </div>
+          <p class="mt-1 text-xs text-neutral-500">“热加载”指重新读取配置文件与上传证书并原子替换，无需重启；加载失败会保留旧证书。上传证书优先于配置文件证书，证书 SAN 必须包含根域名，私钥加密保存在数据库。</p>
+          <div class="mt-3 grid gap-3 lg:grid-cols-2">
+            <div class="rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+              <h3 class="text-xs font-medium text-neutral-500">当前生效</h3>
+              <ul class="mt-2 space-y-1 text-sm"><li v-for="c in activeCerts" :key="c.subject" class="flex justify-between gap-2"><span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span><span class="shrink-0 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></li><li v-if="!activeCerts.length" class="text-neutral-500">未加载证书。</li></ul>
+            </div>
+            <div class="rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+              <h3 class="text-xs font-medium text-neutral-500">上传的证书</h3>
+              <ul class="mt-2 space-y-1 text-sm"><li v-for="c in uploadedCerts" :key="c.id" class="flex items-center justify-between gap-2"><span class="truncate">{{ c.name }}<span class="ml-1 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></span><Button size="sm" variant="destructive" @click="deleteCert(c.id)">删除</Button></li><li v-if="!uploadedCerts.length" class="text-neutral-500">尚未上传。</li></ul>
+            </div>
+          </div>
+          <form class="mt-4 grid gap-2 lg:grid-cols-2" @submit.prevent="uploadCert">
+            <div class="space-y-1"><Label>名称（同名覆盖）</Label><Input v-model="certForm.name" required placeholder="root-2027" /></div>
+            <div class="space-y-1"><Label>证书 PEM</Label><textarea v-model="certForm.cert" rows="4" required class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN CERTIFICATE-----" /></div>
+            <div class="space-y-1 lg:col-span-2"><Label>私钥 PEM</Label><textarea v-model="certForm.key" rows="4" required class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN PRIVATE KEY-----" /></div>
+            <div class="lg:col-span-2"><Button type="submit" :disabled="busy">上传并热加载</Button></div>
+          </form>
+        </div>
+      </template>
+
+      <template v-if="tab === 'settings' && settings">
+        <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+          <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-sm font-semibold">系统设置</h2><Button size="sm" variant="outline" @click="createBackup">立即备份</Button></div>
+          <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
+          <div class="mt-2 max-h-[32rem] overflow-auto"><table class="w-full text-left text-xs"><thead class="text-neutral-500"><tr><th class="py-1">键</th><th>有效值</th><th>来源</th><th>期望</th><th></th></tr></thead><tbody><tr v-for="row in effectiveRows" :key="row.key" class="border-t border-neutral-100 dark:border-neutral-900"><td class="py-1 font-mono">{{ row.key }}</td><td class="max-w-56 break-all">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</td><td>{{ row.effective.source }}</td><td class="break-all text-neutral-500">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</td><td><Button size="sm" variant="ghost" @click="editSetting(row.key)">编辑</Button></td></tr></tbody></table></div>
+        </div>
+        <div class="rounded-xl border border-neutral-200 bg-white p-4 text-sm dark:border-neutral-800 dark:bg-neutral-900"><h2 class="text-sm font-semibold">备份</h2><ul class="mt-2 space-y-1"><li v-for="b in backups" :key="b.name" class="flex justify-between gap-2"><span class="truncate font-mono text-xs">{{ b.name }}</span><span class="text-xs text-neutral-500">{{ formatBytes(b.size) }}</span></li><li v-if="!backups.length" class="text-neutral-500">暂无备份。</li></ul></div>
+      </template>
+
+      <template v-if="tab === 'audit'">
+        <div class="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+          <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadAudit"><div class="space-y-1"><Label>操作者</Label><Input v-model="auditFilter.actor" placeholder="root" /></div><div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.update" /></div><Button type="submit" variant="outline">筛选</Button></form>
+          <div class="mt-3 max-h-[32rem] overflow-auto"><table class="w-full text-left text-xs"><thead class="text-neutral-500"><tr><th class="py-1">时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th></tr></thead><tbody><tr v-for="a in audit" :key="a.id" class="border-t border-neutral-100 dark:border-neutral-900"><td class="py-1">{{ new Date(a.at).toLocaleString() }}</td><td>{{ a.actor }}</td><td class="font-mono">{{ a.action }}</td><td>{{ a.target_type }}:{{ a.target_id }}</td><td><Badge :tone="a.outcome === 'success' ? 'success' : 'danger'">{{ a.outcome }}</Badge></td></tr></tbody></table></div>
+        </div>
+      </template>
+    </main>
+
+    <!-- 用户编辑抽屉 -->
+    <div v-if="editorUser" class="fixed inset-0 z-50 flex justify-end bg-black/40">
+      <div class="h-full w-full max-w-md overflow-y-auto bg-white p-4 shadow-xl dark:bg-neutral-900">
+        <div class="flex items-center justify-between"><h2 class="text-base font-semibold">编辑 {{ editorUser.Username }}</h2><Button variant="ghost" size="sm" @click="editorUser = null">关闭</Button></div>
+        <div class="mt-3 space-y-3 text-sm">
+          <label class="flex items-center justify-between"><span>启用账户</span><input v-model="userForm.enabled" type="checkbox" class="h-4 w-4" /></label>
+          <div class="space-y-1"><Label>子域前缀</Label><Input v-model="userForm.prefix" placeholder="alice（HTTP 子域需等于或以此开头）" /></div>
+          <div class="space-y-1"><Label>HTTP 映射</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowHTTP" type="checkbox" /> 允许创建 HTTP 映射</label></div>
+          <div class="space-y-1"><Label>TCP / 公网 TCP</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowTCP" type="checkbox" /> 允许 TCP 映射与公网端口</label></div>
+          <div class="space-y-1"><Label>允许端口（逗号分隔）</Label><Input v-model="userForm.allowedPorts" placeholder="41000, 41001" /></div>
+          <div class="space-y-1"><Label>出站代理</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowEgress" type="checkbox" /> 允许 ssh -D</label></div>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="space-y-1"><Label>最大连接</Label><Input v-model.number="userForm.maxConnections" type="number" min="1" placeholder="默认" /></div>
+            <div class="space-y-1"><Label>最大映射</Label><Input v-model.number="userForm.maxMappings" type="number" min="1" placeholder="默认" /></div>
+          </div>
+          <div class="space-y-1"><Label>连接时长</Label><div class="flex gap-2"><Input v-model.number="userForm.durationValue" type="number" min="0" class="flex-1" /><select v-model="userForm.durationUnit" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"><option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option></select></div></div>
+          <div class="space-y-1"><Label>账户有效期</Label><input v-model="userForm.expiry" type="date" class="h-9 w-full rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900" /><p class="text-xs text-neutral-500">当天 23:59 到期；留空表示不限。</p></div>
+          <div class="space-y-1"><Label>重置密码（留空不改）</Label><Input v-model="userForm.password" type="password" autocomplete="new-password" /></div>
+          <div class="flex flex-wrap gap-2 pt-2"><Button :disabled="busy" @click="saveUser">保存</Button><Button variant="outline" @click="resetUserQuotas">恢复默认配额</Button><Button variant="outline" @click="resetTOTP(editorUser!)">重置 TOTP</Button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 连接时长 -->
+    <div v-if="durationTarget" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div class="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+        <h2 class="text-base font-semibold">调整连接时长</h2>
+        <p class="mt-1 text-xs text-neutral-500">{{ durationTarget.username }} · {{ durationTarget.id.slice(0, 8) }}</p>
+        <div class="mt-3 flex gap-2"><Input v-model.number="durationForm.value" type="number" min="1" class="flex-1" /><select v-model="durationForm.unit" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"><option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option></select></div>
+        <div class="mt-3 flex justify-end gap-2"><Button variant="outline" @click="durationTarget = null">取消</Button><Button variant="outline" @click="adjustConnection(false)">缩短</Button><Button @click="adjustConnection(true)">延长</Button></div>
+      </div>
+    </div>
   </div>
 </template>

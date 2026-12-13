@@ -21,21 +21,25 @@ var (
 type Store struct{ DB *sql.DB }
 type rowScanner interface{ Scan(...any) error }
 
-const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp,allow_egress,totp_secret,totp_secret_version,totp_enabled,totp_last_step"
+const userColumns = "username,password_hash,role,enabled,duration_ns,allowed_ports,expiry_ns,note,created_at,max_connections,max_mappings,allow_tcp,allow_egress,totp_secret,totp_secret_version,totp_enabled,totp_last_step,allow_http,subdomain_prefix"
 
 func scanUser(s rowScanner) (model.User, error) {
 	var u model.User
 	var enabled bool
 	var ports string
 	var created int64
-	var maxConns, maxMaps, allowTCP, allowEgress sql.NullInt64
+	var maxConns, maxMaps, allowTCP, allowEgress, allowHTTP sql.NullInt64
 	var secret []byte
-	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP, &allowEgress, &secret, &u.TOTPSecretVersion, &u.TOTPEnabled, &u.TOTPLastStep); err != nil {
+	if err := s.Scan(&u.Username, &u.PasswordHash, &u.Role, &enabled, &u.Duration, &ports, &u.Expiry, &u.Note, &created, &maxConns, &maxMaps, &allowTCP, &allowEgress, &secret, &u.TOTPSecretVersion, &u.TOTPEnabled, &u.TOTPLastStep, &allowHTTP, &u.SubdomainPrefix); err != nil {
 		return u, err
 	}
 	if allowEgress.Valid {
 		v := allowEgress.Int64 != 0
 		u.AllowEgress = &v
+	}
+	if allowHTTP.Valid {
+		v := allowHTTP.Int64 != 0
+		u.AllowHTTP = &v
 	}
 	u.TOTPSecret = secret
 	u.Enabled = &enabled
@@ -105,15 +109,16 @@ func (s Store) PutUser(ctx context.Context, u model.User) error {
 	if len(u.TOTPSecret) > 0 {
 		secret = u.TOTPSecret
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO users (`+userColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, role=excluded.role, enabled=excluded.enabled,
  duration_ns=excluded.duration_ns, allowed_ports=excluded.allowed_ports, expiry_ns=excluded.expiry_ns, note=excluded.note,
  created_at=excluded.created_at, max_connections=excluded.max_connections, max_mappings=excluded.max_mappings,
  allow_tcp=excluded.allow_tcp, allow_egress=excluded.allow_egress, totp_secret=excluded.totp_secret,
- totp_secret_version=excluded.totp_secret_version, totp_enabled=excluded.totp_enabled, totp_last_step=excluded.totp_last_step`,
+ totp_secret_version=excluded.totp_secret_version, totp_enabled=excluded.totp_enabled, totp_last_step=excluded.totp_last_step,
+ allow_http=excluded.allow_http, subdomain_prefix=excluded.subdomain_prefix`,
 		u.Username, u.PasswordHash, u.Role, u.IsEnabled(), u.Duration, string(jsonPorts), u.Expiry, u.Note, u.CreatedAt.UnixNano(),
 		nullableInt(u.MaxConnections), nullableInt(u.MaxMappings), nullableBool(u.AllowTCP), nullableBool(u.AllowEgress),
-		secret, u.TOTPSecretVersion, u.TOTPEnabled, u.TOTPLastStep)
+		secret, u.TOTPSecretVersion, u.TOTPEnabled, u.TOTPLastStep, nullableBool(u.AllowHTTP), u.SubdomainPrefix)
 	return err
 }
 func (s Store) DeleteUser(ctx context.Context, name string) error {
@@ -905,5 +910,77 @@ func (s Store) SaveRDPKnownCert(ctx context.Context, c model.RDPKnownCert) error
  fingerprint=excluded.fingerprint, subject=excluded.subject, issuer=excluded.issuer,
  not_after=excluded.not_after, confirmed_at=excluded.confirmed_at`,
 		c.Username, c.MappingID, c.Fingerprint, c.Subject, c.Issuer, c.NotAfter.UnixNano(), c.ConfirmedAt.UnixNano())
+	return err
+}
+
+// --- 后台上传 TLS 证书 ---
+
+func (s Store) CreateTLSCertificate(ctx context.Context, c model.TLSCertificate) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO tls_certificates(id,name,cert_pem,key_cipher,key_version,not_after,created_at)
+ VALUES(?,?,?,?,?,?,?)`, c.ID, c.Name, c.CertPEM, c.KeyCipher, c.KeyVersion, c.NotAfter.UnixNano(), c.CreatedAt.UnixNano())
+	return err
+}
+
+func (s Store) TLSCertificates(ctx context.Context) ([]model.TLSCertificate, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,name,cert_pem,key_cipher,key_version,not_after,created_at FROM tls_certificates ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.TLSCertificate{}
+	for rows.Next() {
+		var c model.TLSCertificate
+		var notAfter, created int64
+		if err := rows.Scan(&c.ID, &c.Name, &c.CertPEM, &c.KeyCipher, &c.KeyVersion, &notAfter, &created); err != nil {
+			return nil, err
+		}
+		c.NotAfter = time.Unix(0, notAfter).UTC()
+		c.CreatedAt = time.Unix(0, created).UTC()
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s Store) TLSCertificate(ctx context.Context, id string) (model.TLSCertificate, error) {
+	var c model.TLSCertificate
+	var notAfter, created int64
+	err := s.DB.QueryRowContext(ctx, `SELECT id,name,cert_pem,key_cipher,key_version,not_after,created_at FROM tls_certificates WHERE id=?`, id).
+		Scan(&c.ID, &c.Name, &c.CertPEM, &c.KeyCipher, &c.KeyVersion, &notAfter, &created)
+	if err != nil {
+		return c, err
+	}
+	c.NotAfter = time.Unix(0, notAfter).UTC()
+	c.CreatedAt = time.Unix(0, created).UTC()
+	return c, nil
+}
+
+func (s Store) DeleteTLSCertificate(ctx context.Context, id string) error {
+	result, err := s.DB.ExecContext(ctx, "DELETE FROM tls_certificates WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+func (s Store) TLSCertificateByName(ctx context.Context, name string) (model.TLSCertificate, error) {
+	var c model.TLSCertificate
+	var notAfter, created int64
+	err := s.DB.QueryRowContext(ctx, `SELECT id,name,cert_pem,key_cipher,key_version,not_after,created_at FROM tls_certificates WHERE name=?`, name).
+		Scan(&c.ID, &c.Name, &c.CertPEM, &c.KeyCipher, &c.KeyVersion, &notAfter, &created)
+	if err != nil {
+		return c, err
+	}
+	c.NotAfter = time.Unix(0, notAfter).UTC()
+	c.CreatedAt = time.Unix(0, created).UTC()
+	return c, nil
+}
+
+func (s Store) UpdateTLSCertificate(ctx context.Context, c model.TLSCertificate) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE tls_certificates SET cert_pem=?,key_cipher=?,key_version=?,not_after=? WHERE id=?`,
+		c.CertPEM, c.KeyCipher, c.KeyVersion, c.NotAfter.UnixNano(), c.ID)
 	return err
 }

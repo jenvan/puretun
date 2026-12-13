@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jenvan/puretun/internal/model"
+	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	"github.com/jenvan/puretun/internal/repository"
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
@@ -34,8 +36,10 @@ func (h *handler) audit(r *http.Request, actor, action, targetType, targetID, ou
 
 type adminUserView struct {
 	model.User
-	OnlineConnections int `json:"online_connections"`
-	MappingCount      int `json:"mapping_count"`
+	OnlineConnections  int  `json:"online_connections"`
+	MappingCount       int  `json:"mapping_count"`
+	AllowHTTPEffective bool `json:"allow_http_effective"`
+	AllowTCPEffective  bool `json:"allow_tcp_effective"`
 }
 
 func (h *handler) adminUsers(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +51,10 @@ func (h *handler) adminUsers(w http.ResponseWriter, r *http.Request) {
 	out := make([]adminUserView, 0, len(users))
 	for _, u := range users {
 		count, _ := h.Service.MappingCount(r.Context(), u.Username)
-		out = append(out, adminUserView{User: u, OnlineConnections: h.Registry.ConnectionCount(u.Username), MappingCount: count})
+		out = append(out, adminUserView{
+			User: u, OnlineConnections: h.Registry.ConnectionCount(u.Username), MappingCount: count,
+			AllowHTTPEffective: h.Service.AllowHTTP(u), AllowTCPEffective: h.Service.AllowTCP(u),
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
@@ -74,16 +81,19 @@ func (h *handler) adminCreateUser(w http.ResponseWriter, r *http.Request, sess m
 func (h *handler) adminPatchUser(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
 	name := r.PathValue("name")
 	var patch struct {
-		Duration       *string `json:"duration"`
-		Expiry         *string `json:"expiry"`
-		Enabled        *bool   `json:"enabled"`
-		AllowedPorts   []int   `json:"allowed_ports"`
-		Password       *string `json:"password"`
-		MaxConnections *int    `json:"max_connections"`
-		MaxMappings    *int    `json:"max_mappings"`
-		AllowTCP       *bool   `json:"allow_tcp"`
-		AllowEgress    *bool   `json:"allow_egress"`
-		ResetQuotas    bool    `json:"reset_quotas"`
+		Duration        *string `json:"duration"`
+		Expiry          *string `json:"expiry"`
+		Enabled         *bool   `json:"enabled"`
+		AllowedPorts    []int   `json:"allowed_ports"`
+		Password        *string `json:"password"`
+		MaxConnections  *int    `json:"max_connections"`
+		MaxMappings     *int    `json:"max_mappings"`
+		AllowTCP        *bool   `json:"allow_tcp"`
+		AllowEgress     *bool   `json:"allow_egress"`
+		AllowHTTP       *bool   `json:"allow_http"`
+		SubdomainPrefix *string `json:"subdomain_prefix"`
+		ExpiryAt        *string `json:"expiry_at"`
+		ResetQuotas     bool    `json:"reset_quotas"`
 	}
 	if !decodeJSON(w, r, &patch) {
 		return
@@ -110,7 +120,7 @@ func (h *handler) adminPatchUser(w http.ResponseWriter, r *http.Request, sess mo
 			u.AllowedPorts = patch.AllowedPorts
 		}
 		if patch.ResetQuotas {
-			u.MaxConnections, u.MaxMappings, u.AllowTCP = nil, nil, nil
+			u.MaxConnections, u.MaxMappings, u.AllowTCP, u.AllowHTTP = nil, nil, nil, nil
 		}
 		if patch.MaxConnections != nil {
 			v := *patch.MaxConnections
@@ -127,6 +137,28 @@ func (h *handler) adminPatchUser(w http.ResponseWriter, r *http.Request, sess mo
 		if patch.AllowEgress != nil {
 			v := *patch.AllowEgress
 			u.AllowEgress = &v
+		}
+		if patch.AllowHTTP != nil {
+			v := *patch.AllowHTTP
+			u.AllowHTTP = &v
+		}
+		if patch.SubdomainPrefix != nil {
+			u.SubdomainPrefix = strings.TrimSpace(*patch.SubdomainPrefix)
+		}
+		if patch.ExpiryAt != nil {
+			if strings.TrimSpace(*patch.ExpiryAt) == "" {
+				u.Expiry = 0
+			} else {
+				t, err := time.Parse(time.RFC3339, *patch.ExpiryAt)
+				if err != nil {
+					return service.ErrInvalid
+				}
+				d := t.Sub(u.CreatedAt)
+				if d < 0 {
+					d = time.Nanosecond
+				}
+				u.Expiry = d
+			}
 		}
 		return nil
 	}
@@ -345,12 +377,69 @@ func (h *handler) adminPatchSetting(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (h *handler) adminCerts(w http.ResponseWriter, _ *http.Request) {
-	if h.CertMgr == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"certs": []any{}})
+func (h *handler) adminCerts(w http.ResponseWriter, r *http.Request) {
+	active := []httpproxy.CertInfo{}
+	if h.CertMgr != nil {
+		active = h.CertMgr.List()
+	}
+	uploaded, err := h.Service.Certificates(r.Context())
+	if err != nil {
+		h.writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"certs": h.CertMgr.List()})
+	writeJSON(w, http.StatusOK, map[string]any{"certs": active, "uploaded": uploaded})
+}
+
+// reloadCertificates 合并配置文件证书与后台上传证书；失败保留旧集合。
+func (h *handler) reloadCertificates(r *http.Request) error {
+	if h.CertMgr == nil {
+		return errors.New("未配置 TLS")
+	}
+	uploaded, err := h.Service.UploadedCertificates(r.Context())
+	if err != nil {
+		return err
+	}
+	return h.CertMgr.ReloadAll(h.CertConf(), uploaded)
+}
+
+func (h *handler) adminUploadCert(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	var req struct {
+		Name string `json:"name"`
+		Cert string `json:"cert"`
+		Key  string `json:"key"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	meta, err := h.Service.UploadCertificate(r.Context(), req.Name, []byte(req.Cert), []byte(req.Key))
+	if err != nil {
+		h.audit(r, sess.Username, "cert.upload", "cert", req.Name, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	if err := h.reloadCertificates(r); err != nil {
+		h.audit(r, sess.Username, "cert.upload", "cert", req.Name, "failure", nil)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "证书已保存但热加载失败："+err.Error())
+		return
+	}
+	h.audit(r, sess.Username, "cert.upload", "cert", meta.Name, "success", map[string]any{"not_after": meta.NotAfter})
+	writeJSON(w, http.StatusCreated, meta)
+}
+
+func (h *handler) adminDeleteCert(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	id := r.PathValue("id")
+	if err := h.Service.DeleteCertificate(r.Context(), id); err != nil {
+		h.audit(r, sess.Username, "cert.delete", "cert", id, "failure", nil)
+		h.writeServiceError(w, err)
+		return
+	}
+	if err := h.reloadCertificates(r); err != nil {
+		h.audit(r, sess.Username, "cert.delete", "cert", id, "failure", nil)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "证书已删除但热加载失败："+err.Error())
+		return
+	}
+	h.audit(r, sess.Username, "cert.delete", "cert", id, "success", nil)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) adminReloadCerts(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
@@ -358,7 +447,7 @@ func (h *handler) adminReloadCerts(w http.ResponseWriter, r *http.Request, sess 
 		writeError(w, http.StatusNotFound, codeNotFound, "未配置 TLS")
 		return
 	}
-	if err := h.CertMgr.Reload(h.CertConf()); err != nil {
+	if err := h.reloadCertificates(r); err != nil {
 		h.audit(r, sess.Username, "cert.reload", "cert", "", "failure", nil)
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "证书加载失败，已保留旧证书")
 		return

@@ -10,6 +10,8 @@ import Alert from "@/components/ui/Alert.vue"
 import Badge from "@/components/ui/Badge.vue"
 
 const me = computed<Me | null>(() => state.me)
+type SettingsTab = "security" | "keys" | "devices" | "account"
+const tab = ref<SettingsTab>("security")
 const error = ref("")
 const notice = ref("")
 
@@ -204,109 +206,110 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="me" class="space-y-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h1 class="text-2xl font-semibold">个人中心</h1>
-      <Badge :tone="me.reauth_fresh ? 'success' : 'warning'">{{ me.reauth_fresh ? "近期已再认证" : "敏感操作需再认证" }}</Badge>
+  <div v-if="me" class="space-y-5">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-xl font-semibold sm:text-2xl">设置</h1>
+        <p class="mt-1 text-sm text-neutral-500">安全、公钥、登录设备与账户配额。</p>
+      </div>
+      <div class="text-right text-xs text-neutral-500">
+        <p>{{ me.username }} · {{ me.role === "admin" ? "管理员" : "用户" }}</p>
+        <p v-if="me.subdomain_prefix">子域前缀 {{ me.subdomain_prefix }}</p>
+      </div>
     </div>
+
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
-    <Card>
-      <h2 class="text-base font-semibold">重新验证</h2>
-      <p class="mt-1 text-sm text-neutral-500">改密、公钥与两步验证等敏感操作需要在 5 分钟内重新输入密码{{ me.totp_enabled ? "与动态码" : "" }}。</p>
-      <form class="mt-4 grid gap-3 md:grid-cols-3" @submit.prevent="doReauth">
-        <div class="space-y-1.5">
-          <Label>当前密码</Label>
-          <Input v-model="reauthPassword" type="password" autocomplete="current-password" required />
-        </div>
-        <div v-if="me.totp_enabled" class="space-y-1.5">
-          <Label>动态码 / 恢复码</Label>
-          <Input v-model="reauthCode" autocomplete="one-time-code" placeholder="可选填恢复码" />
-        </div>
-        <div class="flex items-end">
-          <Button type="submit" :disabled="reauthBusy">{{ reauthBusy ? "验证中…" : "重新验证" }}</Button>
-        </div>
-      </form>
-    </Card>
+    <div class="flex gap-1 overflow-x-auto border-b border-neutral-200 pb-2 text-sm dark:border-neutral-800">
+      <button
+        v-for="item in [
+          { id: 'security', label: '账户安全' },
+          { id: 'keys', label: 'SSH 公钥' },
+          { id: 'devices', label: '登录设备' },
+          { id: 'account', label: '配额与账户' },
+        ]"
+        :key="item.id"
+        type="button"
+        class="shrink-0 rounded-md px-3 py-1.5"
+        :class="tab === item.id ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
+        @click="tab = item.id as SettingsTab"
+      >
+        {{ item.label }}
+      </button>
+    </div>
 
-    <div class="grid gap-6 lg:grid-cols-2">
+    <template v-if="tab === 'security'">
       <Card>
-        <h2 class="text-base font-semibold">修改密码</h2>
-        <form class="mt-4 space-y-3" @submit.prevent="changePassword">
-          <div class="space-y-1.5">
-            <Label>当前密码</Label>
-            <Input v-model="currentPassword" type="password" autocomplete="current-password" required />
-          </div>
-          <div class="space-y-1.5">
-            <Label>新密码（12–1024 字节）</Label>
-            <Input v-model="newPassword" type="password" autocomplete="new-password" required />
-          </div>
-          <Button type="submit" :disabled="passwordBusy">更新密码</Button>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold">重新验证</h2>
+          <Badge :tone="me.reauth_fresh ? 'success' : 'warning'">{{ me.reauth_fresh ? "近期已再认证" : "敏感操作需再认证" }}</Badge>
+        </div>
+        <p class="mt-1 text-sm text-neutral-500">改密、公钥与两步验证等敏感操作需要在 5 分钟内重新输入密码{{ me.totp_enabled ? "与动态码" : "" }}。</p>
+        <form class="mt-4 grid gap-3 md:grid-cols-3" @submit.prevent="doReauth">
+          <div class="space-y-1.5"><Label>当前密码</Label><Input v-model="reauthPassword" type="password" autocomplete="current-password" required /></div>
+          <div v-if="me.totp_enabled" class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="reauthCode" autocomplete="one-time-code" placeholder="可选填恢复码" /></div>
+          <div class="flex items-end"><Button type="submit" :disabled="reauthBusy">{{ reauthBusy ? "验证中…" : "重新验证" }}</Button></div>
         </form>
       </Card>
 
+      <div class="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <h2 class="text-base font-semibold">修改密码</h2>
+          <form class="mt-4 space-y-3" @submit.prevent="changePassword">
+            <div class="space-y-1.5"><Label>当前密码</Label><Input v-model="currentPassword" type="password" autocomplete="current-password" required /></div>
+            <div class="space-y-1.5"><Label>新密码（12–1024 字节）</Label><Input v-model="newPassword" type="password" autocomplete="new-password" required /></div>
+            <Button type="submit" :disabled="passwordBusy">更新密码</Button>
+          </form>
+        </Card>
+
+        <Card>
+          <h2 class="text-base font-semibold">两步验证</h2>
+          <p class="mt-1 text-sm text-neutral-500">{{ me.totp_enabled ? `已启用，剩余恢复码 ${me.recovery_codes} 个。` : "未启用。绑定后登录需要动态码。" }}</p>
+          <div v-if="totpSecret" class="mt-3 space-y-3">
+            <p class="text-sm">在验证器中添加账户，密钥：<code class="rounded bg-neutral-100 px-1 font-mono text-xs dark:bg-neutral-800">{{ totpSecret }}</code></p>
+            <p class="break-all text-xs text-neutral-500">{{ totpURL }}</p>
+          </div>
+          <div class="mt-4 space-y-3">
+            <div class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="totpCode" autocomplete="one-time-code" placeholder="123456" /></div>
+            <div class="flex flex-wrap gap-2">
+              <Button v-if="!me.totp_enabled && !totpSecret" :disabled="totpBusy" variant="outline" @click="setupTOTP">开始绑定</Button>
+              <Button v-if="!me.totp_enabled && totpSecret" :disabled="totpBusy" @click="enableTOTP">启用</Button>
+              <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="outline" @click="regenerateCodes">重新生成恢复码</Button>
+              <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="destructive" @click="disableTOTP">关闭两步验证</Button>
+            </div>
+            <div v-if="recoveryCodes.length" class="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950">
+              <p class="font-medium">请立即保存以下恢复码（仅显示一次）：</p>
+              <ul class="mt-2 grid grid-cols-2 gap-1 font-mono text-xs"><li v-for="code in recoveryCodes" :key="code">{{ code }}</li></ul>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </template>
+
+    <template v-else-if="tab === 'keys'">
       <Card>
         <h2 class="text-base font-semibold">SSH 公钥</h2>
         <p class="mt-1 text-sm text-neutral-500">用于 <code>ssh -i</code> 接入；每把钥匙需唯一名称。</p>
-        <form class="mt-3 space-y-3" @submit.prevent="addKey">
-          <div class="space-y-1.5">
-            <Label>名称</Label>
-            <Input v-model="keyName" placeholder="laptop" required />
-          </div>
-          <div class="space-y-1.5">
+        <form class="mt-3 grid gap-3 md:grid-cols-2" @submit.prevent="addKey">
+          <div class="space-y-1.5"><Label>名称</Label><Input v-model="keyName" placeholder="laptop" required /></div>
+          <div class="space-y-1.5 md:col-span-2">
             <Label>公钥（authorized_keys 行）</Label>
-            <textarea
-              v-model="keyValue"
-              rows="3"
-              required
-              class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900"
-              placeholder="ssh-ed25519 AAAA... user@host"
-            />
+            <textarea v-model="keyValue" rows="3" required class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" placeholder="ssh-ed25519 AAAA... user@host" />
           </div>
-          <Button type="submit" :disabled="keyBusy">登记公钥</Button>
+          <div><Button type="submit" :disabled="keyBusy">登记公钥</Button></div>
         </form>
         <ul class="mt-4 divide-y divide-neutral-200 text-sm dark:divide-neutral-800">
           <li v-for="key in keys" :key="key.id" class="flex items-center justify-between gap-3 py-2">
-            <div class="min-w-0">
-              <p class="font-medium">{{ key.name }} <span class="text-xs text-neutral-500">{{ key.algorithm }}</span></p>
-              <p class="truncate font-mono text-xs text-neutral-500">{{ key.fingerprint }}</p>
-            </div>
+            <div class="min-w-0"><p class="font-medium">{{ key.name }} <span class="text-xs text-neutral-500">{{ key.algorithm }}</span></p><p class="truncate font-mono text-xs text-neutral-500">{{ key.fingerprint }}</p></div>
             <Button variant="ghost" size="sm" @click="removeKey(key.name)">删除</Button>
           </li>
           <li v-if="!keys.length" class="py-2 text-neutral-500">尚未登记公钥。</li>
         </ul>
       </Card>
+    </template>
 
-      <Card>
-        <h2 class="text-base font-semibold">两步验证</h2>
-        <p class="mt-1 text-sm text-neutral-500">
-          {{ me.totp_enabled ? `已启用，剩余恢复码 ${me.recovery_codes} 个。` : "未启用。绑定后登录需要动态码。" }}
-        </p>
-        <div v-if="totpSecret" class="mt-3 space-y-3">
-          <p class="text-sm">在验证器中添加账户，密钥：<code class="rounded bg-neutral-100 px-1 font-mono text-xs dark:bg-neutral-800">{{ totpSecret }}</code></p>
-          <p class="break-all text-xs text-neutral-500">{{ totpURL }}</p>
-        </div>
-        <div class="mt-4 space-y-3">
-          <div class="space-y-1.5">
-            <Label>动态码 / 恢复码</Label>
-            <Input v-model="totpCode" autocomplete="one-time-code" placeholder="123456" />
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <Button v-if="!me.totp_enabled && !totpSecret" :disabled="totpBusy" variant="outline" @click="setupTOTP">开始绑定</Button>
-            <Button v-if="!me.totp_enabled && totpSecret" :disabled="totpBusy" @click="enableTOTP">启用</Button>
-            <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="outline" @click="regenerateCodes">重新生成恢复码</Button>
-            <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="destructive" @click="disableTOTP">关闭两步验证</Button>
-          </div>
-          <div v-if="recoveryCodes.length" class="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950">
-            <p class="font-medium">请立即保存以下恢复码（仅显示一次）：</p>
-            <ul class="mt-2 grid grid-cols-2 gap-1 font-mono text-xs">
-              <li v-for="code in recoveryCodes" :key="code">{{ code }}</li>
-            </ul>
-          </div>
-        </div>
-      </Card>
-
+    <template v-else-if="tab === 'devices'">
       <Card>
         <div class="flex items-center justify-between">
           <h2 class="text-base font-semibold">登录设备</h2>
@@ -314,17 +317,36 @@ onMounted(async () => {
         </div>
         <ul class="mt-3 divide-y divide-neutral-200 text-sm dark:divide-neutral-800">
           <li v-for="sess in sessions" :key="sess.id" class="flex items-start justify-between gap-3 py-2">
-            <div class="min-w-0">
-              <p class="truncate font-medium">
-                {{ sess.user_agent || "未知客户端" }}
-                <Badge v-if="sess.current" tone="success" class="ml-1">当前</Badge>
-              </p>
-              <p class="text-xs text-neutral-500">{{ sess.ip || "未知来源" }} · 最近活动 {{ new Date(sess.last_seen_at).toLocaleString() }}</p>
-            </div>
+            <div class="min-w-0"><p class="truncate font-medium">{{ sess.user_agent || "未知客户端" }}<Badge v-if="sess.current" tone="success" class="ml-1">当前</Badge></p><p class="text-xs text-neutral-500">{{ sess.ip || "未知来源" }} · 最近活动 {{ new Date(sess.last_seen_at).toLocaleString() }}</p></div>
             <Button variant="ghost" size="sm" :disabled="sess.current" @click="revokeSession(sess.id)">撤销</Button>
           </li>
         </ul>
       </Card>
-    </div>
+    </template>
+
+    <template v-else>
+      <div class="grid gap-4 md:grid-cols-2">
+        <Card>
+          <h2 class="text-base font-semibold">账户</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">用户名</dt><dd class="font-mono">{{ me.username }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">角色</dt><dd>{{ me.role === "admin" ? "管理员" : "用户" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">子域前缀</dt><dd class="font-mono">{{ me.subdomain_prefix || "未设置" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">有效期至</dt><dd>{{ me.expires_at ? new Date(me.expires_at).toLocaleString() : "不限" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">允许端口</dt><dd class="font-mono">{{ me.allowed_ports.length ? me.allowed_ports.join(", ") : "无固定端口" }}</dd></div>
+          </dl>
+        </Card>
+        <Card>
+          <h2 class="text-base font-semibold">权限与配额</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">HTTP 映射</dt><dd>{{ me.quotas.allow_http ? "允许" : "不允许" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">原生 TCP</dt><dd>{{ me.quotas.allow_tcp ? "允许" : "不允许" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">并发连接</dt><dd>{{ me.quotas.max_connections }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">映射数量</dt><dd>{{ me.quotas.max_mappings }}</dd></div>
+          </dl>
+          <p class="mt-3 text-xs text-neutral-500">权限、有效期和端口由管理员在管理面板配置。</p>
+        </Card>
+      </div>
+    </template>
   </div>
 </template>

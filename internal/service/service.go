@@ -303,6 +303,34 @@ func (s *Service) AllowEgress(u model.User) bool {
 	return false
 }
 
+// AllowHTTP 返回用户是否允许创建 HTTP 映射；未设置时继承允许。
+func (s *Service) AllowHTTP(u model.User) bool {
+	if u.AllowHTTP != nil {
+		return *u.AllowHTTP
+	}
+	return true
+}
+
+// ValidateSubdomainPrefix 校验用户子域前缀的格式和占用情况。
+func (s *Service) ValidateSubdomainPrefix(ctx context.Context, username, prefix string) error {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return nil
+	}
+	if !validSubdomain(prefix) {
+		return fmt.Errorf("%w: 子域前缀不合法或属于保留名", ErrInvalid)
+	}
+	var owner string
+	err := s.store.DB.QueryRowContext(ctx, "SELECT username FROM users WHERE subdomain_prefix=? AND username<>?", prefix, username).Scan(&owner)
+	if err == nil {
+		return fmt.Errorf("%w: 子域前缀已被占用", repository.ErrConflict)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
 // AllowTCP 返回用户是否允许原生公网 TCP 暴露。
 func (s *Service) AllowTCP(u model.User) bool {
 	if u.AllowTCP != nil {
@@ -372,7 +400,11 @@ func validUser(u model.User) error {
 }
 
 func (s *Service) CreateUser(ctx context.Context, u model.User, password string, inheritExpiry bool) error {
+	u.SubdomainPrefix = strings.TrimSpace(u.SubdomainPrefix)
 	if err := validUser(u); err != nil {
+		return err
+	}
+	if err := s.ValidateSubdomainPrefix(ctx, u.Username, u.SubdomainPrefix); err != nil {
 		return err
 	}
 	hash, err := auth.HashPassword(password)
@@ -418,8 +450,26 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	if err = edit(&u); err != nil {
 		return err
 	}
+	u.SubdomainPrefix = strings.TrimSpace(u.SubdomainPrefix)
 	if err = validUser(u); err != nil {
 		return err
+	}
+	if err = s.ValidateSubdomainPrefix(ctx, name, u.SubdomainPrefix); err != nil {
+		return err
+	}
+	if u.SubdomainPrefix != "" {
+		mappings, err := s.store.MappingsByUser(ctx, name)
+		if err != nil {
+			return err
+		}
+		for _, m := range mappings {
+			if m.Protocol != model.ProtocolHTTP {
+				continue
+			}
+			if m.Subdomain != u.SubdomainPrefix && !strings.HasPrefix(m.Subdomain, u.SubdomainPrefix+"-") {
+				return fmt.Errorf("%w: 已有 HTTP 子域 %s 不符合前缀 %s，请先调整映射", ErrForbidden, m.Subdomain, u.SubdomainPrefix)
+			}
+		}
 	}
 	if password != nil {
 		u.PasswordHash = hash
@@ -618,8 +668,12 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 	}
 	switch m.Protocol {
 	case model.ProtocolHTTP:
+		if !s.AllowHTTP(user) {
+			return m, fmt.Errorf("%w: 用户未获准创建 HTTP 映射", ErrForbidden)
+		}
+		prefix := strings.TrimSpace(user.SubdomainPrefix)
 		if m.Subdomain == "" {
-			sub, err := s.uniqueSubdomain(ctx)
+			sub, err := s.uniqueSubdomainForUser(ctx, prefix)
 			if err != nil {
 				return m, err
 			}
@@ -627,6 +681,9 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 		}
 		if !validSubdomain(m.Subdomain) {
 			return m, fmt.Errorf("%w: 子域不合法或属于保留名", ErrInvalid)
+		}
+		if prefix != "" && m.Subdomain != prefix && !strings.HasPrefix(m.Subdomain, prefix+"-") {
+			return m, fmt.Errorf("%w: 子域必须使用前缀 %s 或以 %s- 开头", ErrForbidden, prefix, prefix)
 		}
 		m.TCPMode, m.TCPPort = model.TCPModeNone, nil
 	case model.ProtocolTCP:
@@ -694,6 +751,29 @@ func (s *Service) checkPortAvailable(port int) error {
 		return fmt.Errorf("%w: 端口 %d 属于 Web-only 逻辑端口区间", ErrInvalid, port)
 	}
 	return nil
+}
+
+func (s *Service) uniqueSubdomainForUser(ctx context.Context, prefix string) (string, error) {
+	if prefix == "" {
+		return s.uniqueSubdomain(ctx)
+	}
+	var n int
+	if err := s.store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM mappings WHERE subdomain=?", prefix).Scan(&n); err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return prefix, nil
+	}
+	for attempt := 0; attempt < 32; attempt++ {
+		sub := prefix + "-" + randomLabel(s.current.Config.Domain.SubdomainLength)
+		if err := s.store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM mappings WHERE subdomain=?", sub).Scan(&n); err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return sub, nil
+		}
+	}
+	return "", errors.New("无法分配唯一子域")
 }
 
 func (s *Service) uniqueSubdomain(ctx context.Context) (string, error) {

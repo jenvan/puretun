@@ -33,7 +33,23 @@ func NewCertManager(configs []CertConfig) (*CertManager, error) {
 
 // Reload 原子替换证书集合；任一加载失败则整体不更新。
 func (m *CertManager) Reload(configs []CertConfig) error {
-	loaded := make([]*tls.Certificate, 0, len(configs))
+	return m.ReloadAll(configs, nil)
+}
+
+// ReloadAll 同时加载配置文件证书与后台上传证书；上传证书优先匹配，
+// 便于在不改配置文件的情况下替换根域证书。任一失败则整体不更新。
+func (m *CertManager) ReloadAll(configs []CertConfig, uploaded []tls.Certificate) error {
+	loaded := make([]*tls.Certificate, 0, len(configs)+len(uploaded))
+	for i := range uploaded {
+		cert := uploaded[i]
+		if cert.Leaf == nil && len(cert.Certificate) > 0 {
+			leaf, err := x509.ParseCertificate(cert.Certificate[0])
+			if err == nil {
+				cert.Leaf = leaf
+			}
+		}
+		loaded = append(loaded, &cert)
+	}
 	for _, c := range configs {
 		cert, err := tls.LoadX509KeyPair(c.Cert, c.Key)
 		if err != nil {

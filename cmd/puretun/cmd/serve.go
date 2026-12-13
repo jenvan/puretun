@@ -105,6 +105,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		if uploaded, loadErr := svc.UploadedCertificates(ctx); loadErr != nil {
+			return loadErr
+		} else if len(uploaded) > 0 {
+			if err := certMgr.ReloadAll(certConfigs, uploaded); err != nil {
+				return err
+			}
+		}
 		httpPorts := cfg.HTTPModePorts()
 		router := httpproxy.NewRouter()
 		ssh, err := sshd.NewServer(sshd.Options{

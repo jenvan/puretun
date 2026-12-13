@@ -125,6 +125,7 @@ frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与�
 ├── public/{manifest.webmanifest,sw.js,offline.html,icons}  # PWA 公共壳
 ├── src/lib/theme.ts           # 明暗主题（localStorage + 系统默认）
 ├── src/views/RdpView.vue      # IronRDP 页面，证书探测/确认与凭据
+├── src/views/AdminView.vue    # 独立管理面板（用户/证书/连接）
 ├── src/views/SshView.vue      # ghostty-web 终端，按路由懒加载
 ├── src/views/VncView.vue      # noVNC 远程桌面，同源模块树
 └── scripts/postbuild.mjs      # gzip、第三方许可、assets-manifest、SW 构建号
@@ -136,7 +137,7 @@ internal/
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history / known_host）
+├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history / known_host / tls_cert）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
@@ -167,7 +168,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
 - **RDP 首版**。`/api/ws/rdp/{id}` + `/api/mappings/{id}/rdp-certificate`：RDCleanPath v1 DER、X.224 透传、服务端终结目标 TLS、证书链回传；`rdp_known_certs` 首次确认/变化显式替换；服务端能接触 CredSSP 材料，凭据不落库。真实 Windows NLA 本地账号/桌面/错误凭据/停用断开已验证；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。
 - **浏览器远程访问**。`/api/ws/remote/{id}` 与 `/api/ws/vnc/{id}` 仅映射所有者且会话全量认证可用，校验同源、协议、enabled/online 与 `remote.max_sessions`；从 Binding 打开既有 SSH 连接的反向通道。SSH 页面全屏，用户名/密码在 TTY 内输入，控制帧为 text JSON、终端字节为 binary；先用无认证握手采集目标主机键，首次确认/变化 yes/no 也在终端内完成，确认后按用户/映射保存。目标凭据只存在于本次会话内存/帧，不落库不写日志。VNC 页面全屏嵌入 noVNC 原生 `vnc.html`/`vnc_lite.html`（同源模块树），RFB 与认证在目标端完成，支持 URL 参数调节；VNC AES 认证需 HTTPS/localhost。RDP 全屏、登录与控制条浮动，桌面尺寸按视口计算。
-- **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户/映射/连接/设置/证书/备份/频控复用 service 与 Registry；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
+- **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户编辑支持 `allow_http`、`subdomain_prefix`、配额/端口/有效期，HTTP 子域须匹配前缀；证书支持上传/同名覆盖/删除与原子热加载（上传优先于 `tls.certs`，私钥加密存 DB，失败保留旧证书）；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
 - **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，公网 TCP 回复预约或池端口，Web-only（SSH/VNC/RDP）回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。

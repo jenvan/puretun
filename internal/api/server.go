@@ -112,6 +112,8 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("PATCH /api/admin/settings/{key}", h.withAdmin(h.adminPatchSetting))
 	mux.HandleFunc("GET /api/admin/certs", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminCerts(w, r) }))
 	mux.HandleFunc("POST /api/admin/certs/reload", h.withAdmin(h.adminReloadCerts))
+	mux.HandleFunc("POST /api/admin/certs", h.withAdmin(h.adminUploadCert))
+	mux.HandleFunc("DELETE /api/admin/certs/{id}", h.withAdmin(h.adminDeleteCert))
 	mux.HandleFunc("GET /api/admin/backups", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) { h.adminBackups(w, r) }))
 	mux.HandleFunc("POST /api/admin/backups", h.withAdmin(h.adminCreateBackup))
 	mux.HandleFunc("GET /api/admin/rate-limits", h.withAdmin(func(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) {

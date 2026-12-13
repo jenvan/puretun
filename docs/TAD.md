@@ -154,7 +154,7 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。M16 的[迁移 007](../internal/database/migrations/007_rdp.sql)建立 `rdp_known_certs`：按 `(username,mapping_id)` 保存目标 TLS 叶子证书 SHA256、subject、issuer、到期时间与确认时间，映射删除级联；不保存私钥或凭据。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。M16 的[迁移 007](../internal/database/migrations/007_rdp.sql)建立 `rdp_known_certs`：按 `(username,mapping_id)` 保存目标 TLS 叶子证书 SHA256、subject、issuer、到期时间与确认时间，映射删除级联；不保存私钥或凭据。M17 的[迁移 008](../internal/database/migrations/008_user_policy_certs.sql)为 `users` 增加 `allow_http` 与唯一 `subdomain_prefix`，并建立 `tls_certificates`（PEM 证书、AES-GCM 加密私钥、到期时间与创建时间），用于管理后台上传根域证书。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密。
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
@@ -260,7 +260,7 @@ M11 锁定以下 Web 接口约定：
 - 初始化：无管理员时启动或 `puretun setup-token` 生成一次性令牌，仅在控制台/本机 socket 输出；创建管理员在同一事务内校验“无管理员”并消费令牌，支持并发安全。
 - 敏感操作：改密、公钥增删、TOTP 启停/恢复码重生成、撤销其他设备需 `web.reauth_ttl` 内的再认证；登录、TOTP 完成与权限变化会轮换会话标识。
 - 最后管理员：停用、过期、降级或删除最后一个有效管理员返回 `forbidden`；本机 CLI 可用 `user reset-totp` 救援。
-- 管理面：`/api/admin/overview` 汇总在线用户/连接/映射、近 7 天 Top 用户、证书与版本；用户/映射/连接管理复用 service 与 Registry；系统设置读取有效值、来源与 revision，写入走统一 service；证书列表与热加载失败保留旧证书；备份写入数据库同目录 `backups/`（恢复仍在停服后由本机 CLI 完成）；审计与连接历史按保留期清理。
+- 管理面：`/api/admin/overview` 汇总在线用户/连接/映射、近 7 天 Top 用户、证书与版本；用户/映射/连接管理复用 service 与 Registry；用户编辑支持启用、子域前缀、HTTP/TCP 授权、允许端口、配额、连接时长、绝对有效期与出站代理；系统设置读取有效值、来源与 revision，写入走统一 service；证书支持列表、同名上传覆盖、删除与热加载，上传证书优先于 `tls.certs` 文件并原子替换，失败保留旧证书；备份写入数据库同目录 `backups/`（恢复仍在停服后由本机 CLI 完成）；审计与连接历史按保留期清理。
 - 审计：登录、TOTP、再认证、用户/公钥/映射/连接/设置/证书/备份/解封等操作写入 `audit_logs`，敏感字段（password/secret/token/credential/totp/recovery/code）脱敏；终端内容与目标凭据不进入审计。
 - 出站代理：`egress.enabled` 全局开关与用户 `allow_egress` 双重授权；解析全部候选 IP 后按 deny 列表过滤，拨号固定到已检查 IP，失败重试时重新解析并复查，防止 DNS 重绑定。
 
@@ -333,7 +333,11 @@ M16 首版实现独立全屏 `/rdp/<映射ID>`（登录面板与控制条浮动�
 | 域账号、剪贴板、其他 Windows/服务端版本 | 首版不支持/不承诺，后续按需求评估 |
 | RDP 已连接 heap | 约 40 MB |
 
-### 8.4 资源交付
+### 8.4 证书上传与热加载
+
+管理后台证书页支持上传 PEM 证书与私钥：私钥用 `APP_SECRET_KEY` 派生密钥 AES-GCM 加密存 SQLite；上传前校验证书/私钥匹配、SAN 包含根域名、未过期。同名证书覆盖；上传证书在 `CertManager` 中优先于 `tls.certs` 配置文件证书，保证根域替换立即生效。`POST /api/admin/certs`、`DELETE /api/admin/certs/{id}`、`POST /api/admin/certs/reload` 均重新组装证书集合并原子替换；任一失败保留旧证书并写审计。
+
+### 8.5 资源交付
 
 Vite 构建后生成 gzip 副本、第三方许可与 `assets-manifest.json`（逻辑路径、原始/压缩长度、SHA-256、版本），Go 内嵌并按 `Accept-Encoding` 发送预压缩表示，区分 `ETag`/`Vary`，缺失表示回退原始文件。SSH/VNC 库按路由懒加载；`assets_base_url` 配置后仅对 ghostty-web 单文件启用同版本镜像：要求镜像清单 SHA-256 与本地构建一致，浏览器校验后再以 blob 导入，任何失败回退内嵌副本。noVNC 模块树保留同源加载。实测见[资源评估](ASSETS.md)。
 
