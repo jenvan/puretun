@@ -20,6 +20,8 @@ type mappingCard struct {
 	BytesIn       int64  `json:"bytes_in"`
 	BytesOut      int64  `json:"bytes_out"`
 	WebPath       string `json:"web_path,omitempty"`
+	SSHHost       string `json:"ssh_host"`
+	SSHPort       int    `json:"ssh_port"`
 }
 
 func escape(v string) string { return url.QueryEscape(v) }
@@ -64,7 +66,10 @@ func (h *handler) mappingCard(m model.Mapping) mappingCard {
 	if targetPort == 0 {
 		targetPort = 0
 	}
-	card.Command = fmt.Sprintf("ssh -T -p %d -R %s:0:%s:%d %s@%s", sshPort, m.ID, targetHost, targetPort, m.Username, root)
+	card.SSHHost = root
+	card.SSHPort = sshPort
+	// 账号@主机在前，-R 在后，便于在命令末尾追加映射。
+	card.Command = fmt.Sprintf("ssh -T -p %d %s@%s -R %s:0:%s:%d", sshPort, m.Username, root, m.ID, targetHost, targetPort)
 	return card
 }
 

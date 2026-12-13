@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -421,6 +422,8 @@ func TestMappingAPILifecycle(t *testing.T) {
 		ID        string `json:"id"`
 		Subdomain string `json:"subdomain"`
 		Command   string `json:"command"`
+		SSHHost   string `json:"ssh_host"`
+		SSHPort   int    `json:"ssh_port"`
 		URL       string `json:"url"`
 		Anonymous bool   `json:"anonymous"`
 		Enabled   bool   `json:"enabled"`
@@ -437,8 +440,11 @@ func TestMappingAPILifecycle(t *testing.T) {
 	if card.ID == "" || card.Subdomain == "" || !card.Enabled || card.Anonymous {
 		t.Fatalf("映射默认状态异常: %s", body)
 	}
-	if !strings.Contains(card.Command, "-R "+card.ID+":0:localhost:3000") || !strings.Contains(card.URL, card.Subdomain) {
-		t.Fatalf("命令或访问地址异常: %s", body)
+	if card.SSHHost == "" || card.SSHPort == 0 || card.Command != "ssh -T -p "+strconv.Itoa(card.SSHPort)+" alice@"+card.SSHHost+" -R "+card.ID+":0:localhost:3000" {
+		t.Fatalf("命令格式或访问地址异常: %s", body)
+	}
+	if !strings.Contains(card.URL, card.Subdomain) {
+		t.Fatalf("访问地址异常: %s", body)
 	}
 
 	var list struct {

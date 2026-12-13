@@ -129,8 +129,10 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 
 映射页面 `/mappings`：
 
-- 新建/编辑映射：名称、分组、协议（HTTP/TCP/SSH/VNC/RDP）、声明目标与端口；目标端口 22/5900/3389 会给出类型建议，仍可修改。HTTP 映射可留空子域自动生成；非 HTTP 映射可选「仅 Web 入口 / 随机端口 / 固定端口」（固定端口须已被用户允许）。
-- 列表按分组展示，支持搜索、协议与状态（在线/离线/停用）筛选；每行显示访问入口、累计流量、客户端命令，可复制命令、打开 HTTP 入口、启停、编辑与删除。
+- 新建/编辑映射：名称、分组、协议（HTTP/TCP/SSH/VNC/RDP）、声明目标与端口。选择 SSH/VNC/RDP 时目标端口分别自动填 22/5900/3389；HTTP 默认 80。HTTP 映射可留空子域自动生成。
+- **公网 TCP**：仅 TCP 类型显示「公网 TCP 端口」一个输入框。留空时从端口池随机分配；填写固定端口要求账号已被授权该端口（输入框会禁用或提示允许列表）。SSH/VNC/RDP 在页面上固定为仅 Web 入口，避免误选无权限的公网端口；需要原生 TCP 时用 CLI/API 显式配置。
+- 列表按分组展示，支持搜索、协议与状态（在线/离线/停用）筛选；每行显示访问入口、累计流量、客户端命令。命令把 `账号@主机` 放在前面，`-R` 放在后面，可直接在末尾追加；复制图标紧随命令。
+- 行首复选框支持多选（含按组/全选当前筛选），“生成一条命令”把所选映射合并为一条 SSH 命令，便于一次建立多条隧道。启停使用开关，打开/编辑/删除在右侧操作区。
 - 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
 - HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
 
@@ -185,27 +187,27 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 
 ## 5. OpenSSH 用法
 
-映射命令由映射 ID 生成，`BindAddr` 使用 `mp-<id>`，端口固定写 0，由服务端回复实际端口：
+映射命令由映射 ID 生成，`BindAddr` 使用 `mp-<id>`，端口固定写 0，由服务端回复实际端口。命令采用 `账号@主机` 在前、`-R` 在后的形式，方便在末尾继续追加映射：
 
 ```bash
 # HTTP 映射（Gateway 按子域路由）
-ssh -T -p 42222 -R mp-kvdqamut82:0:localhost:3000 alice@tunnel.example.com
+ssh -T -p 42222 alice@tunnel.example.com -R mp-kvdqamut82:0:localhost:3000
 # Allocated port 80 for remote forward to localhost:3000
 # HTTP tunnel: http://alice.tunnel.example.com
 
 # 公网 TCP 映射（fixed 回复预约端口，auto 回复池端口）
-ssh -T -p 42222 -R mp-5vsn888bsx:0:localhost:5432 alice@tunnel.example.com
+ssh -T -p 42222 alice@tunnel.example.com -R mp-5vsn888bsx:0:localhost:5432
 # Allocated port 15432 for remote forward to localhost:5432
 # TCP tunnel: tunnel.example.com:15432
 
 # Web-only 远程映射：回复 Web-only 逻辑端口，不开放公网监听
-ssh -T -p 42222 -R mp-evryhnvtqb:0:localhost:22 alice@tunnel.example.com
+ssh -T -p 42222 alice@tunnel.example.com -R mp-evryhnvtqb:0:localhost:22
 # Allocated port 61003 for remote forward to localhost:22
 # Web-only mapping mp-evryhnvtqb ready (ssh) at logical port 61003
 
 # 临时快捷隧道（不建持久映射）：HTTP 或 TCP
-ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
-ssh -T -p 42222 -R tcp:0:localhost:5432 alice@tunnel.example.com
+ssh -T -p 42222 alice@tunnel.example.com -R http:0:localhost:3000
+ssh -T -p 42222 alice@tunnel.example.com -R tcp:0:localhost:5432
 ```
 
 `-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权，详见 TAD §9。

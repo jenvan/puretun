@@ -2,6 +2,26 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] 映射页多选命令、开关与编辑交互
+
+### 动机
+
+映射命令原来把 `-R` 放在账号@主机之前，新增映射需要回头插入；列表的启停/打开/编辑/删除分散，编辑 SSH/VNC/RDP 需手填目标端口，公网 TCP 选项对所有协议显示且固定端口容易触发无权限错误。
+
+### 变更清单
+
+- **Added：多选合并命令**。行首复选框、按组/全选筛选；选中多条后生成一条 SSH 命令，命令格式改为 `ssh -T -p <port> <user>@<host> -R ... -R ...`，账号@主机在前，可在末尾继续追加 `-R`。API 映射卡片新增 `ssh_host` / `ssh_port`。
+- **Changed：列表操作布局**。启停改为 switch，复制命令改为紧跟命令的图标按钮；打开/编辑/删除收拢到行尾操作区。
+- **Changed：编辑表单**。选择 SSH/VNC/RDP 自动填充目标端口 22/5900/3389，HTTP 默认 80；目标端口仍可修改并保留类型建议。
+- **Changed：公网 TCP**。仅 TCP 类型显示单个“公网 TCP 端口”输入：留空自动分配，填写固定端口需账号允许列表；无固定端口权限时输入禁用，未获准原生 TCP 时 TCP 类型不可选。SSH/VNC/RDP 页面固定为仅 Web 入口（原生 TCP 仍可经 CLI/API 显式配置）。
+- **Docs**：OPERATIONS 映射页说明与命令示例、README 命令示例同步；新增回归断言检查命令顺序与 `ssh_host`/`ssh_port`。
+
+### 影响面
+
+- 修改 `frontend/src/views/MappingsView.vue`、`frontend/src/lib/api.ts`、`internal/api/mappings.go`、API 测试与文档。
+- 旧映射命令需按新顺序重新复制；OpenSSH 需支持选项重排（macOS/glibc 默认支持；`POSIXLY_CORRECT` 或 OpenBSD 客户端请把 `-R` 放在主机前）。
+- 非 TCP 映射在页面上不再暴露原生 TCP 选项；既有配置仍按原方式生效，保存编辑时会收敛为仅 Web。
+
 ## [2026-12-12] 修复 HTTP 访问时 Secure cookie 导致 CSRF 缺失
 
 ### 动机

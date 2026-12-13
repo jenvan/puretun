@@ -28,7 +28,7 @@ printf 'APP_SECRET_KEY=%s\n' "$(./bin/puretun generate-key)" > .env  # 仅初次
 # 创建持久映射：HTTP 自动分配固定子域，命令中的端口固定写 0
 ./bin/puretun mapping add alice web --protocol http --target localhost:3000
 # ID: mp-kvdqamut82  Subdomain: alice
-ssh -T -i ~/.ssh/id_ed25519 -p 42222 -R mp-kvdqamut82:0:localhost:3000 alice@tunnel.example.com
+ssh -T -i ~/.ssh/id_ed25519 -p 42222 alice@tunnel.example.com -R mp-kvdqamut82:0:localhost:3000
 # Allocated port 80 for remote forward to localhost:3000
 # HTTP tunnel: http://alice.tunnel.example.com
 

@@ -125,6 +125,8 @@ export interface MappingCard {
   bytes_in: number
   bytes_out: number
   web_path?: string
+  ssh_host: string
+  ssh_port: number
 }
 
 export interface MappingUpdateResult {
