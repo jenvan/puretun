@@ -2,6 +2,21 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] 修复 HTTPS 切换后的 CSRF 校验失败
+
+### 原因
+
+从 HTTP 切换到 HTTPS 后，服务端只读写 `__Host-puretun_csrf`，但前端优先读取了
+旧 HTTP 留下的无前缀 `puretun_csrf`，把过期 token 放进 `X-CSRF-Token`，导致
+“CSRF 校验失败”。
+
+### 变更
+
+- 前端按当前页面协议选择 CSRF cookie：HTTPS 只读取 `__Host-puretun_csrf`，
+  HTTP 只读取 `puretun_csrf`；HTTPS 不再回退旧无前缀 cookie。
+- 缺少当前协议 cookie 时会重新请求 `/api/auth/csrf` 获取匹配 token。
+- 已用 HTTPS 测试服务复现并验证：仅保留旧 HTTP cookie 时也能正常登录。
+
 ## [2026-12-13] 页面标题收敛与移动端固定工具栏
 
 ### 变更

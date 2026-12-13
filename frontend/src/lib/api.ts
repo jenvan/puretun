@@ -22,7 +22,12 @@ function readCookie(name: string): string {
 }
 
 function csrfToken(): string {
-  return readCookie("puretun_csrf") || readCookie("__Host-puretun_csrf")
+  // HTTPS 下服务端只读写 __Host- 前缀；HTTP 遗留的无前缀 cookie 也会随请求
+  // 发送，必须优先当前协议对应的名字，否则会把旧 token 发给新协议。
+  if (window.location.protocol === "https:") {
+    return readCookie("__Host-puretun_csrf")
+  }
+  return readCookie("puretun_csrf")
 }
 
 let csrfReady: Promise<void> | null = null
