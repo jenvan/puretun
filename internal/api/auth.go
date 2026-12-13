@@ -127,9 +127,14 @@ func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, codeInternal, "无法完成登录")
 		return
 	}
+	ttl := h.Service.TOTPSessionTTL()
+	if err := h.Service.ExtendWebSession(r.Context(), rotated.ID, ttl); err != nil {
+		writeError(w, http.StatusInternalServerError, codeInternal, "无法延长会话")
+		return
+	}
 	h.limit.reset(key)
 	h.audit(r, sess.Username, "auth.totp", "user", sess.Username, "success", nil)
-	h.setSessionCookie(w, r, token)
+	h.setSessionCookieTTL(w, r, token, ttl)
 	writeJSON(w, http.StatusOK, map[string]any{"username": rotated.Username, "session_id": rotated.ID})
 }
 

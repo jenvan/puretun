@@ -1138,7 +1138,7 @@ func (s *Service) PWAManifestToken(username string) string {
 	s.mu.Lock()
 	secret := s.current.Config.AppSecretKey
 	s.mu.Unlock()
-	exp := time.Now().Add(24 * time.Hour).UnixMilli()
+	exp := time.Now().Add(30 * 24 * time.Hour).UnixMilli()
 	payload := base64.RawURLEncoding.EncodeToString([]byte(username)) + "." + strconv.FormatInt(exp, 10)
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte("pwa-manifest|" + username + "|" + strconv.FormatInt(exp, 10)))
@@ -1312,6 +1312,20 @@ func (s *Service) CreateWebSession(ctx context.Context, username, level, ip, use
 		return model.WebSession{}, "", err
 	}
 	return sess, token, nil
+}
+
+// TOTPSessionTTL 是完成 TOTP 后的会话有效期。
+func (s *Service) TOTPSessionTTL() time.Duration {
+	ttl := s.webConfigLocked().TOTPSessionTTL
+	if ttl <= 0 {
+		return 30 * 24 * time.Hour
+	}
+	return ttl
+}
+
+// ExtendWebSession 将已完成 TOTP 的会话延长到新的到期时间。
+func (s *Service) ExtendWebSession(ctx context.Context, id string, ttl time.Duration) error {
+	return s.store.ExtendWebSession(ctx, id, time.Now().UTC().Add(ttl))
 }
 
 func (s *Service) webConfigLocked() config.WebConfig {

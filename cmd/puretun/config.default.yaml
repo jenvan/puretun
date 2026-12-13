@@ -33,6 +33,7 @@ account_defaults:
   allow_tcp: true
 web:
   session_ttl: 12h
+  totp_session_ttl: 720h
   reauth_ttl: 5m
   setup_token_ttl: 30m
   gateway_ttl: 2h

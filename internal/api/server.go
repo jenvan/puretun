@@ -208,6 +208,10 @@ func (h *handler) setSessionCookie(w http.ResponseWriter, r *http.Request, token
 	h.setCookie(w, r, h.sessionCookieName(r), token, ttl, true)
 }
 
+func (h *handler) setSessionCookieTTL(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
+	h.setCookie(w, r, h.sessionCookieName(r), token, int(ttl.Seconds()), true)
+}
+
 func (h *handler) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	h.setCookie(w, r, h.sessionCookieName(r), "", -1, true)
 }

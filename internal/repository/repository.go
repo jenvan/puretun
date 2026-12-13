@@ -610,6 +610,22 @@ func (s Store) RotateWebSession(ctx context.Context, id, newID, newHash string, 
 	return nil
 }
 
+// ExtendWebSession 延长会话到期时间；TOTP 完整登录后使用较长 TTL。
+func (s Store) ExtendWebSession(ctx context.Context, id string, expiresAt time.Time) error {
+	result, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET expires_at=? WHERE id=? AND revoked=0", expiresAt.UnixNano(), id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (s Store) SetSessionReauth(ctx context.Context, id string, at time.Time) error {
 	_, err := s.DB.ExecContext(ctx, "UPDATE web_sessions SET reauth_at=? WHERE id=? AND revoked=0", at.UnixNano(), id)
 	return err

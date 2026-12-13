@@ -24,7 +24,7 @@ puretun settings unset session.default_duration 1
 
 `set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期；`remote.max_sessions` 限制单个映射的并发 SSH/VNC 会话，`remote.idle_timeout` 控制空闲关闭。
+- 没有待重启修改时，默认连接时长和新建账号的默认有效期可热生效，只影响新连接或新账号。`web.session_ttl` / `web.totp_session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话（密码登录/完成 TOTP 后）、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期；`remote.max_sessions` 限制单个映射的并发 SSH/VNC 会话，`remote.idle_timeout` 控制空闲关闭。
 - 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
 - 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
 - `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
@@ -139,7 +139,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
 - HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
 
-Web 会话与 CSRF cookie 按请求实际协议选择：HTTPS（或反代传入 `X-Forwarded-Proto=https`）使用 `__Host-` 前缀与 Secure/HttpOnly/SameSite=Lax，纯 HTTP 使用无前缀名；因此同一实例可同时提供 HTTP 与 HTTPS，不会因 Secure cookie 在 HTTP 下缺失而报 CSRF 错误。所有写请求要求 CSRF 双提交 token 与同源 Origin。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
+Web 会话与 CSRF cookie 按请求实际协议选择：HTTPS（或反代传入 `X-Forwarded-Proto=https`）使用 `__Host-` 前缀与 Secure/HttpOnly/SameSite=Lax，纯 HTTP 使用无前缀名；因此同一实例可同时提供 HTTP 与 HTTPS，不会因 Secure cookie 在 HTTP 下缺失而报 CSRF 错误。所有写请求要求 CSRF 双提交 token 与同源 Origin。完成 TOTP 的完整会话默认 30 天；密码-only 会话默认 12 小时。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
 
 ## 4.3 前端开发与静态来源
 

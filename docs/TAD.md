@@ -128,7 +128,8 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `account_defaults.max_connections` | `8` | 每用户并发 SSH 连接默认配额 |
 | `account_defaults.max_mappings` | `20` | 每用户映射数量默认配额 |
 | `account_defaults.allow_tcp` | `true` | 新用户是否允许原生公网 TCP 暴露 |
-| `web.session_ttl` | `12h` | Web 登录会话有效期；到期需重新登录 |
+| `web.session_ttl` | `12h` | 密码-only Web 登录会话有效期；到期需重新登录 |
+| `web.totp_session_ttl` | `720h` | 完成 TOTP 后的完整 Web 会话有效期（30 天） |
 | `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
 | `web.setup_token_ttl` | `30m` | 一次性初始化令牌有效期 |
 | `web.gateway_ttl` | `2h` | 子域网关会话（host-only cookie）有效期 |

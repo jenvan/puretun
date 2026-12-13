@@ -2,6 +2,16 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] TOTP 会话与 manifest 票据延长
+
+### 变更
+
+- 新增 `web.totp_session_ttl`（默认 `720h`）：仅完成 TOTP 的完整登录使用
+  30 天 Web 会话与 cookie；密码-only 登录仍使用 `web.session_ttl`（12h）。
+- PWA manifest 票据有效期从 24 小时延长到 30 天，避免安装后 manifest 刷新
+  时突然丢失 `scope_extensions`。
+- 更新 TAD/OPERATIONS 配置说明。
+
 ## [2026-12-13] HTTP 服务同源跳转页
 
 ### 变更

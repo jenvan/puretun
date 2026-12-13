@@ -87,9 +87,10 @@ func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 
 // WebConfig 控制 Web 登录会话与一次性初始化令牌的有效期。
 type WebConfig struct {
-	SessionTTL    time.Duration `yaml:"session_ttl"`
-	ReauthTTL     time.Duration `yaml:"reauth_ttl"`
-	SetupTokenTTL time.Duration `yaml:"setup_token_ttl"`
+	SessionTTL     time.Duration `yaml:"session_ttl"`
+	TOTPSessionTTL time.Duration `yaml:"totp_session_ttl"`
+	ReauthTTL      time.Duration `yaml:"reauth_ttl"`
+	SetupTokenTTL  time.Duration `yaml:"setup_token_ttl"`
 	// GatewayTTL 是子域网关会话有效期；GatewayCodeTTL 是根域授权码一次性有效期。
 	GatewayTTL     time.Duration `yaml:"gateway_ttl"`
 	GatewayCodeTTL time.Duration `yaml:"gateway_code_ttl"`
@@ -132,7 +133,7 @@ func Defaults() Config {
 		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
 		Web: WebConfig{
-			SessionTTL: 12 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
+			SessionTTL: 12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
 			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
 		},
 		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
@@ -208,7 +209,7 @@ func (c *Config) Validate() error {
 	if c.AccountDefaults.MaxConnections < 1 || c.AccountDefaults.MaxMappings < 1 {
 		return errors.New("config: account_defaults 的连接与映射配额必须大于零")
 	}
-	if c.Web.SessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 ||
+	if c.Web.SessionTTL <= 0 || c.Web.TOTPSessionTTL <= 0 || c.Web.ReauthTTL <= 0 || c.Web.SetupTokenTTL <= 0 ||
 		c.Web.GatewayTTL <= 0 || c.Web.GatewayCodeTTL <= 0 {
 		return errors.New("config: web 的会话、再认证、初始化令牌与网关有效期必须大于零")
 	}
