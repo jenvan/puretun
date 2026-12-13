@@ -340,10 +340,6 @@ async function remove(m: MappingCard) {
   }
 }
 
-function openMapping(m: MappingCard) {
-  if (m.url) window.open(m.url, "_blank", "noopener")
-  else if (m.web_path) window.open(m.web_path, "_blank", "noopener")
-}
 
 onMounted(load)
 </script>
@@ -426,16 +422,26 @@ onMounted(load)
               >
                 <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
               </button>
-              <button
-                type="button"
-                class="ml-1 flex items-center gap-1 rounded px-1.5 py-1 text-[11px] disabled:cursor-not-allowed"
-                :class="m.online && (m.url || m.web_path) ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40' : 'text-neutral-400 dark:text-neutral-600'"
-                :disabled="!m.online || !(m.url || m.web_path)"
-                :title="m.online ? '在线，点击打开' : '离线，不可打开'"
-                @click="openMapping(m)"
+              <a
+                v-if="m.online && (m.url || m.web_path)"
+                :href="m.url || m.web_path"
+                target="_blank"
+                rel="noopener"
+                class="ml-1 flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                title="在线，在新标签页打开"
               >
                 <ExternalLink class="h-3.5 w-3.5" />
-                {{ m.online ? "在线" : "离线" }}
+                在线
+              </a>
+              <button
+                v-else
+                type="button"
+                disabled
+                class="ml-1 flex cursor-not-allowed items-center gap-1 rounded px-1.5 py-1 text-[11px] text-neutral-400 dark:text-neutral-600"
+                title="离线，不可打开"
+              >
+                <ExternalLink class="h-3.5 w-3.5" />
+                离线
               </button>
             </div>
 

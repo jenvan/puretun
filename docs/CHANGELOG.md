@@ -2,6 +2,19 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] PWA 多标签与服务新标签打开
+
+### 变更
+
+- manifest 启用 Chrome tabbed 应用模式：`display_override: ["tabbed"]`，配置
+  home tab（锁定 `/`）与 new tab button（`/mappings`），安装后可在一个窗口内
+  多标签浏览。
+- 映射卡片的“在线/打开”改为 `<a target="_blank" rel="noopener">`；首页在线
+  卡同样使用链接。HTTP 映射打开地图子域，RDP/VNC/SSH 打开同源 Web 入口，均
+  在新标签页中打开，不再替换当前页面。
+- release-check 增加 tabbed/home tab/new tab/图标文件检查。
+- 更新 OPERATIONS/AGENTS 的 PWA 行为说明。
+
 ## [2026-12-13] 修复 HTTPS 切换后的 CSRF 校验失败
 
 ### 原因

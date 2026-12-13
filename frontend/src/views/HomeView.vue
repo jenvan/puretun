@@ -34,9 +34,6 @@ const groups = computed(() => {
 })
 const quota = computed(() => state.me?.quotas)
 
-function openMapping(m: MappingCard) {
-  if (m.url || m.web_path) window.open(m.url || m.web_path, "_blank", "noopener")
-}
 
 function protocolClass(protocol: MappingCard["protocol"]): string {
   switch (protocol) {
@@ -103,12 +100,14 @@ onMounted(load)
         <span class="text-xs text-neutral-400">{{ group.items.length }} 在线</span>
       </div>
       <div class="grid gap-2 sm:grid-cols-2">
-        <button
+        <component
+          :is="m.url || m.web_path ? 'a' : 'div'"
           v-for="m in group.items"
           :key="m.id"
-          type="button"
+          :href="m.url || m.web_path || undefined"
+          :target="m.url || m.web_path ? '_blank' : undefined"
+          :rel="m.url || m.web_path ? 'noopener' : undefined"
           class="group flex w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-3 text-left transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-blue-700 dark:hover:bg-blue-950/30"
-          @click="openMapping(m)"
         >
           <div class="min-w-0">
             <div class="flex items-center gap-2">
@@ -117,8 +116,8 @@ onMounted(load)
             </div>
             <p class="mt-0.5 truncate font-mono text-[11px] text-neutral-500">{{ m.url || m.public_address || m.web_path || "Web-only" }}</p>
           </div>
-          <ArrowUpRight class="h-4 w-4 shrink-0 text-neutral-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
-        </button>
+          <ArrowUpRight v-if="m.url || m.web_path" class="h-4 w-4 shrink-0 text-neutral-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+        </component>
       </div>
     </section>
 

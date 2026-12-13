@@ -11,6 +11,7 @@ test -f internal/web/dist/vendor/novnc/vnc.html || { echo "缺少 noVNC 原生�
 test -f internal/web/dist/vendor/novnc/vnc_lite.html || { echo "缺少 noVNC lite 界面" >&2; exit 1; }
 python3 - <<'PY'
 import json
+import os
 m = json.load(open("internal/web/dist/assets-manifest.json"))
 assert m.get("targets", {}).get("ghostty"), "清单缺少 ghostty 目标"
 assert m.get("targets", {}).get("novnc"), "清单缺少 noVNC 目标"
@@ -23,6 +24,13 @@ assert "puretun-shell-" in sw and "puretun-assets-" in sw, "Service Worker 缓�
 manifest = json.load(open("internal/web/dist/manifest.webmanifest", encoding="utf-8"))
 icons = {i["sizes"] for i in manifest.get("icons", [])}
 assert {"192x192", "512x512"} <= icons, f"PWA 图标缺失: {icons}"
+for icon in manifest.get("icons", []):
+    icon_path = icon["src"].lstrip("/")
+    assert os.path.exists(os.path.join("internal/web/dist", icon_path)), f"PWA 图标文件缺失: {icon_path}"
+assert "tabbed" in manifest.get("display_override", []), "PWA 未启用多标签模式"
+tab_strip = manifest.get("tab_strip", {})
+assert tab_strip.get("home_tab", {}).get("scope_patterns"), "PWA home tab 未配置"
+assert tab_strip.get("new_tab_button", {}).get("url"), "PWA new tab button 未配置"
 index = open("internal/web/dist/index.html", encoding="utf-8").read()
 assert 'rel="manifest"' in index and "serviceWorker" not in index, "PWA 入口标记异常"
 PY
