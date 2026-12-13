@@ -49,15 +49,13 @@ async function doReauth() {
 }
 
 // 改密
-const currentPassword = ref("")
 const newPassword = ref("")
 const passwordBusy = ref(false)
 async function changePassword() {
   clearMessages()
   passwordBusy.value = true
   try {
-    await api.post("/api/me/password", { current_password: currentPassword.value, new_password: newPassword.value })
-    currentPassword.value = ""
+    await api.post("/api/me/password", { new_password: newPassword.value })
     newPassword.value = ""
     notice.value = "密码已更新，其他设备的登录会话已撤销。"
   } catch (err) {
@@ -218,10 +216,9 @@ onMounted(async () => {
       </div>
     </div>
 
-    <Alert v-if="error" tone="error">{{ error }}</Alert>
-    <Alert v-if="notice" tone="success">{{ notice }}</Alert>
-
-    <div class="sticky top-14 z-20 -mx-4 flex gap-1 overflow-x-auto border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+    <div class="h-[3rem] sm:hidden" />
+    <div class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+      <div class="mx-auto flex max-w-6xl gap-1 overflow-x-auto">
       <button
         v-for="item in [
           { id: 'security', label: '账户安全' },
@@ -237,7 +234,11 @@ onMounted(async () => {
       >
         {{ item.label }}
       </button>
+      </div>
     </div>
+
+    <Alert v-if="error" tone="error">{{ error }}</Alert>
+    <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
     <template v-if="tab === 'security'">
       <Card>
@@ -256,8 +257,8 @@ onMounted(async () => {
       <div class="grid gap-4 lg:grid-cols-2">
         <Card>
           <h2 class="text-base font-semibold">修改密码</h2>
+          <p class="mt-1 text-xs text-neutral-500">需先在上方完成重新验证；修改后其他设备会话会自动撤销。</p>
           <form class="mt-4 space-y-3" @submit.prevent="changePassword">
-            <div class="space-y-1.5"><Label>当前密码</Label><Input v-model="currentPassword" type="password" autocomplete="current-password" required /></div>
             <div class="space-y-1.5"><Label>新密码（12–1024 字节）</Label><Input v-model="newPassword" type="password" autocomplete="new-password" required /></div>
             <Button type="submit" :disabled="passwordBusy">更新密码</Button>
           </form>

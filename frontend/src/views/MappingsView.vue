@@ -129,17 +129,25 @@ function formatBytes(n: number): string {
   return `${value.toFixed(value >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
 }
 
-function statusOf(m: MappingCard) {
-  if (!m.enabled) return { text: "停用", tone: "danger" as const }
-  if (m.online) return { text: "在线", tone: "success" as const }
-  return { text: "离线", tone: "warning" as const }
-}
-
 function accessText(m: MappingCard): string {
   if (m.protocol === "http") return m.url ?? "-"
-  if (m.public_address) return m.public_address
-  if (m.tcp_mode === "auto") return "随机端口（在线后可见）"
+  if (m.protocol === "tcp") {
+    if (m.public_address) return m.public_address
+    if (m.tcp_mode === "auto") return "随机端口（在线后可见）"
+    if (m.tcp_mode === "fixed") return `端口 ${m.tcp_port ?? ""}（离线，预约保留）`
+  }
   return "仅 Web 入口"
+}
+
+function protocolClass(protocol: MappingCard["protocol"]): string {
+  switch (protocol) {
+    case "http": return "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+    case "tcp": return "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+    case "ssh": return "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+    case "vnc": return "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
+    case "rdp": return "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+    default: return "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+  }
 }
 
 function commandFor(list: MappingCard[]): string {
@@ -350,24 +358,25 @@ onMounted(load)
       <div class="hidden sm:block"><Button size="sm" @click="openCreate">新建映射</Button></div>
     </div>
 
+    <div class="h-[3.25rem] sm:hidden" />
+    <div class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+      <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
+        <div class="min-w-40 flex-1"><Input v-model="search" placeholder="搜索映射" /></div>
+        <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+          <option value="all">全部协议</option>
+          <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
+        </select>
+        <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+          <option value="all">全部状态</option>
+          <option value="online">在线</option>
+          <option value="offline">离线</option>
+          <option value="disabled">停用</option>
+        </select>
+      </div>
+    </div>
+
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
-
-    <div class="sticky top-14 z-20 -mx-4 flex flex-wrap items-center gap-2 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:bg-neutral-950/95 sm:static sm:mx-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
-      <div class="min-w-40 flex-1">
-        <Input v-model="search" placeholder="搜索映射" />
-      </div>
-      <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
-        <option value="all">全部协议</option>
-        <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
-      </select>
-      <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
-        <option value="all">全部状态</option>
-        <option value="online">在线</option>
-        <option value="offline">离线</option>
-        <option value="disabled">停用</option>
-      </select>
-    </div>
 
     <div v-if="loading" class="text-sm text-neutral-500">加载中…</div>
     <div v-else-if="!filtered.length" class="rounded-xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-500 dark:border-neutral-700">
@@ -401,8 +410,7 @@ onMounted(load)
               <div class="min-w-0 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-medium">{{ m.name }}</span>
-                  <Badge>{{ m.protocol.toUpperCase() }}</Badge>
-                  <Badge :tone="statusOf(m).tone">{{ statusOf(m).text }}</Badge>
+                  <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
                   <Badge v-if="m.protocol === 'http' && m.anonymous" tone="warning">匿名可访问</Badge>
                   <Badge v-if="m.protocol !== 'http' && m.tcp_mode === 'none'" tone="neutral">仅 Web</Badge>
                 </div>
@@ -425,7 +433,18 @@ onMounted(load)
                   <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
                 </button>
                 <div class="flex items-center gap-0.5 border-l border-neutral-200 pl-1.5 dark:border-neutral-800">
-                  <button v-if="m.url || m.web_path" type="button" class="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="打开" aria-label="打开" @click="openMapping(m)"><ExternalLink class="h-3.5 w-3.5" /></button>
+                  <button
+                    type="button"
+                    class="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] disabled:cursor-not-allowed"
+                    :class="m.online && (m.url || m.web_path) ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40' : 'text-neutral-400 dark:text-neutral-600'"
+                    :disabled="!m.online || !(m.url || m.web_path)"
+                    :title="m.online ? '在线，点击打开' : '离线，不可打开'"
+                    :aria-label="m.online ? '在线，打开' : '离线'"
+                    @click="openMapping(m)"
+                  >
+                    <ExternalLink class="h-3.5 w-3.5" />
+                    {{ m.online ? "在线" : "离线" }}
+                  </button>
                   <button type="button" class="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" title="编辑" aria-label="编辑" @click="openEdit(m)"><Pencil class="h-3.5 w-3.5" /></button>
                   <button type="button" class="rounded p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400" title="删除" aria-label="删除" @click="remove(m)"><Trash2 class="h-3.5 w-3.5" /></button>
                 </div>

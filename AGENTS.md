@@ -165,11 +165,11 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
 - **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
 - **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
-- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
+- **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。SSH/VNC/RDP 只允许 Web 入口，公网端口必须使用 TCP 类型映射；出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
 - **RDP 首版**。`/api/ws/rdp/{id}` + `/api/mappings/{id}/rdp-certificate`：RDCleanPath v1 DER、X.224 透传、服务端终结目标 TLS、证书链回传；`rdp_known_certs` 首次确认/变化显式替换；服务端能接触 CredSSP 材料，凭据不落库。真实 Windows NLA 本地账号/桌面/错误凭据/停用断开已验证；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。
 - **浏览器远程访问**。`/api/ws/remote/{id}` 与 `/api/ws/vnc/{id}` 仅映射所有者且会话全量认证可用，校验同源、协议、enabled/online 与 `remote.max_sessions`；从 Binding 打开既有 SSH 连接的反向通道。SSH 页面全屏，用户名/密码在 TTY 内输入，控制帧为 text JSON、终端字节为 binary；先用无认证握手采集目标主机键，首次确认/变化 yes/no 也在终端内完成，确认后按用户/映射保存。目标凭据只存在于本次会话内存/帧，不落库不写日志。VNC 页面全屏嵌入 noVNC 原生 `vnc.html`/`vnc_lite.html`（同源模块树），RFB 与认证在目标端完成，支持 URL 参数调节；VNC AES 认证需 HTTPS/localhost。RDP 全屏、登录与控制条浮动，桌面尺寸按视口计算。
 - **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户编辑支持 `allow_http`、`subdomain_prefix`、配额/端口/有效期，HTTP 子域须匹配前缀；证书支持上传/同名覆盖/删除与原子热加载（上传优先于 `tls.certs`，私钥加密存 DB，失败保留旧证书）；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
-- **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，公网 TCP 回复预约或池端口，Web-only（SSH/VNC/RDP）回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
+- **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，TCP 类型回复预约或池端口，SSH/VNC/RDP 仅 Web 入口、回复 `tcp_pool.web_only_range` 逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议变更需重跑命令。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。

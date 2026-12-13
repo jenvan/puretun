@@ -65,7 +65,7 @@ const userNav = [
             <Sun v-if="theme === 'dark'" class="h-4 w-4" />
             <Moon v-else class="h-4 w-4" />
           </button>
-          <span v-if="signedIn" class="hidden max-w-32 truncate text-xs text-neutral-500 sm:inline">{{ state.me?.username }}</span>
+          <span v-if="signedIn" class="max-w-24 truncate text-xs text-neutral-500 sm:max-w-32">{{ state.me?.username }}</span>
           <button
             v-if="signedIn"
             type="button"

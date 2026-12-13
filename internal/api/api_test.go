@@ -338,7 +338,7 @@ func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
 		t.Fatal("登录失败")
 	}
 	const newPassword = "another-long-password-456"
-	if resp, body := c1.do(http.MethodPost, "/api/me/password", map[string]string{"current_password": testPassword, "new_password": newPassword}, nil); resp.StatusCode != http.StatusOK {
+	if resp, body := c1.do(http.MethodPost, "/api/me/password", map[string]string{"new_password": newPassword}, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("改密失败: %d %s", resp.StatusCode, body)
 	}
 	if resp, _ := c2.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {

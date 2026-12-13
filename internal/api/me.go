@@ -61,13 +61,12 @@ func (h *handler) changePassword(w http.ResponseWriter, r *http.Request, sess mo
 		return
 	}
 	var req struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
+		NewPassword string `json:"new_password"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := h.Service.ChangePassword(r.Context(), sess.Username, req.CurrentPassword, req.NewPassword, sess.ID); err != nil {
+	if err := h.Service.ChangePasswordFresh(r.Context(), sess.Username, req.NewPassword, sess.ID); err != nil {
 		h.audit(r, sess.Username, "user.password", "user", sess.Username, "failure", nil)
 		h.writeServiceError(w, err)
 		return

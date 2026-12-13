@@ -4,7 +4,6 @@ import { useRouter } from "vue-router"
 import { ArrowUpRight, ExternalLink, RefreshCw } from "lucide-vue-next"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 import { state } from "@/lib/session"
-import Badge from "@/components/ui/Badge.vue"
 
 const router = useRouter()
 const mappings = ref<MappingCard[]>([])
@@ -39,6 +38,17 @@ function openMapping(m: MappingCard) {
   if (m.url || m.web_path) window.open(m.url || m.web_path, "_blank", "noopener")
 }
 
+function protocolClass(protocol: MappingCard["protocol"]): string {
+  switch (protocol) {
+    case "http": return "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+    case "tcp": return "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+    case "ssh": return "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+    case "vnc": return "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
+    case "rdp": return "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+    default: return "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -56,23 +66,23 @@ onMounted(load)
 
     <!-- 移动端第二行浮动：在线/配额卡片 -->
     <div class="sticky top-14 z-20 -mx-4 no-scrollbar overflow-x-auto bg-neutral-50/95 px-4 py-2 backdrop-blur dark:bg-neutral-950/95 sm:static sm:mx-0 sm:overflow-visible sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
-      <div class="grid min-w-[34rem] grid-cols-4 gap-2 sm:min-w-0 sm:gap-3 md:grid-cols-4">
-        <div class="rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <div class="flex gap-2 sm:grid sm:grid-cols-4 sm:gap-3">
+        <div class="w-[9.5rem] shrink-0 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 sm:w-auto">
           <p class="text-[11px] text-neutral-500">在线映射</p>
           <p class="mt-1 text-xl font-semibold">{{ online.length }}</p>
           <p class="text-[10px] text-neutral-500">共 {{ mappings.length }} 个</p>
         </div>
-        <div class="rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="w-[9.5rem] shrink-0 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 sm:w-auto">
           <p class="text-[11px] text-neutral-500">映射配额</p>
           <p class="mt-1 text-xl font-semibold">{{ quota?.max_mappings ?? "-" }}</p>
           <p class="text-[10px] text-neutral-500">可用 {{ Math.max(0, (quota?.max_mappings ?? 0) - mappings.length) }}</p>
         </div>
-        <div class="rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="w-[9.5rem] shrink-0 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 sm:w-auto">
           <p class="text-[11px] text-neutral-500">并发连接</p>
           <p class="mt-1 text-xl font-semibold">{{ quota?.max_connections ?? "-" }}</p>
           <p class="text-[10px] text-neutral-500">上限</p>
         </div>
-        <div class="rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="w-[9.5rem] shrink-0 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 sm:w-auto">
           <p class="text-[11px] text-neutral-500">协议权限</p>
           <p class="mt-1 flex flex-wrap gap-1 text-[11px]">
             <span class="rounded bg-neutral-100 px-1.5 py-0.5 dark:bg-neutral-800">HTTP {{ quota?.allow_http ? "开" : "关" }}</span>
@@ -107,7 +117,7 @@ onMounted(load)
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <span class="truncate font-medium">{{ m.name }}</span>
-              <Badge>{{ m.protocol.toUpperCase() }}</Badge>
+              <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
             </div>
             <p class="mt-0.5 truncate font-mono text-[11px] text-neutral-500">{{ m.url || m.public_address || m.web_path || "Web-only" }}</p>
           </div>

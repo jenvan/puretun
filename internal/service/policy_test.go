@@ -132,3 +132,19 @@ func TestRevokeHTTPPermissionDisablesMappings(t *testing.T) {
 		t.Fatalf("收回 HTTP 权限后映射应停用")
 	}
 }
+
+func TestNonTCPMappingRejectsPublicPort(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := t.Context()
+	if err := svc.CreateUser(ctx, model.User{Username: "dave"}, "dave-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []string{model.ProtocolSSH, model.ProtocolVNC, model.ProtocolRDP} {
+		if _, err := svc.CreateMapping(ctx, MappingInput{
+			Username: "dave", Name: "bad-" + protocol, Protocol: protocol,
+			TargetHost: "localhost", TargetPort: 22, TCPMode: model.TCPModeAuto,
+		}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s 不应允许公网 TCP: %v", protocol, err)
+		}
+	}
+}

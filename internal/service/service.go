@@ -731,14 +731,10 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 		}
 	default:
 		m.Subdomain = ""
-		if m.TCPMode == "" {
-			m.TCPMode = model.TCPModeNone
+		if m.TCPMode != "" && m.TCPMode != model.TCPModeNone {
+			return m, fmt.Errorf("%w: SSH/VNC/RDP 仅支持 Web 入口；如需公网端口请使用 TCP 类型", ErrInvalid)
 		}
-		if m.TCPMode == model.TCPModeAuto || m.TCPMode == model.TCPModeFixed {
-			if !s.AllowTCP(user) {
-				return m, fmt.Errorf("%w: 用户未获准公开原生 TCP", ErrForbidden)
-			}
-		}
+		m.TCPMode, m.TCPPort = model.TCPModeNone, nil
 	}
 	if m.TCPMode == model.TCPModeFixed {
 		if m.TCPPort == nil || *m.TCPPort <= 0 || *m.TCPPort > 65535 {
@@ -1362,21 +1358,9 @@ func (s *Service) ReauthFresh(sess model.WebSession) bool {
 }
 
 // ChangePassword 校验当前口令后更新密码，并撤销其他 Web 会话。
-func (s *Service) ChangePassword(ctx context.Context, username, current, next, keepSessionID string) error {
-	select {
-	case s.passwordSlots <- struct{}{}:
-		defer func() { <-s.passwordSlots }()
-	default:
-		return errors.New("密码校验繁忙")
-	}
-	u, err := s.store.User(ctx, username)
-	if err != nil {
-		return err
-	}
-	if !auth.VerifyPassword(u.PasswordHash, current) {
-		return ErrInvalidCredentials
-	}
-	if err = s.EditUser(ctx, username, func(*model.User) error { return nil }, &next); err != nil {
+// ChangePasswordFresh 在会话已完成近期再认证时更新密码，不再重复校验旧密码。
+func (s *Service) ChangePasswordFresh(ctx context.Context, username, next, keepSessionID string) error {
+	if err := s.EditUser(ctx, username, func(*model.User) error { return nil }, &next); err != nil {
 		return err
 	}
 	return s.RevokeOtherSessions(ctx, username, keepSessionID)
