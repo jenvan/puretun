@@ -123,6 +123,8 @@ cmd/puretun/
 
 frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与锁文件
 ├── public/{manifest.webmanifest,sw.js,offline.html,icons}  # PWA 公共壳
+├── src/components/BrandLogo.vue # 隧道拱门 Logo（页面顶部/登录/初始化）
+├── src/components/AuthLayout.vue # 登录/初始化品牌布局
 ├── src/lib/theme.ts           # 明暗主题（localStorage + 系统默认）
 ├── src/views/RdpView.vue      # IronRDP 页面，证书探测/确认与凭据
 ├── src/views/AdminView.vue    # 独立管理面板（用户/证书/连接）

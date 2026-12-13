@@ -3,6 +3,7 @@ import { computed, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { Home, Map, Moon, Settings, Shield, Sun } from "lucide-vue-next"
 import { logout, state } from "@/lib/session"
+import BrandLogo from "@/components/BrandLogo.vue"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 
 const route = useRoute()
@@ -34,7 +35,7 @@ const userNav = [
     <header class="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/90">
       <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4">
         <div class="flex min-w-0 items-center gap-7">
-          <RouterLink to="/" class="shrink-0 text-lg font-semibold tracking-tight">PureTun</RouterLink>
+          <RouterLink to="/" class="shrink-0"><BrandLogo :size="26" /></RouterLink>
           <nav v-if="signedIn" class="hidden items-center gap-6 text-sm sm:flex">
             <RouterLink
               v-for="item in userNav"

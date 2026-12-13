@@ -15,6 +15,7 @@ import {
   type SettingsView,
 } from "@/lib/api"
 import { logout, state } from "@/lib/session"
+import BrandLogo from "@/components/BrandLogo.vue"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
@@ -408,7 +409,7 @@ onMounted(loadTab)
     <header class="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/90">
       <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4">
         <div class="flex items-center gap-3">
-          <span class="text-base font-semibold">PureTun</span>
+          <BrandLogo :size="26" />
           <Badge tone="warning">管理后台</Badge>
         </div>
         <div class="flex items-center gap-2 text-sm">
