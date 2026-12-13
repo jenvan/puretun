@@ -163,8 +163,8 @@ make web-dev         # Vite 开发服务器（默认 127.0.0.1:5173）
 SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/ssh/<映射ID>` 或 `/vnc/<映射ID>`；仅映射所有者可访问，管理员也不例外。
 
 - **页面形态**：SSH/VNC/RDP 都在新标签页打开独立全屏页面，不显示根域导航、卡片边框或页面 padding；控制菜单以半透明浮动条显示在右上角（VNC 使用 noVNC 自带控制栏）。
-- **SSH**：终端内依次提示 `login as:` 与 `password:`，凭据直接输入 TTY；首次连接的指纹确认也在终端中以 yes/no 完成。目标主机密钥变化会显示警告，输入 yes 才会替换并写入审计。终端支持 UTF-8、窗口 resize 与退出状态；凭据不写入数据库、日志或浏览器持久存储；浮动菜单可断开、重连或退出。
-- **VNC**：使用 noVNC 原生 `vnc.html` 控制界面（`?ui=lite` 切换 `vnc_lite.html`），支持 URL 参数 `resize=scale|remote`、`view_only`、`quality`、`compression`、`show_dot`、`reconnect`。RFB 与认证在目标端完成，密码由 noVNC 的凭证面板输入；缩放、全屏、剪贴板等使用 noVNC 原生控制。VNC 的 AES 认证依赖 Web Crypto，页面必须运行在 HTTPS 或 localhost 安全上下文，HTTP 公网访问会报 `crypto.subtle` 不可用。
+- **SSH**：TTY 登录流程已在 mock 目标验证；真实目标请使用客户端侧可达的 SSH 主机（映射目标由客户端 `-R` 决定）。终端内依次提示 `login as:` 与 `password:`，凭据直接输入 TTY；首次连接的指纹确认也在终端中以 yes/no 完成。目标主机密钥变化会显示警告，输入 yes 才会替换并写入审计。终端支持 UTF-8、窗口 resize 与退出状态；凭据不写入数据库、日志或浏览器持久存储；浮动菜单可断开、重连或退出。
+- **VNC**：已在真实 Windows VNC 目标上通过密码认证并显示桌面（noVNC 原生界面/控制栏）。使用 noVNC 原生 `vnc.html` 控制界面（`?ui=lite` 切换 `vnc_lite.html`），支持 URL 参数 `resize=scale|remote`、`view_only`、`quality`、`compression`、`show_dot`、`reconnect`。RFB 与认证在目标端完成，密码由 noVNC 的凭证面板输入；缩放、全屏、剪贴板等使用 noVNC 原生控制。VNC 的 AES 认证依赖 Web Crypto，页面必须运行在 HTTPS 或 localhost 安全上下文，HTTP 公网访问会报 `crypto.subtle` 不可用。
 - **RDP**：独立全屏页面，登录面板与右上角控制条浮动显示；桌面尺寸按当前视口计算并使用 fit 缩放，避免固定高度裁切。关闭登录面板后可随时从浮动条重新打开。
 - **会话边界**：每映射并发受 `remote.max_sessions` 限制，空闲超过 `remote.idle_timeout` 自动断开；映射停用、用户停用、会话撤权或隧道断开时连接关闭。WebSocket 要求同源且校验映射归属、协议、enabled/online。
 - **资源与镜像**：SSH/VNC 客户端按路由懒加载，静态资源带 gzip/ETag；配置 `assets_base_url` 后仅 ghostty-web 支持同版本完整性校验镜像，失败回退内嵌，详见[资源评估](ASSETS.md)。
@@ -183,7 +183,8 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 - **入口**：创建 `rdp` 映射（目标通常 `3389`），客户端执行 `-R mp-<id>:0:<目标>:3389`，在映射页点击“打开”进入 `/rdp/<映射ID>`。页面标注“原型支持”。
 - **证书**：进入页面会先探测目标 TLS 证书并显示 SHA256、subject/issuer/到期。首次必须勾选确认；证书变化时显示新指纹，需重新勾选确认才会替换 `rdp_known_certs` 并写审计。探测失败通常表示映射离线或目标不是可握手的 RDP/TLS 服务。
 - **凭据**：输入 `DOMAIN\user`、`user@domain` 或本地用户名与密码；凭据只进入浏览器 IronRDP 的 CredSSP 会话。服务端终结目标 TLS，因此能接触 CredSSP 材料；不会写入数据库、日志或审计。
-- **范围与限制**：本机模拟 X.224+TLS 目标已验证 RDCleanPath、证书确认/变化、证书链与字节桥接，浏览器 IronRDP 已进入 CredSSP。真实 Windows 的 NLA、域账号、桌面显示、键盘、剪贴板、缩放及支持版本尚未验收；目标必须是支持 `SSL|HYBRID|HYBRID_EX` 协商的 RDP 服务。IronRDP 资源（约 5.8 MB 原始 / 2.1 MB gzip）仅在 RDP 路由加载。
+- **已验证范围**：在启用 NLA 的真实 Windows 目标上，证书探测/确认、本地账号登录、桌面显示、全屏、错误凭据提示（CredSSP STATUS_LOGON_FAILURE）与停用映射关闭会话均通过；浏览器已连接时 heap 约 40 MB。目标须支持 `SSL|HYBRID|HYBRID_EX` 协商。
+- **待验证范围**：域账号、Windows 版本矩阵、键盘/剪贴板/缩放与其他服务端版本尚未验证；首版支持范围按“启用 NLA 的本地账号 Windows 目标”收敛。IronRDP 资源（约 5.8 MB 原始 / 2.1 MB gzip）仅在 RDP 路由加载。
 - **安全边界**：仅映射所有者可访问；管理员不绕过归属；同一映射并发受 `remote.max_sessions` 限制；断开/停用/撤权会关闭会话。
 - **当前验收矩阵**：模拟 X.224+TLS 目标已验证 RDCleanPath、证书首次确认/变化/替换、证书链与字节桥接；浏览器已验证 IronRDP 加载、证书变化提示与进入 CredSSP。真实 Windows 的 NLA、域账号、桌面显示、键盘、剪贴板、缩放及断线/撤权待目标环境，页面显示“原型支持”。
 

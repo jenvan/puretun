@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-12 已批准的目标架构，M15 已完成，M16 原型已实现、真机 NLA 验收待目标环境。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**2026-12-13 目标架构，M15 已完成；M16 RDP 核心链路已通过真实 Windows 目标，完整支持矩阵待补。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -18,7 +18,7 @@ M14 已完成浏览器远程访问：/ssh 与 /vnc 路由、ghostty-web 终端�
 
 M15 已完成 PWA、明暗主题、移动端适配、正式多阶段构建与部署加固：公共壳 Service Worker 只缓存静态壳、不缓存认证/API/私有内容/WebSocket；manifest/图标/离线页；Docker 前端 + Go 双阶段与只读 compose；systemd 加固；`make release-check`；1000 并发隧道实测。
 
-M16 已实现 RDP 原型：`/rdp` 页面、IronRDP 资源同源懒加载、RDCleanPath v1 DER 握手、X.224 透传与目标 TLS 终结、证书链回传、`rdp_known_certs` 首次确认/变化阻断/显式替换、会话桥接与并发/空闲限制。已用本机模拟 X.224+TLS 目标验证到浏览器 CredSSP 阶段；真实 Windows 的 NLA/RDP 显示、域账号与输入/剪贴板矩阵尚未在目标环境验收。当前部署命令见[操作手册](OPERATIONS.md)。
+M16 已实现 RDP 原型：`/rdp` 页面、IronRDP 资源同源懒加载、RDCleanPath v1 DER 握手、X.224 透传与目标 TLS 终结、证书链回传、`rdp_known_certs` 首次确认/变化阻断/显式替换、会话桥接与并发/空闲限制。已在启用 NLA 的真实 Windows 目标上完成本地账号登录、桌面显示、全屏、错误凭据提示和停用映射断开会话；域账号、键盘/剪贴板/缩放与其他 Windows 版本仍待验证。当前部署命令见[操作手册](OPERATIONS.md)。
 
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
@@ -326,8 +326,10 @@ M16 原型实现独立全屏 `/rdp/<映射ID>`（登录面板与控制条浮动�
 | 证书首次确认、变化阻断、显式替换、审计 | Go 测试 + 浏览器通过（轮换模拟证书触发“已变化”） |
 | IronRDP 资源加载与初始化、CredSSP 启动 | 浏览器通过（模拟目标 NLA 不可用，报 InvalidToken） |
 | 跨用户/跨源 WS、并发配额、管理员不绕过归属 | Go 测试通过（复用 M14 会话边界） |
-| Windows 10/11/Server NLA、域账号、桌面显示 | 待真实目标 |
-| 键盘、剪贴板、缩放、断线/撤权矩阵、RDP 启动/内存 | 待真实目标 |
+| Windows NLA、本地账号、桌面显示、全屏 | 已通过一台真实 Windows 目标 |
+| 错误凭据（CredSSP STATUS_LOGON_FAILURE）、停用映射断开会话 | 已通过真实目标 |
+| 域账号、Windows 版本矩阵、键盘/剪贴板/缩放 | 待目标/后续验证 |
+| 并发实机、RDP 启动/内存 | 页面 heap 约 40 MB（已连接）；并发复用通用配额测试 |
 
 ### 8.4 资源交付
 
