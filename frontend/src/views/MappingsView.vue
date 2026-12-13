@@ -350,7 +350,7 @@ onMounted(load)
 
 <template>
   <div class="space-y-3">
-    <div class="flex items-end justify-between gap-2">
+    <div class="hidden items-end justify-between gap-2 sm:flex">
       <div class="hidden sm:block">
         <h1 class="text-xl font-semibold">映射</h1>
         <p class="text-xs text-neutral-500">{{ onlineCount }} 在线 / 共 {{ mappings.length }} 个 · 配额 {{ state.me?.quotas.max_mappings ?? "-" }} · 勾选多项自动生成命令</p>
@@ -358,8 +358,7 @@ onMounted(load)
       <div class="hidden sm:block"><Button size="sm" @click="openCreate">新建映射</Button></div>
     </div>
 
-    <div class="h-[3.25rem] sm:hidden" />
-    <div class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+    <div class="sticky top-14 z-20 -mx-4 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
       <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
         <div class="min-w-40 flex-1"><Input v-model="search" placeholder="搜索映射" /></div>
         <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
@@ -419,20 +418,6 @@ onMounted(load)
             <p class="mt-0.5 truncate font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
           </div>
 
-          <div class="mt-2 flex items-center gap-1 rounded-md bg-neutral-50 px-2 py-1 dark:bg-neutral-950">
-            <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-neutral-500">{{ m.command }}</code>
-            <button
-              type="button"
-              class="shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-              :title="copied === m.id ? '已复制' : '复制命令'"
-              :aria-label="`复制 ${m.name} 的命令`"
-              @click="copyText(m.command, m.id)"
-            >
-              <Check v-if="copied === m.id" class="h-3.5 w-3.5" />
-              <Copy v-else class="h-3.5 w-3.5" />
-            </button>
-          </div>
-
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
@@ -461,6 +446,17 @@ onMounted(load)
             </div>
 
             <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                :title="copied === m.id ? '已复制' : '复制命令'"
+                :aria-label="`复制 ${m.name} 的命令`"
+                @click="copyText(m.command, m.id)"
+              >
+                <Check v-if="copied === m.id" class="h-3.5 w-3.5" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                <span class="hidden sm:inline">{{ copied === m.id ? "已复制" : "复制" }}</span>
+              </button>
               <button type="button" class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" @click="openEdit(m)">
                 <Pencil class="h-3.5 w-3.5" /><span class="hidden sm:inline">编辑</span>
               </button>

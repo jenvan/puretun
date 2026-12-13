@@ -204,8 +204,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="me" class="space-y-5">
-    <div class="flex flex-wrap items-end justify-between gap-3">
+  <div v-if="me" class="space-y-3 sm:space-y-5">
+    <div class="hidden flex-wrap items-end justify-between gap-3 sm:flex">
       <div class="hidden sm:block">
         <h1 class="text-xl font-semibold sm:text-2xl">设置</h1>
         <p class="mt-1 text-sm text-neutral-500">安全、公钥、登录设备与账户配额。</p>
@@ -216,8 +216,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="h-[3rem] sm:hidden" />
-    <div class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+    <div class="sticky top-14 z-20 -mx-4 border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
       <div class="mx-auto flex max-w-6xl gap-1 overflow-x-auto">
       <button
         v-for="item in [
@@ -257,7 +256,7 @@ onMounted(async () => {
       <div class="grid gap-4 lg:grid-cols-2">
         <Card>
           <h2 class="text-base font-semibold">修改密码</h2>
-          <p class="mt-1 text-xs text-neutral-500">需先在上方完成重新验证；修改后其他设备会话会自动撤销。</p>
+          <p class="mt-1 text-sm text-neutral-500">需先在上方完成重新验证；修改后其他设备会话会自动撤销。</p>
           <form class="mt-4 space-y-3" @submit.prevent="changePassword">
             <div class="space-y-1.5"><Label>新密码（12–1024 字节）</Label><Input v-model="newPassword" type="password" autocomplete="new-password" required /></div>
             <Button type="submit" :disabled="passwordBusy">更新密码</Button>
