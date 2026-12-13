@@ -109,3 +109,26 @@ func TestUploadCertificateAndDelete(t *testing.T) {
 		t.Fatalf("删除后仍有证书")
 	}
 }
+
+func TestRevokeHTTPPermissionDisablesMappings(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := t.Context()
+	if err := svc.CreateUser(ctx, model.User{Username: "carol"}, "carol-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	m, err := svc.CreateMapping(ctx, MappingInput{Username: "carol", Name: "web", Protocol: model.ProtocolHTTP, TargetHost: "localhost", TargetPort: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	if err := svc.EditUser(ctx, "carol", func(u *model.User) error { u.AllowHTTP = &no; return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Mapping(ctx, m.ID, "carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Enabled {
+		t.Fatalf("收回 HTTP 权限后映射应停用")
+	}
+}

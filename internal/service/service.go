@@ -447,6 +447,14 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	if err != nil {
 		return err
 	}
+	tcpDefault := s.current.Config.AccountDefaults.AllowTCP
+	allowTCPEffective := func(user model.User) bool {
+		if user.AllowTCP != nil {
+			return *user.AllowTCP
+		}
+		return tcpDefault
+	}
+	oldAllowHTTP, oldAllowTCP := s.AllowHTTP(u), allowTCPEffective(u)
 	if err = edit(&u); err != nil {
 		return err
 	}
@@ -482,6 +490,30 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	}
 	if s.runtime != nil && (!u.IsEnabled() || u.IsExpired()) {
 		s.runtime.CloseUserConnections(name)
+	}
+	// 收回 HTTP/TCP 权限时同步停用依赖该权限的映射并终止业务流。
+	revokeHTTP := oldAllowHTTP && !s.AllowHTTP(u)
+	revokeTCP := oldAllowTCP && !allowTCPEffective(u)
+	if revokeHTTP || revokeTCP {
+		mappings, err := s.store.MappingsByUser(ctx, name)
+		if err != nil {
+			return err
+		}
+		for _, m := range mappings {
+			if !m.Enabled {
+				continue
+			}
+			if revokeHTTP && m.Protocol == model.ProtocolHTTP ||
+				revokeTCP && (m.Protocol == model.ProtocolTCP || m.TCPMode != model.TCPModeNone) {
+				if _, err := s.store.SetMappingEnabled(ctx, m.ID, false); err != nil {
+					return err
+				}
+				if s.runtime != nil {
+					s.runtime.SetMappingEnabled(m.ID, false)
+					s.runtime.TerminateMapping(m.ID)
+				}
+			}
+		}
 	}
 	return nil
 }
