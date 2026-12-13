@@ -124,6 +124,8 @@ func TestDevProxyAndFallback(t *testing.T) {
 func TestEmbeddedGzipETagAndMIME(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "index.html", "<html>index</html>")
+	writeFile(t, dir, "manifest.webmanifest", "{}")
+	writeFile(t, dir, "sw.js", "self.addEventListener('fetch',()=>{})")
 	writeFile(t, dir, "assets/app.js", "console.log('raw')")
 	writeFile(t, dir, "assets/app.js.gz", "gzip-data")
 	handler := embeddedHandler(os.DirFS(dir))
@@ -140,6 +142,23 @@ func TestEmbeddedGzipETagAndMIME(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
 		t.Fatalf("JS MIME 异常: %q", ct)
+	}
+	for _, name := range []string{"/manifest.webmanifest", "/sw.js"} {
+		req := httptest.NewRequest("GET", name, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s 读取失败: %d", name, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
+			t.Fatalf("%s 缓存头异常: %q", name, cc)
+		}
+		if name == "/manifest.webmanifest" && !strings.Contains(rec.Header().Get("Content-Type"), "manifest+json") {
+			t.Fatalf("manifest MIME 异常: %q", rec.Header().Get("Content-Type"))
+		}
+		if name == "/sw.js" && rec.Header().Get("Service-Worker-Allowed") != "/" {
+			t.Fatalf("sw scope 头异常: %q", rec.Header().Get("Service-Worker-Allowed"))
+		}
 	}
 	etag := rec.Header().Get("ETag")
 	req2 := httptest.NewRequest("GET", "/assets/app.js", nil)

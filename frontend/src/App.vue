@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { Home, Map, Moon, Settings, Shield, Sun } from "lucide-vue-next"
+import { Download, Home, Map, Moon, Settings, Shield, Sun } from "lucide-vue-next"
 import { logout, state } from "@/lib/session"
 import BrandLogo from "@/components/BrandLogo.vue"
+import { usePwaInstall } from "@/lib/pwa"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 
 const route = useRoute()
@@ -12,6 +13,7 @@ const theme = ref(currentTheme())
 const signedIn = computed(() => !!state.me && !state.me.pending_totp)
 const bare = computed(() => route.meta.fullscreen === true || route.meta.admin === true || route.meta.bare === true)
 const isAdmin = computed(() => state.me?.role === "admin")
+const { canInstall, install } = usePwaInstall()
 
 function switchTheme() {
   theme.value = toggleTheme()
@@ -57,6 +59,16 @@ const userNav = [
           </nav>
         </div>
         <div class="flex items-center gap-3 text-sm">
+          <button
+            v-if="canInstall"
+            type="button"
+            class="hidden text-neutral-500 hover:text-neutral-900 sm:inline-flex dark:text-neutral-400 dark:hover:text-neutral-100"
+            aria-label="安装 PureTun 应用"
+            title="安装 PureTun 应用"
+            @click="install"
+          >
+            <Download class="h-4 w-4" />
+          </button>
           <button
             type="button"
             class="text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"

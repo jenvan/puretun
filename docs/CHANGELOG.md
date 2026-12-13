@@ -6,9 +6,10 @@
 
 ### 变更
 
-- 新增隧道拱门图形 Logo（蓝青渐变 + 同心洞口线条），用于全局顶部导航、管理后台、登录页与初始化页。
+- 新增闪电图形 Logo（蓝青渐变圆角底 + 白色闪电），用于全局顶部导航、管理后台、登录页、初始化页与 PWA 图标。
 - 登录页改为桌面双栏品牌视觉 + 登录卡、移动端单列布局；补充 TOTP 副标题、返回账号密码入口与主题切换。
 - 初始化页复用同一品牌布局和表单卡样式。
+- PWA：manifest 增加 id/shortcuts/display_override，更新 192/512/maskable/apple-touch 品牌图标与 iOS meta；清单使用 `application/manifest+json`，sw.js/manifest 改为 no-cache；个人中心新增安装卡，HTTPS 非安全上下文给出明确提示。
 
 ## [2026-12-13] 映射卡片减负与设置间距修正
 

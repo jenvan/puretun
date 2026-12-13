@@ -180,10 +180,13 @@ func serveStatic(w http.ResponseWriter, r *http.Request, root fs.FS, name string
 	if ct := mimeFor(name); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	if name == "index.html" || name == "assets-manifest.json" {
+	if name == "index.html" || name == "assets-manifest.json" || name == "sw.js" || name == "manifest.webmanifest" {
 		w.Header().Set("Cache-Control", "no-cache")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	if name == "sw.js" {
+		w.Header().Set("Service-Worker-Allowed", "/")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
@@ -224,6 +227,8 @@ func mimeFor(name string) string {
 		return "text/css; charset=utf-8"
 	case ".json":
 		return "application/json"
+	case ".webmanifest":
+		return "application/manifest+json; charset=utf-8"
 	}
 	return ""
 }

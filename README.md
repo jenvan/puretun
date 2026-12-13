@@ -2,7 +2,7 @@
 
 PureTun 是 Go 编写的内网穿透服务。客户端使用标准 OpenSSH，通过 `ssh -R` 建立 HTTP/HTTPS 或 TCP 隧道，不需要安装专用客户端。
 
-**当前已完成 M12。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI，以及根域 Web 控制台（一次性初始化、Argon2id 登录、TOTP/恢复码、映射页面、私有 HTTP 网关、个人中心）可用。用户与业务配置使用 SQLite，空库拒绝登录。管理后台、PWA 与在线 SSH/VNC 仍待后续阶段实现。
+**当前已完成 M16 首版。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI、管理后台、PWA，以及在线 SSH/VNC/RDP 可用。用户与业务配置使用 SQLite，空库拒绝登录。
 
 ## 快速开始
 
@@ -17,7 +17,7 @@ printf 'APP_SECRET_KEY=%s\n' "$(./bin/puretun generate-key)" > .env  # 仅初次
 ./bin/puretun serve
 ```
 
-首次启动会在控制台输出一次性管理员初始化令牌，打开 `http://<根域>/setup` 创建管理员；也可运行 `./bin/puretun setup-token` 重新签发。
+首次启动会在控制台输出一次性管理员初始化令牌，打开 `https://<根域>/setup` 创建管理员；也可运行 `./bin/puretun setup-token` 重新签发。
 
 服务启动后，在另一个终端创建用户，记下仅展示一次的随机密码；推荐再登记一把具名公钥。
 

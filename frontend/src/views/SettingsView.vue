@@ -8,6 +8,7 @@ import Label from "@/components/ui/Label.vue"
 import Card from "@/components/ui/Card.vue"
 import Alert from "@/components/ui/Alert.vue"
 import Badge from "@/components/ui/Badge.vue"
+import PwaInstallCard from "@/components/PwaInstallCard.vue"
 
 const me = computed<Me | null>(() => state.me)
 type SettingsTab = "security" | "keys" | "devices" | "account"
@@ -347,6 +348,7 @@ onMounted(async () => {
           <p class="mt-3 text-xs text-neutral-500">权限、有效期和端口由管理员在管理面板配置。</p>
         </Card>
       </div>
+      <PwaInstallCard />
     </template>
   </div>
 </template>

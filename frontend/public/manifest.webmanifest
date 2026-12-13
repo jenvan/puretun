@@ -1,17 +1,39 @@
 {
+  "id": "/",
   "name": "PureTun 内网穿透",
   "short_name": "PureTun",
-  "description": "零客户端 SSH 内网穿透控制台与在线 SSH/VNC",
+  "description": "零客户端 SSH 内网穿透控制台与在线 SSH/VNC/RDP",
   "lang": "zh-CN",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "background_color": "#111318",
-  "theme_color": "#111318",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "categories": ["productivity", "utilities"],
+  "prefer_related_applications": false,
+  "launch_handler": { "client_mode": "navigate-existing" },
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/icons/bolt-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/bolt-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/bolt-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "映射",
+      "short_name": "映射",
+      "description": "查看并管理所有隧道映射",
+      "url": "/mappings",
+      "icons": [{ "src": "/icons/bolt-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "设置",
+      "short_name": "设置",
+      "description": "账户安全、公钥与登录设备",
+      "url": "/settings",
+      "icons": [{ "src": "/icons/bolt-192.png", "sizes": "192x192" }]
+    }
   ]
 }

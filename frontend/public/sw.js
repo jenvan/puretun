@@ -2,7 +2,7 @@
 const BUILD = "__PURETUN_BUILD__";
 const SHELL_CACHE = `puretun-shell-${BUILD}`;
 const ASSET_CACHE = `puretun-assets-${BUILD}`;
-const SHELL = ["/", "/offline.html", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
+const SHELL = ["/", "/offline.html", "/manifest.webmanifest", "/icons/bolt-192.png", "/icons/bolt-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

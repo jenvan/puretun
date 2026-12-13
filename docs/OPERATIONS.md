@@ -175,11 +175,11 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 
 ## 4.4 PWA、主题与移动端
 
-- **安装**：根域在安全上下文（HTTPS 或 localhost）下提供 `manifest.webmanifest`、192/512/maskable 图标和公共壳 Service Worker。Chrome/Edge/Android 可从地址栏或菜单“安装”；iOS Safari 用“添加到主屏幕”。standalone 启动进入根域，映射子域是独立 origin，跨子域按普通浏览器导航打开，根域会话与子域 cookie 各自独立。
+- **安装**：根域在安全上下文（HTTPS 或 localhost）下提供 `manifest.webmanifest`、192/512/maskable 图标和公共壳 Service Worker。登录后进入“设置 → 配额与账户”的“安装应用”卡片，浏览器提供安装入口时显示“安装到桌面”；Chrome/Edge/Android 也可从地址栏或菜单安装，iOS Safari 用“分享 → 添加到主屏幕”。HTTP 公网地址不会注册 Service Worker，也没有安装入口，页面会明确提示改用 HTTPS。standalone 启动进入根域，映射子域是独立 origin，跨子域按普通浏览器导航打开，根域会话与子域 cookie 各自独立。
 - **离线与缓存边界**：SW 只缓存应用壳、图标和带指纹的静态资源；认证、API、私有内容、`/authorize`、`/__puretun/`、WebSocket 与远程会话字节不进入缓存。离线时导航回退缓存的壳或 `offline.html`；升级后构建号变化会清理旧缓存，API 实时请求，不会复用失效会话。清除站点数据可移除已安装的 PWA 与缓存。
 - **主题**：默认跟随系统 `prefers-color-scheme`，右上角按钮在浅色/深色间切换并写入 `localStorage`；刷新不闪白。终端固定深色画布，VNC 画布由目标画面决定。
 - **移动端**：页头在窄屏换行、导航横向滚动，映射列表保持可读；SSH 使用隐藏 textarea 接收虚拟键盘输入，VNC 使用触摸手势。全屏依赖 Fullscreen API（桌面与 Android 可用，iOS Safari 对任意元素全屏支持有限）；剪贴板只在 SSH 选区/复制与 VNC 显式“发送剪贴板”时使用，不自动读取系统剪贴板。
-- **平台记录**：桌面 Chrome/Edge 已验证安装入口、standalone 启动、主题切换、离线壳与 API 不缓存；移动视口 390×844 验证布局与主题；真实 iOS/Android 设备安装与剪贴板/全屏差异需在目标设备复测。
+- **平台记录**：桌面 Chrome/Edge 已验证安装入口、standalone 启动、主题切换、离线壳与 API 不缓存；移动视口 390×844 验证布局、安装卡与主题；真实 iOS/Android 设备安装与剪贴板/全屏差异需在目标设备复测。
 
 ## 4.5 RDP（首版）
 
