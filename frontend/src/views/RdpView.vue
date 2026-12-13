@@ -183,7 +183,7 @@ onBeforeUnmount(() => {
             <h1 class="text-base font-semibold">{{ title }} · RDP</h1>
             <p class="mt-0.5 text-xs text-neutral-400">
               目标 {{ mapping?.target_host || "由客户端决定" }}:{{ mapping?.target_port || "-" }}
-              <span class="ml-1 text-amber-400">原型支持</span>
+              <span class="ml-1 text-neutral-400">NLA 本地账号</span>
             </p>
           </div>
           <button v-if="status === 'connected'" type="button" class="text-xs text-neutral-400 hover:text-white" @click="panelOpen = false">收起</button>
