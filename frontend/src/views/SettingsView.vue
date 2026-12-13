@@ -206,18 +206,8 @@ onMounted(async () => {
 
 <template>
   <div v-if="me" class="space-y-3 sm:space-y-5">
-    <div class="hidden flex-wrap items-end justify-between gap-3 sm:flex">
-      <div class="hidden sm:block">
-        <h1 class="text-xl font-semibold sm:text-2xl">设置</h1>
-        <p class="mt-1 text-sm text-neutral-500">安全、公钥、登录设备与账户配额。</p>
-      </div>
-      <div class="hidden text-right text-xs text-neutral-500 sm:block">
-        <p>{{ me.username }} · {{ me.role === "admin" ? "管理员" : "用户" }}</p>
-        <p v-if="me.subdomain_prefix">子域前缀 {{ me.subdomain_prefix }}</p>
-      </div>
-    </div>
-
-    <div class="sticky top-14 z-20 -mx-4 border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+    <div class="h-12 sm:hidden" />
+    <div data-mobile-bar="settings" class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200 bg-neutral-50/95 px-4 py-2 text-sm backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
       <div class="mx-auto flex max-w-6xl gap-1 overflow-x-auto">
       <button
         v-for="item in [

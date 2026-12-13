@@ -54,11 +54,7 @@ onMounted(load)
 
 <template>
   <div class="space-y-4">
-    <div class="hidden items-end justify-between gap-3 sm:flex">
-      <div>
-        <h1 class="text-xl font-semibold sm:text-2xl">首页</h1>
-        <p class="mt-1 text-sm text-neutral-500">在线映射与配额一目了然，点击卡片直接打开。</p>
-      </div>
+    <div class="hidden justify-end sm:flex">
       <button type="button" class="flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100" @click="load">
         <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" /> 刷新
       </button>

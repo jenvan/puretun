@@ -350,15 +350,8 @@ onMounted(load)
 
 <template>
   <div class="space-y-3">
-    <div class="hidden items-end justify-between gap-2 sm:flex">
-      <div class="hidden sm:block">
-        <h1 class="text-xl font-semibold">映射</h1>
-        <p class="text-xs text-neutral-500">{{ onlineCount }} 在线 / 共 {{ mappings.length }} 个 · 配额 {{ state.me?.quotas.max_mappings ?? "-" }} · 勾选多项自动生成命令</p>
-      </div>
-      <div class="hidden sm:block"><Button size="sm" @click="openCreate">新建映射</Button></div>
-    </div>
-
-    <div class="sticky top-14 z-20 -mx-4 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+    <div class="h-[3.25rem] sm:hidden" />
+    <div data-mobile-bar="mappings" class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
       <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
         <div class="min-w-40 flex-1"><Input v-model="search" placeholder="搜索映射" /></div>
         <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
@@ -371,6 +364,7 @@ onMounted(load)
           <option value="offline">离线</option>
           <option value="disabled">停用</option>
         </select>
+        <div class="hidden sm:block"><Button size="sm" @click="openCreate">新建映射</Button></div>
       </div>
     </div>
 
@@ -399,7 +393,7 @@ onMounted(load)
         <article v-for="m in group.items" :key="m.id" class="relative p-3 sm:p-4">
           <input
             type="checkbox"
-            class="absolute right-3 top-3 z-10 h-4 w-4"
+            class="absolute right-3 top-3 z-10 h-4 w-4 sm:right-4 sm:top-4"
             :checked="isSelected(m.id)"
             :aria-label="`选择 ${m.name}`"
             @change="toggleSelect(m.id)"
@@ -445,7 +439,7 @@ onMounted(load)
               </button>
             </div>
 
-            <div class="flex items-center gap-1">
+            <div class="-mr-2 flex items-center gap-1">
               <button
                 type="button"
                 class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
