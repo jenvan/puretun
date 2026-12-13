@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
-import { useRoute } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { api, ApiError, type MappingCard } from "@/lib/api"
-import Button from "@/components/ui/Button.vue"
-import Input from "@/components/ui/Input.vue"
-import Label from "@/components/ui/Label.vue"
-import Card from "@/components/ui/Card.vue"
-import Alert from "@/components/ui/Alert.vue"
-import Badge from "@/components/ui/Badge.vue"
 
 const route = useRoute()
+const router = useRouter()
 const mapping = ref<MappingCard | null>(null)
-const loading = ref(true)
 const error = ref("")
 const status = ref<"idle" | "connecting" | "connected" | "closed">("idle")
 const username = ref("")
@@ -19,15 +13,15 @@ const password = ref("")
 const cert = ref<{ fingerprint: string; subject: string; issuer: string; not_after: string; known: boolean; changed: boolean } | null>(null)
 const certConfirmed = ref(false)
 const screen = ref<HTMLElement | null>(null)
+const panelOpen = ref(true)
 let ui: any = null
 let session: any = null
 let component: any = null
 let rdpModule: any = null
 
-const title = computed(() => mapping.value ? `${mapping.value.name} · RDP` : "RDP")
+const title = computed(() => mapping.value?.name || "RDP")
 
 async function loadMapping() {
-  loading.value = true
   try {
     const resp = await api.get<{ mappings: MappingCard[] }>("/api/mappings")
     mapping.value = (resp.mappings ?? []).find((m) => m.id === route.params.id) ?? null
@@ -37,8 +31,6 @@ async function loadMapping() {
     else await probeCert()
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : "读取映射失败"
-  } finally {
-    loading.value = false
   }
 }
 
@@ -112,6 +104,7 @@ async function connect() {
     return
   }
   error.value = ""
+  panelOpen.value = true
   status.value = "connecting"
   try {
     if (!ui) await initIronRDP()
@@ -120,19 +113,23 @@ async function connect() {
     const replace = cert.value.changed ? "&replace=1" : ""
     const proxy = `${scheme}://${location.host}/api/ws/rdp/${mapping.value.id}?trust=${trust}${replace}`
     const { username: user, domain } = splitUser(username.value)
+    const width = Math.max(1024, Math.round(screen.value?.clientWidth || window.innerWidth))
+    const height = Math.max(600, Math.round(screen.value?.clientHeight || window.innerHeight))
     const builder = ui.configBuilder()
       .withUsername(user)
       .withPassword(password.value)
       .withDestination(`${mapping.value.target_host || "127.0.0.1"}:${mapping.value.target_port || 3389}`)
       .withProxyAddress(proxy)
       .withAuthToken("puretun")
-      .withDesktopSize({ width: 1600, height: 900 })
+      .withDesktopSize({ width, height })
     if (domain) builder.withServerDomain(domain)
     session = await ui.connect(builder.build())
     status.value = "connected"
+    panelOpen.value = false
     await session.run()
   } catch (err) {
     status.value = "closed"
+    panelOpen.value = true
     error.value = describeError(err)
   } finally {
     password.value = ""
@@ -144,6 +141,16 @@ function disconnect() {
     session?.close?.()
   } catch {}
   status.value = "closed"
+  panelOpen.value = true
+}
+
+function goFullscreen() {
+  document.documentElement.requestFullscreen?.().catch(() => {})
+}
+
+function leave() {
+  disconnect()
+  router.push("/mappings")
 }
 
 onMounted(loadMapping)
@@ -156,52 +163,74 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold">{{ title }}</h1>
-        <p class="text-sm text-neutral-500" v-if="mapping">
-          目标 {{ mapping.target_host || "由客户端决定" }}:{{ mapping.target_port || "-" }}
-          <Badge :tone="mapping.online ? 'success' : 'warning'" class="ml-1">{{ mapping.online ? "在线" : "离线" }}</Badge>
-          <Badge tone="warning" class="ml-1">原型支持</Badge>
-        </p>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <Button v-if="status === 'connected'" size="sm" variant="outline" @click="disconnect">断开</Button>
-        <RouterLink to="/mappings"><Button size="sm" variant="outline">返回映射</Button></RouterLink>
+  <div class="fixed inset-0 overflow-hidden bg-black">
+    <div ref="screen" class="h-full w-full" />
+
+    <div class="pointer-events-none fixed right-3 top-3 z-20">
+      <div class="pointer-events-auto flex items-center gap-1 rounded-lg border border-white/10 bg-black/55 p-1 text-xs text-neutral-200 opacity-60 shadow-lg backdrop-blur transition-opacity hover:opacity-100">
+        <span class="px-2 text-[11px] text-neutral-400">{{ title }}</span>
+        <button v-if="status === 'connected'" type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="goFullscreen">全屏</button>
+        <button v-if="status === 'connected'" type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="disconnect">断开</button>
+        <button v-else type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="panelOpen = !panelOpen">登录</button>
+        <button type="button" class="rounded-md px-2 py-1 hover:bg-white/10" @click="leave">退出</button>
       </div>
     </div>
 
-    <Alert v-if="error" tone="error">{{ error }}</Alert>
-
-    <Card v-if="status !== 'connected'">
-      <h2 class="text-base font-semibold">目标证书</h2>
-      <p v-if="!cert" class="mt-1 text-xs text-neutral-500">尚未获取；映射离线或目标不可达时无法探测。</p>
-      <template v-else>
-        <p class="mt-2 break-all font-mono text-xs">{{ cert.fingerprint }}</p>
-        <p class="mt-1 text-xs text-neutral-500">{{ cert.subject }} · 颁发者 {{ cert.issuer }} · 到期 {{ new Date(cert.not_after).toLocaleString() }}</p>
-        <Badge v-if="cert.changed" tone="danger" class="mt-2">证书已变化，需重新确认</Badge>
-        <Badge v-else-if="!cert.known" tone="warning" class="mt-2">首次连接，需确认</Badge>
-        <Badge v-else tone="success" class="mt-2">已确认</Badge>
-        <label class="mt-3 flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
-          <input v-model="certConfirmed" type="checkbox" class="h-4 w-4" />
-          我已核对目标证书指纹{{ cert.changed ? "，并确认替换" : "" }}
-        </label>
-      </template>
-      <h2 class="mt-5 text-base font-semibold">目标凭据</h2>
-      <p class="mt-1 text-xs text-neutral-500">服务端会终结目标 TLS 并转发 RDP；凭据只进入本次 CredSSP 会话，不写入数据库、日志或审计。</p>
-      <form class="mt-3 grid gap-3 md:grid-cols-2" @submit.prevent="connect">
-        <div class="space-y-1.5"><Label>用户名（支持 DOMAIN\\user 或 user@domain）</Label><Input v-model="username" required autocomplete="off" /></div>
-        <div class="space-y-1.5"><Label>密码</Label><Input v-model="password" type="password" autocomplete="off" /></div>
-        <div class="md:col-span-2">
-          <Button type="submit" :disabled="!mapping?.online || !cert || status === 'connecting'">{{ status === "connecting" ? "连接中…" : "连接桌面" }}</Button>
+    <div v-if="panelOpen" class="fixed inset-0 z-10 flex items-center justify-center overflow-y-auto bg-black/50 p-4">
+      <div class="w-full max-w-md rounded-xl border border-white/10 bg-neutral-950/90 p-4 text-neutral-100 shadow-2xl backdrop-blur">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h1 class="text-base font-semibold">{{ title }} · RDP</h1>
+            <p class="mt-0.5 text-xs text-neutral-400">
+              目标 {{ mapping?.target_host || "由客户端决定" }}:{{ mapping?.target_port || "-" }}
+              <span class="ml-1 text-amber-400">原型支持</span>
+            </p>
+          </div>
+          <button v-if="status === 'connected'" type="button" class="text-xs text-neutral-400 hover:text-white" @click="panelOpen = false">收起</button>
         </div>
-      </form>
-    </Card>
 
-    <Card :class="status === 'connected' ? '' : 'hidden'">
-      <div ref="screen" class="h-[60vh] min-h-80 w-full overflow-hidden rounded-md bg-black" />
-      <p class="mt-2 text-xs text-neutral-500">RDP 由 IronRDP WASM 在浏览器内执行；服务端终结目标 TLS 以完成 CredSSP。显示缩放由 fit 模式处理。</p>
-    </Card>
+        <p v-if="error" class="mt-3 whitespace-pre-wrap rounded-md border border-red-900/60 bg-red-950/50 p-2 text-xs text-red-200">{{ error }}</p>
+
+        <div class="mt-3 rounded-md border border-white/10 bg-white/5 p-2">
+          <p class="text-[11px] uppercase tracking-wide text-neutral-400">目标证书</p>
+          <p v-if="!cert" class="mt-1 text-xs text-neutral-400">尚未获取；映射离线或目标不可达时无法探测。</p>
+          <template v-else>
+            <p class="mt-1 break-all font-mono text-[11px] text-neutral-200">{{ cert.fingerprint }}</p>
+            <p class="mt-1 text-[11px] text-neutral-400">{{ cert.subject }} · 到期 {{ new Date(cert.not_after).toLocaleString() }}</p>
+            <p v-if="cert.changed" class="mt-1 text-[11px] text-red-300">证书已变化，需重新确认</p>
+            <p v-else-if="!cert.known" class="mt-1 text-[11px] text-amber-300">首次连接，需确认</p>
+            <p v-else class="mt-1 text-[11px] text-emerald-300">已确认</p>
+            <label class="mt-2 flex items-center gap-2 text-[11px] text-neutral-300">
+              <input v-model="certConfirmed" type="checkbox" class="h-3.5 w-3.5" />
+              我已核对指纹{{ cert.changed ? "，并确认替换" : "" }}
+            </label>
+          </template>
+        </div>
+
+        <form class="mt-3 space-y-2" @submit.prevent="connect">
+          <input
+            v-model="username"
+            required
+            autocomplete="off"
+            placeholder="用户名 / DOMAIN\\user"
+            class="h-9 w-full rounded-md border border-white/15 bg-black/40 px-2 text-sm text-white placeholder:text-neutral-500 focus:border-blue-500 focus:outline-none"
+          />
+          <input
+            v-model="password"
+            type="password"
+            autocomplete="off"
+            placeholder="密码"
+            class="h-9 w-full rounded-md border border-white/15 bg-black/40 px-2 text-sm text-white placeholder:text-neutral-500 focus:border-blue-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            :disabled="!mapping?.online || !cert || status === 'connecting'"
+            class="h-9 w-full rounded-md bg-blue-600 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {{ status === "connecting" ? "连接中…" : "连接桌面" }}
+          </button>
+        </form>
+      </div>
+    </div>
   </div>
 </template>

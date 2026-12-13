@@ -2,6 +2,26 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-13] 远程页面全屏化与原生控制界面
+
+### 动机
+
+SSH/VNC/RDP 原先包在根域页头、卡片和 60vh 容器里，操作区占用画面；SSH 需在页面表单预先输入凭据；VNC 使用自建按钮栏而非 noVNC 原生控制，RDP 固定 1600×900 在较矮窗口显示不完整。
+
+### 变更清单
+
+- **Changed：独立全屏页面**。SSH/VNC/RDP 路由标记 fullscreen，App 不渲染根域页头、最大宽度、卡片边框与 padding；远程内容铺满视口，控制菜单以半透明浮动条显示（VNC 使用 noVNC 自带控制栏）。
+- **Changed：SSH TTY 登录**。移除凭据表单；终端依次提示 `login as:` 与不回显的 `password:`，主机指纹首次确认/变化警告使用 `yes/no` 交互，浮动条提供断开/重连/退出。凭据仅存在内存与 WS start 帧。
+- **Changed：VNC 原生界面**。`/vnc/<id>` 全屏嵌入 noVNC 1.7.0 原生 `vnc.html`；`?ui=lite` 使用 `vnc_lite.html`；透传 `resize`、`view_only`、`quality`、`compression`、`show_dot`、`reconnect`。新增 vendored `app/` 与两份 HTML，postbuild 生成 gzip/清单。VNC AES 认证依赖 Web Crypto，需 HTTPS 或 localhost。
+- **Changed：RDP 全屏**。登录面板与浮动控制条覆盖在全屏画布上；桌面尺寸按视口宽高计算并使用 fit 缩放，修复原 60vh 容器裁切。
+- **Docs**：TAD §8.1–8.3、OPERATIONS、ASSETS（dist 8,419,276 B / 2,883,424 B gzip，151 文件）与 AGENTS 同步；release-check 校验 vnc.html/vnc_lite.html。
+
+### 影响面
+
+- 修改 `frontend/src/App.vue`、路由、`SshView.vue`、`VncView.vue`、`RdpView.vue`、`scripts/postbuild.mjs`；新增 `frontend/vendor/novnc/{app,vnc.html,vnc_lite.html}`（noVNC 1.7.0 官方文件）。
+- 远程页面不再显示全局导航；返回/断开使用浮动菜单或浏览器后退。VNC 公网 HTTP 下 AES 认证不可用，需部署 HTTPS。
+- 旧书签路径不变；VNC 查询参数新增。
+
 ## [2026-12-13] 映射页多选命令、开关与编辑交互
 
 ### 动机

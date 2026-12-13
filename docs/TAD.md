@@ -300,15 +300,15 @@ WebSocket 消息约定（SSH 端点）：文本帧为 JSON 控制消息（`start
 
 ### 8.1 SSH
 
-ghostty-web 按路由动态加载并初始化内联 WASM。Go 侧经 Binding 打开 `forwarded-tcpip`，先用无认证握手仅采集目标主机公钥（不发送任何凭据），再按 known_hosts 决定：无记录时返回指纹并等待用户确认后重连；记录不匹配时返回 `hostkey_changed` 并阻断，用户显式确认替换（`replace_hostkey` + 新指纹）才更新记录并审计；匹配后建立带认证的新通道。目标用户名、密码或临时私钥由用户输入；支持 PTY（`xterm-256color`）、窗口尺寸变化、UTF-8 与退出状态。目标凭据、终端内容和文件传输不落入持久化。
+ghostty-web 按路由动态加载并初始化内联 WASM，页面为独立全屏、无根域导航。`/ssh` 在终端内依次读取 `login as:` 与不回显的 `password:`，再发送 WS `start`；主机指纹警告和 yes/no 确认同样在终端内完成。Go 侧经 Binding 打开 `forwarded-tcpip`，先用无认证握手仅采集目标主机公钥（不发送凭据），再按 known_hosts 决定：无记录时返回指纹并等待用户确认后重连；记录不匹配时返回 `hostkey_changed` 并阻断，用户输入 yes（`replace_hostkey` + 新指纹）才更新记录并审计；匹配后建立带认证的新通道。支持 PTY（`xterm-256color`）、窗口尺寸变化、UTF-8 与退出状态。目标凭据、终端内容和文件传输不落入持久化。
 
 ### 8.2 VNC
 
-noVNC 以同源模块方式按路由懒加载（不经过 Vite 打包，保留其相对导入），通过二进制 WebSocket 直接桥接 Binding 反向通道。RFB 认证在目标端完成，凭据由 noVNC 显式输入；工具栏提供缩放、全屏与显式剪贴板发送。验证覆盖 RFB 版本/安全握手、ServerInit、FramebufferUpdate 与大帧转发。新映射默认 Web-only，公网 TCP 入口需另行授权。
+`/vnc` 为独立全屏页面，嵌入 noVNC 原生 `vnc.html`（或 `?ui=lite` 的 `vnc_lite.html`）同源页面，通过二进制 WebSocket 直接桥接 Binding 反向通道；PureTun 不绘制额外工具栏。noVNC 自带凭证面板、缩放/全屏/剪贴板与设置，URL 参数 `resize`、`view_only`、`quality`、`compression`、`show_dot`、`reconnect` 透传。RFB 认证在目标端完成；AES 认证依赖 Web Crypto，页面需 HTTPS/localhost 安全上下文。验证覆盖 RFB 版本/安全握手、ServerInit、FramebufferUpdate 与大帧转发。新映射默认 Web-only，公网 TCP 入口需另行授权。
 
 ### 8.3 RDP
 
-M16 原型实现 `/rdp/<映射ID>` 与 `GET /api/ws/rdp/{id}`，复用 §8 的归属、enabled/online、Origin、`remote.max_sessions` 与空闲限制。流程：
+M16 原型实现独立全屏 `/rdp/<映射ID>`（登录面板与控制条浮动，桌面尺寸按视口计算并使用 fit 缩放）与 `GET /api/ws/rdp/{id}`，复用 §8 的归属、enabled/online、Origin、`remote.max_sessions` 与空闲限制。流程：
 
 1. `GET /api/mappings/{id}/rdp-certificate`：经 Binding 反向通道发送合成 X.224 CR，读取 CC 后与目标完成 TLS 握手，返回叶子证书 SHA256、subject/issuer/到期及 `known/changed`；不发送目标凭据。
 2. 用户在页面核对指纹后连接；WS 首次二进制帧为 RDCleanPath v1 DER 请求。

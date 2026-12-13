@@ -7,6 +7,8 @@ test -x bin/puretun || { echo "缺少 bin/puretun，请先 make build" >&2; exit
 test -f internal/web/dist/index.html || { echo "缺少前端构建" >&2; exit 1; }
 test -f internal/web/dist/assets-manifest.json || { echo "缺少资源清单" >&2; exit 1; }
 test -f internal/web/dist/vendor/rdp/iron-remote-desktop-rdp.js || { echo "缺少 IronRDP 资源" >&2; exit 1; }
+test -f internal/web/dist/vendor/novnc/vnc.html || { echo "缺少 noVNC 原生控制界面" >&2; exit 1; }
+test -f internal/web/dist/vendor/novnc/vnc_lite.html || { echo "缺少 noVNC lite 界面" >&2; exit 1; }
 python3 - <<'PY'
 import json
 m = json.load(open("internal/web/dist/assets-manifest.json"))

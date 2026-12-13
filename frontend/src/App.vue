@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { useRouter } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { Moon, Sun } from "lucide-vue-next"
 import { logout, state } from "@/lib/session"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 import Button from "@/components/ui/Button.vue"
 
 const router = useRouter()
+const route = useRoute()
+const bare = computed(() => route.meta.fullscreen === true)
 const signedIn = computed(() => !!state.me && !state.me.pending_totp)
 const theme = ref(currentTheme())
 function switchTheme() {
@@ -20,7 +22,8 @@ async function signOut() {
 </script>
 
 <template>
-  <div class="min-h-screen">
+  <RouterView v-if="bare" />
+  <div v-else class="min-h-screen">
     <header class="border-b border-neutral-200 bg-white/80 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/80">
       <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:h-14 sm:flex-nowrap sm:py-0">
         <div class="flex min-w-0 items-center gap-3 sm:gap-6">

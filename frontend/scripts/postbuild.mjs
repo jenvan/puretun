@@ -21,6 +21,10 @@ async function walk(dir) {
 await mkdir(path.join(dist, "vendor", "novnc"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "core"), path.join(dist, "vendor", "novnc", "core"), { recursive: true })
 await cp(path.resolve("node_modules", "@novnc", "novnc", "vendor"), path.join(dist, "vendor", "novnc", "vendor"), { recursive: true })
+// noVNC 原生控制界面（vnc.html / vnc_lite.html）及其 app 依赖，按同源静态页提供。
+await cp(path.resolve("vendor", "novnc", "app"), path.join(dist, "vendor", "novnc", "app"), { recursive: true })
+await copyFile(path.resolve("vendor", "novnc", "vnc.html"), path.join(dist, "vendor", "novnc", "vnc.html"))
+await copyFile(path.resolve("vendor", "novnc", "vnc_lite.html"), path.join(dist, "vendor", "novnc", "vnc_lite.html"))
 
 // IronRDP 为自包含 ESM（wasm base64 内联），按路由加载，不参与 Vite 打包。
 await mkdir(path.join(dist, "vendor", "rdp"), { recursive: true })
