@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue"
 import { useRouter } from "vue-router"
-import { ArrowLeft, Moon, Sun } from "lucide-vue-next"
+import { ArrowLeft, ChevronDown, Moon, Sun } from "lucide-vue-next"
 import {
   api,
   ApiError,
@@ -36,6 +36,8 @@ const tabs: { id: Tab; label: string }[] = [
 ]
 const router = useRouter()
 const theme = ref(currentTheme())
+const mobileNavOpen = ref(false)
+const currentTabLabel = computed(() => tabs.find((t) => t.id === tab.value)?.label ?? "导航")
 
 const error = ref("")
 const notice = ref("")
@@ -105,6 +107,7 @@ async function loadTab() {
 }
 function switchTab(next: Tab) {
   tab.value = next
+  mobileNavOpen.value = false
   void loadTab()
 }
 function switchTheme() {
@@ -423,14 +426,46 @@ onMounted(loadTab)
           <button type="button" class="text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100" @click="signOut">退出</button>
         </div>
       </div>
-      <div class="mx-auto max-w-7xl overflow-x-auto px-4">
-        <div class="flex gap-1 border-t border-neutral-100 py-2 text-sm dark:border-neutral-900">
+      <!-- 桌面端 Tab 导航 -->
+      <div class="hidden border-t border-neutral-100 sm:block dark:border-neutral-900">
+        <div class="mx-auto max-w-7xl overflow-x-auto px-4">
+          <div class="flex gap-6 text-sm">
+            <button
+              v-for="t in tabs"
+              :key="t.id"
+              type="button"
+              class="shrink-0 border-b-2 py-3 transition-colors"
+              :class="tab === t.id ? 'border-blue-600 text-neutral-900 dark:border-blue-400 dark:text-neutral-100' : 'border-transparent text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
+              @click="switchTab(t.id)"
+            >
+              {{ t.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 手机端折叠导航 -->
+      <div class="relative border-t border-neutral-100 px-4 py-2 sm:hidden dark:border-neutral-900">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+          :aria-expanded="mobileNavOpen"
+          aria-label="切换管理页面"
+          @click="mobileNavOpen = !mobileNavOpen"
+        >
+          <span>{{ currentTabLabel }}</span>
+          <ChevronDown class="h-4 w-4 text-neutral-400 transition-transform" :class="mobileNavOpen ? 'rotate-180' : ''" />
+        </button>
+        <div
+          v-if="mobileNavOpen"
+          class="absolute inset-x-4 top-full z-40 mt-1 overflow-hidden rounded-xl border border-neutral-200 bg-white p-1 shadow-2xl dark:border-neutral-700 dark:bg-neutral-900"
+        >
           <button
             v-for="t in tabs"
             :key="t.id"
             type="button"
-            class="shrink-0 rounded-lg px-3 py-1.5"
-            :class="tab === t.id ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 dark:bg-blue-500' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
+            class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors"
+            :class="tab === t.id ? 'bg-blue-50 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
             @click="switchTab(t.id)"
           >
             {{ t.label }}
@@ -448,7 +483,7 @@ onMounted(loadTab)
           <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线用户</p><p class="mt-1 text-2xl font-semibold">{{ overview.users_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.users_total }}</p></div>
           <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线连接</p><p class="mt-1 text-2xl font-semibold">{{ overview.connections_online }}</p></div>
           <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线映射</p><p class="mt-1 text-2xl font-semibold">{{ overview.mappings_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.mappings_total }}</p></div>
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">版本</p><p class="mt-1 text-lg font-semibold">{{ overview.version }}</p><p class="text-xs text-neutral-500">{{ overview.build_time }}</p></div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">版本</p><p class="mt-1 truncate text-base font-semibold" :title="overview.version">{{ overview.version }}</p><p class="text-xs text-neutral-500">{{ overview.build_time }}</p></div>
         </div>
         <div class="grid gap-3 lg:grid-cols-2">
           <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
