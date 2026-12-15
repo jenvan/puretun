@@ -1323,6 +1323,11 @@ func (s *Service) TOTPSessionTTL() time.Duration {
 	return ttl
 }
 
+// ValidateBackup 校验管理员上传的数据库备份（包含 APP_SECRET_KEY 兼容性）。
+func (s *Service) ValidateBackup(ctx context.Context, path string) error {
+	return database.Validate(ctx, path, func(db *sql.DB) error { return VerifyKey(ctx, db, s.sealer) })
+}
+
 // ExtendWebSession 将已完成 TOTP 的会话延长到新的到期时间。
 func (s *Service) ExtendWebSession(ctx context.Context, id string, ttl time.Duration) error {
 	return s.store.ExtendWebSession(ctx, id, time.Now().UTC().Add(ttl))

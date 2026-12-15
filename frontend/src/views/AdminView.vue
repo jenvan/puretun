@@ -58,6 +58,10 @@ const connections = ref<AdminConnection[]>([])
 const settings = ref<SettingsView | null>(null)
 const audit = ref<AuditLog[]>([])
 const backups = ref<BackupInfo[]>([])
+const pendingRestore = ref("")
+const restoreFile = ref<File | null>(null)
+const restoreBusy = ref(false)
+const restoreInput = ref<HTMLInputElement | null>(null)
 const activeCerts = ref<CertInfo[]>([])
 const uploadedCerts = ref<{ id: string; name: string; not_after: string; created_at: string }[]>([])
 const auditFilter = reactive({ actor: "", action: "" })
@@ -87,7 +91,9 @@ async function loadCerts() {
 }
 async function loadSettings() {
   settings.value = await api.get<SettingsView>("/api/admin/settings")
-  backups.value = (await api.get<{ backups: BackupInfo[] }>("/api/admin/backups")).backups ?? []
+  const resp = await api.get<{ backups: BackupInfo[]; pending_restore?: string }>("/api/admin/backups")
+  backups.value = resp.backups ?? []
+  pendingRestore.value = resp.pending_restore ?? ""
 }
 async function loadAudit(page = auditPage.value) {
   auditPage.value = page
@@ -388,6 +394,31 @@ async function editSetting(key: string) {
     report(err, "保存设置失败")
   }
 }
+function onRestoreFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  restoreFile.value = input.files?.[0] ?? null
+}
+
+async function uploadRestore() {
+  if (!restoreFile.value) return
+  if (!window.confirm(`将使用文件「${restoreFile.value.name}」替换当前数据库。上传后需要重启服务才会生效，是否继续？`)) return
+  clearMessages()
+  restoreBusy.value = true
+  try {
+    const form = new FormData()
+    form.append("file", restoreFile.value)
+    const resp = await api.upload<{ name: string; message: string }>("/api/admin/backups/restore", form)
+    notice.value = resp.message
+    restoreFile.value = null
+    if (restoreInput.value) restoreInput.value.value = ""
+    await loadSettings()
+  } catch (err) {
+    report(err, "导入备份失败")
+  } finally {
+    restoreBusy.value = false
+  }
+}
+
 async function createBackup() {
   clearMessages()
   try {
@@ -690,6 +721,28 @@ onMounted(loadTab)
             </li>
             <li v-if="!backups.length" class="py-3 text-neutral-500">暂无备份。</li>
           </ul>
+          <div v-if="pendingRestore" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            已排队恢复 <code class="font-mono">{{ pendingRestore }}</code>，重启服务后生效。
+          </div>
+          <div class="mt-5 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+            <h3 class="text-sm font-semibold">导入备份（恢复）</h3>
+            <p class="mt-1 text-xs leading-5 text-neutral-500">
+              上传 PureTun 的 .db 备份。服务端会先校验完整性、迁移记录和 APP_SECRET_KEY；校验通过后排队，
+              <strong>重启服务时离线替换数据库</strong>。当前运行中的服务不会立即替换。
+            </p>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                ref="restoreInput"
+                type="file"
+                accept=".db"
+                class="max-w-full text-xs text-neutral-500 file:mr-2 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-xs file:font-medium file:text-neutral-700 hover:file:bg-neutral-200 dark:file:bg-neutral-800 dark:file:text-neutral-200"
+                @change="onRestoreFile"
+              />
+              <Button variant="outline" :disabled="!restoreFile || restoreBusy" @click="uploadRestore">
+                {{ restoreBusy ? "校验中…" : "导入备份" }}
+              </Button>
+            </div>
+          </div>
         </div>
       </template>
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -497,6 +498,10 @@ func (h *handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) adminBackups(w http.ResponseWriter, _ *http.Request) {
 	dir := h.backupDir()
+	pending := ""
+	if data, err := os.ReadFile(filepath.Join(dir, "restore.pending")); err == nil {
+		pending = strings.TrimSpace(string(data))
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"backups": []any{}})
@@ -513,7 +518,67 @@ func (h *handler) adminBackups(w http.ResponseWriter, _ *http.Request) {
 		}
 		out = append(out, map[string]any{"name": e.Name(), "size": info.Size(), "created_at": info.ModTime()})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"backups": out})
+	writeJSON(w, http.StatusOK, map[string]any{"backups": out, "pending_restore": pending})
+}
+
+func (h *handler) adminStageRestore(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
+	const maxRestoreSize = 512 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxRestoreSize)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "读取上传文件失败或文件过大")
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "缺少备份文件")
+		return
+	}
+	defer file.Close()
+	dir := h.backupDir()
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		writeError(w, http.StatusInternalServerError, codeInternal, "无法创建备份目录")
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".restore-upload-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, codeInternal, "无法保存上传文件")
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err = io.Copy(tmp, file); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "读取上传文件失败")
+		return
+	}
+	if err = tmp.Close(); err != nil {
+		cleanup()
+		writeError(w, http.StatusInternalServerError, codeInternal, "保存上传文件失败")
+		return
+	}
+	if err = h.Service.ValidateBackup(r.Context(), tmpName); err != nil {
+		cleanup()
+		h.audit(r, sess.Username, "backup.restore", "database", "upload", "failure", nil)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "备份校验失败："+err.Error())
+		return
+	}
+	name := "restore-" + time.Now().UTC().Format("20060102T150405.000000000Z") + ".db"
+	if err = os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
+		cleanup()
+		writeError(w, http.StatusInternalServerError, codeInternal, "保存备份文件失败")
+		return
+	}
+	// 运行中的数据库不能安全地在进程内替换；写入待恢复标记，下次启动前应用。
+	if err = os.WriteFile(filepath.Join(dir, "restore.pending"), []byte(name), 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError, codeInternal, "写入待恢复标记失败")
+		return
+	}
+	h.audit(r, sess.Username, "backup.restore", "database", name, "success", nil)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"name": name, "pending_restore": name,
+		"message": "备份已校验并排队，重启服务后生效",
+	})
 }
 
 func (h *handler) adminDownloadBackup(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) {

@@ -65,11 +65,27 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T
 }
 
+async function upload<T>(path: string, form: FormData): Promise<T> {
+  await ensureCSRF()
+  const headers: Record<string, string> = { Accept: "application/json" }
+  const token = csrfToken()
+  if (token) headers["X-CSRF-Token"] = token
+  const resp = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: form })
+  const text = await resp.text()
+  const data = text ? JSON.parse(text) : undefined
+  if (!resp.ok) {
+    const err = (data as ApiErrorBody | undefined)?.error
+    throw new ApiError(resp.status, err?.code ?? "request_failed", err?.message ?? `请求失败（${resp.status}）`)
+  }
+  return data as T
+}
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
   del: <T>(path: string) => request<T>("DELETE", path),
+  upload: <T>(path: string, form: FormData) => upload<T>(path, form),
 }
 
 export interface Me {

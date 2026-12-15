@@ -67,6 +67,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if err := applyPendingRestore(ctx, base); err != nil {
+		return err
+	}
 	db, err := database.Open(ctx, base.Config.DatabasePath)
 	if err != nil {
 		return err

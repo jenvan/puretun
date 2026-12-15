@@ -49,6 +49,16 @@ func snapshot(ctx context.Context, db *sql.DB, dst string) (string, func(), erro
 	return name, cleanup, nil
 }
 
+// Validate 只读校验备份完整性、外键、迁移记录和部署密钥，不改动数据库。
+func Validate(ctx context.Context, src string, verify func(*sql.DB) error) error {
+	source, err := openSQL(ctx, src, true)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	return checkBackup(ctx, source, verify)
+}
+
 // Restore 在持有离线锁时验证备份，再原子替换主文件。verify 可校验部署密钥。
 func Restore(ctx context.Context, dst, src string, verify func(*sql.DB) error) error {
 	dst, lock, err := acquire(dst)
