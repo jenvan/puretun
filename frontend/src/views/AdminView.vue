@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue"
 import { useRouter } from "vue-router"
-import { ArrowLeft, ChevronDown, Download, Moon, Sun } from "lucide-vue-next"
+import { Activity, ArrowLeft, ChevronDown, Download, Info, Link2, Moon, Sun, Users } from "lucide-vue-next"
 import {
   api,
   ApiError,
@@ -32,8 +32,8 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "mappings", label: "映射" },
   { id: "connections", label: "连接" },
   { id: "certs", label: "证书" },
-  { id: "settings", label: "系统设置" },
-  { id: "audit", label: "安全审计" },
+  { id: "settings", label: "设置" },
+  { id: "audit", label: "审计" },
 ]
 const router = useRouter()
 const theme = ref(currentTheme())
@@ -452,9 +452,9 @@ onMounted(loadTab)
 <template>
   <div class="min-h-screen bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
     <header class="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/90">
-      <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4">
+      <div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4">
         <div class="flex items-center gap-3">
-          <BrandLogo :size="26" />
+          <BrandLogo :size="28" />
           <span class="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">管理后台</span>
         </div>
         <div class="flex items-center gap-2 text-sm">
@@ -516,39 +516,59 @@ onMounted(loadTab)
       </div>
     </header>
 
-    <main class="mx-auto max-w-7xl space-y-4 px-4 py-4">
+    <main class="mx-auto max-w-7xl space-y-5 px-4 py-6">
       <Alert v-if="error" tone="error">{{ error }}</Alert>
       <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
       <template v-if="tab === 'overview' && overview">
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线用户</p><p class="mt-1 text-2xl font-semibold">{{ overview.users_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.users_total }}</p></div>
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线连接</p><p class="mt-1 text-2xl font-semibold">{{ overview.connections_online }}</p></div>
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">在线映射</p><p class="mt-1 text-2xl font-semibold">{{ overview.mappings_online }}</p><p class="text-xs text-neutral-500">共 {{ overview.mappings_total }}</p></div>
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><p class="text-xs text-neutral-500">版本</p><p class="mt-1 truncate text-base font-semibold" :title="overview.version">{{ overview.version }}</p><p class="text-xs text-neutral-500">{{ overview.build_time }}</p></div>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div><p class="text-xs text-neutral-500">在线用户</p><p class="mt-2 text-3xl font-semibold tracking-tight">{{ overview.users_online }}</p><p class="mt-1 text-xs text-neutral-500">共 {{ overview.users_total }}</p></div>
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950 dark:text-blue-300"><Users class="h-5 w-5" /></span>
+            </div>
+          </div>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div><p class="text-xs text-neutral-500">在线连接</p><p class="mt-2 text-3xl font-semibold tracking-tight">{{ overview.connections_online }}</p></div>
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300"><Activity class="h-5 w-5" /></span>
+            </div>
+          </div>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div><p class="text-xs text-neutral-500">在线映射</p><p class="mt-2 text-3xl font-semibold tracking-tight">{{ overview.mappings_online }}</p><p class="mt-1 text-xs text-neutral-500">共 {{ overview.mappings_total }}</p></div>
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950 dark:text-violet-300"><Link2 class="h-5 w-5" /></span>
+            </div>
+          </div>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0"><p class="text-xs text-neutral-500">版本</p><p class="mt-2 truncate text-sm font-semibold" :title="overview.version">{{ overview.version }}</p><p class="mt-1 text-xs text-neutral-500">{{ overview.build_time }}</p></div>
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950 dark:text-amber-300"><Info class="h-5 w-5" /></span>
+            </div>
+          </div>
         </div>
         <div class="grid gap-3 lg:grid-cols-2">
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-            <h2 class="text-base font-semibold">近 7 天 Top 用户</h2>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <h2 class="text-lg font-semibold">近 7 天 Top 用户</h2>
             <ul class="mt-2 space-y-1 text-sm"><li v-for="u in overview.top_users" :key="u.username" class="flex justify-between"><span>{{ u.username }}</span><span class="font-mono text-xs text-neutral-500">↓{{ formatBytes(u.bytes_in) }} ↑{{ formatBytes(u.bytes_out) }}</span></li><li v-if="!overview.top_users.length" class="text-neutral-500">暂无汇总。</li></ul>
           </div>
-          <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-            <h2 class="text-base font-semibold">证书</h2>
+          <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <h2 class="text-lg font-semibold">证书</h2>
             <ul class="mt-2 space-y-1 text-sm"><li v-for="c in activeCerts" :key="c.subject" class="flex justify-between gap-2"><span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span><span class="text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></li><li v-if="!activeCerts.length" class="text-neutral-500">未加载证书。</li></ul>
           </div>
         </div>
       </template>
 
       <template v-if="tab === 'users'">
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <h2 class="text-base font-semibold">新建用户</h2>
+        <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+          <h2 class="text-lg font-semibold">新建用户</h2>
           <form class="mt-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto]" @submit.prevent="createUser">
             <Input v-model="createForm.username" required placeholder="用户名" />
             <Input v-model="createForm.password" type="password" required placeholder="初始密码（12+ 字节）" />
             <Button type="submit" :disabled="busy">创建</Button>
           </form>
         </div>
-        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="hidden overflow-x-auto rounded-2xl border border-neutral-200 bg-white md:block dark:border-neutral-800 dark:bg-neutral-900">
           <table class="w-full min-w-[760px] text-left text-sm">
             <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">用户</th><th>前缀</th><th>状态</th><th>权限</th><th>映射</th><th>有效期</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
@@ -573,10 +593,29 @@ onMounted(loadTab)
             </tbody>
           </table>
         </div>
+        <div class="space-y-3 md:hidden">
+          <div v-for="u in users" :key="u.Username" class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="truncate font-medium">{{ u.Username }}</p>
+                <p class="mt-0.5 text-xs text-neutral-500">{{ u.SubdomainPrefix ? `子域前缀 ${u.SubdomainPrefix}` : "未设置子域前缀" }}</p>
+              </div>
+              <Switch :model-value="u.Enabled ?? true" :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`" @update:model-value="toggleUser(u)" />
+            </div>
+            <div class="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-neutral-50 p-3 text-xs dark:bg-neutral-950/50">
+              <div><p class="text-neutral-500">权限</p><p class="mt-1">HTTP {{ u.allow_http_effective ? "✓" : "✕" }} · TCP {{ u.allow_tcp_effective ? "✓" : "✕" }}</p></div>
+              <div><p class="text-neutral-500">映射 / 有效期</p><p class="mt-1">{{ u.mapping_count }} 个 · {{ u.CreatedAt && u.Expiry ? new Date(new Date(u.CreatedAt).getTime() + Number(u.Expiry) / 1e6).toLocaleDateString() : "不限" }}</p></div>
+            </div>
+            <div class="mt-3 flex justify-end gap-2">
+              <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
+              <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
+            </div>
+          </div>
+        </div>
       </template>
 
       <template v-if="tab === 'mappings'">
-        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="hidden overflow-x-auto rounded-2xl border border-neutral-200 bg-white md:block dark:border-neutral-800 dark:bg-neutral-900">
           <table class="w-full min-w-[760px] text-left text-sm">
             <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">映射</th><th>用户</th><th>协议</th><th>目标</th><th>访问</th><th>状态</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
@@ -593,10 +632,26 @@ onMounted(loadTab)
             </tbody>
           </table>
         </div>
+        <div class="space-y-3 md:hidden">
+          <div v-for="m in mappings" :key="m.id" class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="truncate font-medium">{{ m.name }} <span class="text-xs font-normal text-neutral-500">{{ m.protocol.toUpperCase() }}</span></p>
+                <p class="mt-0.5 text-xs text-neutral-500">{{ m.username }} · {{ m.target_host }}:{{ m.target_port }}</p>
+              </div>
+              <Switch :model-value="m.enabled" :label="`${m.enabled ? '停用' : '启用'} ${m.name}`" @update:model-value="toggleMapping(m)" />
+            </div>
+            <p class="mt-3 truncate font-mono text-xs text-neutral-500">{{ m.url || m.public_address || "Web-only" }}</p>
+            <div class="mt-3 flex items-center justify-between">
+              <span class="text-xs text-neutral-500">{{ !m.enabled ? "已停用" : m.online ? "在线" : "离线" }}</span>
+              <Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button>
+            </div>
+          </div>
+        </div>
       </template>
 
       <template v-if="tab === 'connections'">
-        <div class="overflow-x-auto rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="hidden overflow-x-auto rounded-2xl border border-neutral-200 bg-white md:block dark:border-neutral-800 dark:bg-neutral-900">
           <table class="w-full min-w-[720px] text-left text-sm">
             <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">连接</th><th>用户</th><th>来源</th><th>到期</th><th>绑定</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
@@ -607,13 +662,29 @@ onMounted(loadTab)
             </tbody>
           </table>
         </div>
+        <div class="space-y-3 md:hidden">
+          <div v-for="c in connections" :key="c.id" class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="truncate font-medium">{{ c.username }}</p>
+                <p class="mt-0.5 font-mono text-xs text-neutral-500">{{ c.id.slice(0, 8) }} · {{ c.remote_addr }}</p>
+              </div>
+              <span class="shrink-0 text-xs text-neutral-500">{{ c.bindings?.length ?? 0 }} 绑定</span>
+            </div>
+            <p class="mt-3 text-xs text-neutral-500">到期 {{ c.expires_at && c.expires_at !== "0001-01-01T00:00:00Z" ? new Date(c.expires_at).toLocaleString() : "不限" }}</p>
+            <div class="mt-3 flex justify-end gap-2">
+              <Button size="sm" variant="outline" @click="openDuration(c)">调整时长</Button>
+              <Button size="sm" variant="destructive" @click="kickConnection(c)">踢出</Button>
+            </div>
+          </div>
+        </div>
       </template>
 
       <template v-if="tab === 'certs'">
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 class="text-base font-semibold">根域证书</h2>
+              <h2 class="text-lg font-semibold">根域证书</h2>
               <p class="mt-1 text-xs leading-5 text-neutral-500">“热加载”会重新读取配置文件与上传证书并原子替换，无需重启；加载失败保留旧证书。上传证书优先于配置文件证书，证书 SAN 必须包含根域名，私钥加密保存在数据库。</p>
             </div>
             <Button size="sm" variant="outline" @click="reloadCerts">重新加载</Button>
@@ -667,14 +738,14 @@ onMounted(loadTab)
       </template>
 
       <template v-if="tab === 'settings' && settings">
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 class="text-base font-semibold">系统设置</h2>
+              <h2 class="text-lg font-semibold">系统设置</h2>
               <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
             </div>
           </div>
-          <div class="mt-4 overflow-x-auto">
+          <div class="mt-4 hidden overflow-x-auto md:block">
             <table class="w-full text-left text-sm">
               <thead class="text-xs text-neutral-500">
                 <tr class="border-b border-neutral-200 dark:border-neutral-800">
@@ -696,12 +767,25 @@ onMounted(loadTab)
               </tbody>
             </table>
           </div>
+          <div class="mt-4 space-y-3 md:hidden">
+            <div v-for="row in effectiveRows" :key="row.key" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+              <div class="flex items-start justify-between gap-2">
+                <code class="min-w-0 break-all font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ row.key }}</code>
+                <Button size="sm" variant="ghost" class="shrink-0" @click="editSetting(row.key)">编辑</Button>
+              </div>
+              <dl class="mt-2 grid grid-cols-2 gap-2 text-xs">
+                <div><dt class="text-neutral-500">有效值</dt><dd class="mt-0.5 break-all">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</dd></div>
+                <div><dt class="text-neutral-500">期望值</dt><dd class="mt-0.5 break-all">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</dd></div>
+                <div class="col-span-2"><dt class="text-neutral-500">来源</dt><dd class="mt-1"><Badge tone="neutral">{{ row.effective.source }}</Badge></dd></div>
+              </dl>
+            </div>
+          </div>
         </div>
 
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 text-sm shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 text-sm shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 class="text-base font-semibold">数据库备份</h2>
+              <h2 class="text-lg font-semibold">数据库备份</h2>
               <p class="mt-1 text-xs leading-5 text-neutral-500">生成与当前 SQLite 数据库一致的快照，保存在数据库同目录的 <code class="rounded bg-neutral-100 px-1 dark:bg-neutral-800">backups/</code> 下。建议在升级、迁移前手动备份。</p>
             </div>
             <Button size="sm" :disabled="busy" @click="createBackup">立即生成备份</Button>
@@ -747,13 +831,13 @@ onMounted(loadTab)
       </template>
 
       <template v-if="tab === 'audit'">
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadAudit(1)">
             <div class="space-y-1"><Label>操作者</Label><Input v-model="auditFilter.actor" placeholder="root" /></div>
             <div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.update" /></div>
             <Button type="submit" variant="outline">筛选</Button>
           </form>
-          <div class="mt-4 overflow-x-auto">
+          <div class="mt-4 hidden overflow-x-auto md:block">
             <table class="w-full text-left text-sm">
               <thead class="text-xs text-neutral-500">
                 <tr class="border-b border-neutral-200 dark:border-neutral-800">
@@ -774,6 +858,16 @@ onMounted(loadTab)
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div class="mt-4 space-y-3 md:hidden">
+            <div v-for="a in audit" :key="a.id" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-neutral-500">{{ new Date(a.at).toLocaleString() }}</span>
+                <Badge :tone="a.outcome === 'success' ? 'success' : 'danger'">{{ a.outcome }}</Badge>
+              </div>
+              <p class="mt-2 text-sm">{{ a.actor }} <span class="font-mono text-xs text-neutral-500">{{ a.action }}</span></p>
+              <p class="mt-1 text-xs text-neutral-500">{{ a.target_type }}:{{ a.target_id }}</p>
+            </div>
           </div>
           <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-neutral-500">共 {{ auditTotal }} 条 · 第 {{ auditPage }} / {{ auditPages }} 页</p>
@@ -862,8 +956,8 @@ onMounted(loadTab)
 
     <!-- 连接时长 -->
     <div v-if="durationTarget" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div class="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 class="text-base font-semibold">调整连接时长</h2>
+      <div class="w-full max-w-sm rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+        <h2 class="text-lg font-semibold">调整连接时长</h2>
         <p class="mt-1 text-xs text-neutral-500">{{ durationTarget.username }} · {{ durationTarget.id.slice(0, 8) }}</p>
         <div class="mt-3 flex gap-2"><Input v-model.number="durationForm.value" type="number" min="1" class="flex-1" /><select v-model="durationForm.unit" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"><option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option></select></div>
         <div class="mt-3 flex justify-end gap-2"><Button variant="outline" @click="durationTarget = null">取消</Button><Button variant="outline" @click="adjustConnection(false)">缩短</Button><Button @click="adjustConnection(true)">延长</Button></div>
