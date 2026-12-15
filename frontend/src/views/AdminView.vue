@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue"
 import { useRouter } from "vue-router"
-import { ArrowLeft, ChevronDown, Moon, Sun } from "lucide-vue-next"
+import { ArrowLeft, ChevronDown, Download, Moon, Sun } from "lucide-vue-next"
 import {
   api,
   ApiError,
@@ -22,6 +22,7 @@ import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
 import Alert from "@/components/ui/Alert.vue"
 import Badge from "@/components/ui/Badge.vue"
+import Switch from "@/components/ui/Switch.vue"
 
 type Tab = "overview" | "users" | "mappings" | "connections" | "certs" | "settings" | "audit"
 const tab = ref<Tab>("overview")
@@ -60,6 +61,10 @@ const backups = ref<BackupInfo[]>([])
 const activeCerts = ref<CertInfo[]>([])
 const uploadedCerts = ref<{ id: string; name: string; not_after: string; created_at: string }[]>([])
 const auditFilter = reactive({ actor: "", action: "" })
+const auditPage = ref(1)
+const auditPageSize = 20
+const auditTotal = ref(0)
+const auditPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / auditPageSize)))
 const createForm = reactive({ username: "", password: "" })
 
 async function loadOverview() {
@@ -84,11 +89,16 @@ async function loadSettings() {
   settings.value = await api.get<SettingsView>("/api/admin/settings")
   backups.value = (await api.get<{ backups: BackupInfo[] }>("/api/admin/backups")).backups ?? []
 }
-async function loadAudit() {
+async function loadAudit(page = auditPage.value) {
+  auditPage.value = page
   const params = new URLSearchParams()
+  params.set("limit", String(auditPageSize))
+  params.set("offset", String((page - 1) * auditPageSize))
   if (auditFilter.actor) params.set("actor", auditFilter.actor)
   if (auditFilter.action) params.set("action", auditFilter.action)
-  audit.value = (await api.get<{ audit: AuditLog[] }>(`/api/admin/audit?${params.toString()}`)).audit ?? []
+  const resp = await api.get<{ audit: AuditLog[]; total: number }>(`/api/admin/audit?${params.toString()}`)
+  audit.value = resp.audit ?? []
+  auditTotal.value = resp.total ?? 0
 }
 
 async function loadTab() {
@@ -107,6 +117,7 @@ async function loadTab() {
 }
 function switchTab(next: Tab) {
   tab.value = next
+  if (next === "audit") auditPage.value = 1
   mobileNavOpen.value = false
   void loadTab()
 }
@@ -513,13 +524,18 @@ onMounted(loadTab)
               <tr v-for="u in users" :key="u.Username" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
                 <td class="p-3 font-medium">{{ u.Username }}</td>
                 <td class="font-mono text-xs">{{ u.SubdomainPrefix || "-" }}</td>
-                <td><Badge :tone="(u.Enabled ?? true) ? 'success' : 'danger'">{{ (u.Enabled ?? true) ? "启用" : "停用" }}</Badge></td>
+                <td>
+                  <Switch
+                    :model-value="u.Enabled ?? true"
+                    :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`"
+                    @update:model-value="toggleUser(u)"
+                  />
+                </td>
                 <td class="text-xs">HTTP {{ u.allow_http_effective ? "✓" : "✕" }} · TCP {{ u.allow_tcp_effective ? "✓" : "✕" }}</td>
                 <td>{{ u.mapping_count }}</td>
                 <td class="text-xs">{{ u.CreatedAt && u.Expiry ? new Date(new Date(u.CreatedAt).getTime() + Number(u.Expiry) / 1e6).toLocaleDateString() : "不限" }}</td>
                 <td class="space-x-1 p-3 text-right">
                   <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
-                  <Button size="sm" variant="outline" @click="toggleUser(u)">{{ (u.Enabled ?? true) ? "停用" : "启用" }}</Button>
                   <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
                 </td>
               </tr>
@@ -535,8 +551,13 @@ onMounted(loadTab)
             <tbody>
               <tr v-for="m in mappings" :key="m.id" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
                 <td class="p-3">{{ m.name }}</td><td>{{ m.username }}</td><td>{{ m.protocol.toUpperCase() }}</td><td>{{ m.target_host }}:{{ m.target_port }}</td><td class="max-w-56 truncate font-mono text-xs">{{ m.url || m.public_address || "Web-only" }}</td>
-                <td><Badge :tone="!m.enabled ? 'danger' : m.online ? 'success' : 'warning'">{{ !m.enabled ? "停用" : m.online ? "在线" : "离线" }}</Badge></td>
-                <td class="space-x-1 p-3 text-right"><Button size="sm" variant="outline" @click="toggleMapping(m)">{{ m.enabled ? "停用" : "启用" }}</Button><Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button></td>
+                <td>
+                  <div class="flex items-center gap-2">
+                    <Switch :model-value="m.enabled" :label="`${m.enabled ? '停用' : '启用'} ${m.name}`" @update:model-value="toggleMapping(m)" />
+                    <span class="text-xs text-neutral-500">{{ !m.enabled ? "已停用" : m.online ? "在线" : "离线" }}</span>
+                  </div>
+                </td>
+                <td class="space-x-1 p-3 text-right"><Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button></td>
               </tr>
             </tbody>
           </table>
@@ -559,66 +580,229 @@ onMounted(loadTab)
 
       <template v-if="tab === 'certs'">
         <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-base font-semibold">根域证书</h2>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold">根域证书</h2>
+              <p class="mt-1 text-xs leading-5 text-neutral-500">“热加载”会重新读取配置文件与上传证书并原子替换，无需重启；加载失败保留旧证书。上传证书优先于配置文件证书，证书 SAN 必须包含根域名，私钥加密保存在数据库。</p>
+            </div>
             <Button size="sm" variant="outline" @click="reloadCerts">重新加载</Button>
           </div>
-          <p class="mt-1 text-xs text-neutral-500">“热加载”指重新读取配置文件与上传证书并原子替换，无需重启；加载失败会保留旧证书。上传证书优先于配置文件证书，证书 SAN 必须包含根域名，私钥加密保存在数据库。</p>
-          <div class="mt-3 grid gap-3 lg:grid-cols-2">
-            <div class="rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
-              <h3 class="text-xs font-medium text-neutral-500">当前生效</h3>
-              <ul class="mt-2 space-y-1 text-sm"><li v-for="c in activeCerts" :key="c.subject" class="flex justify-between gap-2"><span class="truncate">{{ c.dns_names?.join(", ") || c.subject }}</span><span class="shrink-0 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></li><li v-if="!activeCerts.length" class="text-neutral-500">未加载证书。</li></ul>
+
+          <div class="mt-4 grid gap-3 lg:grid-cols-2">
+            <div class="rounded-xl border border-neutral-200 bg-neutral-50/60 p-4 dark:border-neutral-800 dark:bg-neutral-950/40">
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-neutral-500">当前生效</h3>
+              <ul class="mt-3 space-y-2 text-sm">
+                <li v-for="c in activeCerts" :key="c.subject" class="flex items-start justify-between gap-3">
+                  <span class="min-w-0 break-all">{{ c.dns_names?.join(", ") || c.subject }}</span>
+                  <span class="shrink-0 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span>
+                </li>
+                <li v-if="!activeCerts.length" class="text-neutral-500">未加载证书。</li>
+              </ul>
             </div>
-            <div class="rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
-              <h3 class="text-xs font-medium text-neutral-500">上传的证书</h3>
-              <ul class="mt-2 space-y-1 text-sm"><li v-for="c in uploadedCerts" :key="c.id" class="flex items-center justify-between gap-2"><span class="truncate">{{ c.name }}<span class="ml-1 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></span><Button size="sm" variant="destructive" @click="deleteCert(c.id)">删除</Button></li><li v-if="!uploadedCerts.length" class="text-neutral-500">尚未上传。</li></ul>
+            <div class="rounded-xl border border-neutral-200 bg-neutral-50/60 p-4 dark:border-neutral-800 dark:bg-neutral-950/40">
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-neutral-500">上传的证书</h3>
+              <ul class="mt-3 space-y-2 text-sm">
+                <li v-for="c in uploadedCerts" :key="c.id" class="flex items-center justify-between gap-3">
+                  <span class="min-w-0 truncate">{{ c.name }}<span class="ml-1 text-xs text-neutral-500">{{ new Date(c.not_after).toLocaleDateString() }}</span></span>
+                  <Button size="sm" variant="destructive" @click="deleteCert(c.id)">删除</Button>
+                </li>
+                <li v-if="!uploadedCerts.length" class="text-neutral-500">尚未上传。</li>
+              </ul>
             </div>
           </div>
-          <form class="mt-4 grid gap-2 lg:grid-cols-2" @submit.prevent="uploadCert">
-            <div class="space-y-1"><Label>名称（同名覆盖）</Label><Input v-model="certForm.name" required placeholder="root-2027" /></div>
-            <div class="space-y-1"><Label>证书 PEM</Label><textarea v-model="certForm.cert" rows="4" required class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN CERTIFICATE-----" /></div>
-            <div class="space-y-1 lg:col-span-2"><Label>私钥 PEM</Label><textarea v-model="certForm.key" rows="4" required class="w-full rounded-md border border-neutral-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN PRIVATE KEY-----" /></div>
-            <div class="lg:col-span-2"><Button type="submit" :disabled="busy">上传并热加载</Button></div>
-          </form>
+
+          <div class="mt-5 border-t border-neutral-200 pt-5 dark:border-neutral-800">
+            <h3 class="text-base font-semibold">上传 / 替换证书</h3>
+            <p class="mt-1 text-xs text-neutral-500">同名证书会覆盖更新；请粘贴完整 PEM 内容。</p>
+            <form class="mt-4 grid gap-4 lg:grid-cols-2" @submit.prevent="uploadCert">
+              <div class="space-y-1.5 lg:col-span-2">
+                <Label>名称（同名覆盖）</Label>
+                <Input v-model="certForm.name" required placeholder="root-2027" />
+              </div>
+              <div class="space-y-1.5">
+                <Label>证书 PEM</Label>
+                <textarea v-model="certForm.cert" rows="9" required class="min-h-44 w-full rounded-md border border-neutral-300 bg-white p-2.5 font-mono text-xs outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN CERTIFICATE-----" />
+              </div>
+              <div class="space-y-1.5">
+                <Label>私钥 PEM</Label>
+                <textarea v-model="certForm.key" rows="9" required class="min-h-44 w-full rounded-md border border-neutral-300 bg-white p-2.5 font-mono text-xs outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-950" placeholder="-----BEGIN PRIVATE KEY-----" />
+              </div>
+              <div class="lg:col-span-2 flex justify-end">
+                <Button type="submit" :disabled="busy">上传并热加载</Button>
+              </div>
+            </form>
+          </div>
         </div>
       </template>
 
       <template v-if="tab === 'settings' && settings">
         <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-base font-semibold">系统设置</h2><Button size="sm" variant="outline" @click="createBackup">立即备份</Button></div>
-          <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
-          <div class="mt-2 max-h-[32rem] overflow-auto"><table class="w-full text-left text-xs"><thead class="text-neutral-500"><tr><th class="py-1">键</th><th>有效值</th><th>来源</th><th>期望</th><th></th></tr></thead><tbody><tr v-for="row in effectiveRows" :key="row.key" class="border-t border-neutral-100 dark:border-neutral-900"><td class="py-1 font-mono">{{ row.key }}</td><td class="max-w-56 break-all">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</td><td>{{ row.effective.source }}</td><td class="break-all text-neutral-500">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</td><td><Button size="sm" variant="ghost" @click="editSetting(row.key)">编辑</Button></td></tr></tbody></table></div>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold">系统设置</h2>
+              <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
+            </div>
+          </div>
+          <div class="mt-4 overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead class="text-xs text-neutral-500">
+                <tr class="border-b border-neutral-200 dark:border-neutral-800">
+                  <th class="py-2 pr-3 font-medium">键</th>
+                  <th class="py-2 pr-3 font-medium">有效值</th>
+                  <th class="py-2 pr-3 font-medium">期望值</th>
+                  <th class="py-2 pr-3 font-medium">来源</th>
+                  <th class="py-2 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in effectiveRows" :key="row.key" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
+                  <td class="py-2.5 pr-3 font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ row.key }}</td>
+                  <td class="max-w-60 break-all py-2.5 pr-3">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</td>
+                  <td class="max-w-60 break-all py-2.5 pr-3 text-neutral-500">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</td>
+                  <td class="py-2.5 pr-3"><Badge tone="neutral">{{ row.effective.source }}</Badge></td>
+                  <td class="py-2.5 text-right"><Button size="sm" variant="ghost" @click="editSetting(row.key)">编辑</Button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div class="rounded-xl border border-neutral-200 bg-white p-5 text-sm shadow-sm dark:border-neutral-800 dark:bg-neutral-900"><h2 class="text-base font-semibold">备份</h2><ul class="mt-2 space-y-1"><li v-for="b in backups" :key="b.name" class="flex justify-between gap-2"><span class="truncate font-mono text-xs">{{ b.name }}</span><span class="text-xs text-neutral-500">{{ formatBytes(b.size) }}</span></li><li v-if="!backups.length" class="text-neutral-500">暂无备份。</li></ul></div>
+
+        <div class="rounded-xl border border-neutral-200 bg-white p-5 text-sm shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold">数据库备份</h2>
+              <p class="mt-1 text-xs leading-5 text-neutral-500">生成与当前 SQLite 数据库一致的快照，保存在数据库同目录的 <code class="rounded bg-neutral-100 px-1 dark:bg-neutral-800">backups/</code> 下。建议在升级、迁移前手动备份。</p>
+            </div>
+            <Button size="sm" :disabled="busy" @click="createBackup">立即生成备份</Button>
+          </div>
+          <ul class="mt-4 divide-y divide-neutral-100 dark:divide-neutral-800">
+            <li v-for="b in backups" :key="b.name" class="flex flex-wrap items-center justify-between gap-3 py-2.5">
+              <div class="min-w-0">
+                <p class="truncate font-mono text-xs">{{ b.name }}</p>
+                <p class="mt-0.5 text-[11px] text-neutral-500">{{ b.created_at ? new Date(b.created_at).toLocaleString() : "时间未知" }}</p>
+              </div>
+              <div class="flex items-center gap-3">
+                <span class="text-xs text-neutral-500">{{ formatBytes(b.size) }}</span>
+                <a :href="`/api/admin/backups/${encodeURIComponent(b.name)}`" class="inline-flex h-8 items-center gap-1 rounded-lg border border-neutral-300 px-2.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800">
+                  <Download class="h-3.5 w-3.5" /> 下载
+                </a>
+              </div>
+            </li>
+            <li v-if="!backups.length" class="py-3 text-neutral-500">暂无备份。</li>
+          </ul>
+        </div>
       </template>
 
       <template v-if="tab === 'audit'">
         <div class="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
-          <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadAudit"><div class="space-y-1"><Label>操作者</Label><Input v-model="auditFilter.actor" placeholder="root" /></div><div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.update" /></div><Button type="submit" variant="outline">筛选</Button></form>
-          <div class="mt-3 max-h-[32rem] overflow-auto"><table class="w-full text-left text-xs"><thead class="text-neutral-500"><tr><th class="py-1">时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th></tr></thead><tbody><tr v-for="a in audit" :key="a.id" class="border-t border-neutral-100 dark:border-neutral-900"><td class="py-1">{{ new Date(a.at).toLocaleString() }}</td><td>{{ a.actor }}</td><td class="font-mono">{{ a.action }}</td><td>{{ a.target_type }}:{{ a.target_id }}</td><td><Badge :tone="a.outcome === 'success' ? 'success' : 'danger'">{{ a.outcome }}</Badge></td></tr></tbody></table></div>
+          <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadAudit(1)">
+            <div class="space-y-1"><Label>操作者</Label><Input v-model="auditFilter.actor" placeholder="root" /></div>
+            <div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.update" /></div>
+            <Button type="submit" variant="outline">筛选</Button>
+          </form>
+          <div class="mt-4 overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead class="text-xs text-neutral-500">
+                <tr class="border-b border-neutral-200 dark:border-neutral-800">
+                  <th class="py-2 pr-3 font-medium">时间</th>
+                  <th class="py-2 pr-3 font-medium">操作者</th>
+                  <th class="py-2 pr-3 font-medium">动作</th>
+                  <th class="py-2 pr-3 font-medium">目标</th>
+                  <th class="py-2 font-medium">结果</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="a in audit" :key="a.id" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
+                  <td class="py-2.5 pr-3 text-xs text-neutral-500">{{ new Date(a.at).toLocaleString() }}</td>
+                  <td class="py-2.5 pr-3">{{ a.actor }}</td>
+                  <td class="py-2.5 pr-3 font-mono text-xs">{{ a.action }}</td>
+                  <td class="py-2.5 pr-3 text-xs">{{ a.target_type }}:{{ a.target_id }}</td>
+                  <td class="py-2.5"><Badge :tone="a.outcome === 'success' ? 'success' : 'danger'">{{ a.outcome }}</Badge></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs text-neutral-500">共 {{ auditTotal }} 条 · 第 {{ auditPage }} / {{ auditPages }} 页</p>
+            <div class="flex items-center gap-2">
+              <Button size="sm" variant="outline" :disabled="auditPage <= 1" @click="loadAudit(auditPage - 1)">上一页</Button>
+              <Button size="sm" variant="outline" :disabled="auditPage >= auditPages" @click="loadAudit(auditPage + 1)">下一页</Button>
+            </div>
+          </div>
         </div>
       </template>
     </main>
 
     <!-- 用户编辑抽屉 -->
     <div v-if="editorUser" class="fixed inset-0 z-50 flex justify-end bg-black/40">
-      <div class="h-full w-full max-w-md overflow-y-auto border-l border-neutral-200 bg-white p-5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
-        <div class="flex items-center justify-between"><h2 class="text-base font-semibold">编辑 {{ editorUser.Username }}</h2><Button variant="ghost" size="sm" @click="editorUser = null">关闭</Button></div>
-        <div class="mt-3 space-y-3 text-sm">
-          <label class="flex items-center justify-between"><span>启用账户</span><input v-model="userForm.enabled" type="checkbox" class="h-4 w-4" /></label>
-          <div class="space-y-1"><Label>子域前缀</Label><Input v-model="userForm.prefix" placeholder="alice（HTTP 子域需等于或以此开头）" /></div>
-          <div class="space-y-1"><Label>HTTP 映射</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowHTTP" type="checkbox" /> 允许创建 HTTP 映射</label></div>
-          <div class="space-y-1"><Label>TCP / 公网 TCP</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowTCP" type="checkbox" /> 允许 TCP 映射与公网端口</label></div>
-          <div class="space-y-1"><Label>允许端口（逗号分隔）</Label><Input v-model="userForm.allowedPorts" placeholder="41000, 41001" /></div>
-          <div class="space-y-1"><Label>出站代理</Label><label class="flex items-center gap-2 text-xs"><input v-model="userForm.allowEgress" type="checkbox" /> 允许 ssh -D</label></div>
-          <div class="grid grid-cols-2 gap-2">
-            <div class="space-y-1"><Label>最大连接</Label><Input v-model.number="userForm.maxConnections" type="number" min="1" placeholder="默认" /></div>
-            <div class="space-y-1"><Label>最大映射</Label><Input v-model.number="userForm.maxMappings" type="number" min="1" placeholder="默认" /></div>
+      <div class="h-full w-full max-w-lg overflow-y-auto border-l border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-neutral-200 bg-white/95 px-6 py-4 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95">
+          <div class="min-w-0">
+            <h2 class="truncate text-base font-semibold">编辑用户</h2>
+            <p class="mt-0.5 truncate text-xs text-neutral-500">{{ editorUser.Username }} · {{ editorUser.Role === "admin" ? "管理员" : "用户" }}</p>
           </div>
-          <div class="space-y-1"><Label>连接时长</Label><div class="flex gap-2"><Input v-model.number="userForm.durationValue" type="number" min="0" class="flex-1" /><select v-model="userForm.durationUnit" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"><option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option></select></div></div>
-          <div class="space-y-1"><Label>账户有效期</Label><input v-model="userForm.expiry" type="date" class="h-9 w-full rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900" /><p class="text-xs text-neutral-500">当天 23:59 到期；留空表示不限。</p></div>
-          <div class="space-y-1"><Label>重置密码（留空不改）</Label><Input v-model="userForm.password" type="password" autocomplete="new-password" /></div>
-          <div class="flex flex-wrap gap-2 pt-2"><Button :disabled="busy" @click="saveUser">保存</Button><Button variant="outline" @click="resetUserQuotas">恢复默认配额</Button><Button variant="outline" @click="resetTOTP(editorUser!)">重置 TOTP</Button></div>
+          <Button variant="ghost" size="sm" @click="editorUser = null">关闭</Button>
+        </div>
+
+        <div class="space-y-4 p-6 text-sm">
+          <section class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-neutral-500">账户</h3>
+            <div class="mt-3 flex items-center justify-between gap-4">
+              <div>
+                <p class="font-medium">启用账户</p>
+                <p class="mt-0.5 text-xs text-neutral-500">停用会断开现有连接，并阻止新的 SSH/Web 登录。</p>
+              </div>
+              <Switch v-model="userForm.enabled" label="启用账户" />
+            </div>
+            <div class="mt-4 grid gap-3 sm:grid-cols-2">
+              <div class="space-y-1.5"><Label>子域前缀</Label><Input v-model="userForm.prefix" placeholder="alice" /><p class="text-[11px] text-neutral-500">HTTP 子域需等于前缀或以“前缀-”开头。</p></div>
+              <div class="space-y-1.5"><Label>账户有效期</Label><input v-model="userForm.expiry" type="date" class="h-9 w-full rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900" /><p class="text-[11px] text-neutral-500">留空表示不限，当天 23:59 到期。</p></div>
+            </div>
+            <div class="mt-3 space-y-1.5"><Label>重置密码（留空不改）</Label><Input v-model="userForm.password" type="password" autocomplete="new-password" /></div>
+          </section>
+
+          <section class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-neutral-500">访问权限</h3>
+            <div class="mt-3 grid gap-2 sm:grid-cols-2">
+              <div class="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+                <span><span class="block font-medium">HTTP 映射</span><span class="block text-xs text-neutral-500">允许创建 HTTP 端口映射</span></span>
+                <Switch v-model="userForm.allowHTTP" label="允许 HTTP 映射" />
+              </div>
+              <div class="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+                <span><span class="block font-medium">TCP 映射</span><span class="block text-xs text-neutral-500">允许 TCP 与公网端口</span></span>
+                <Switch v-model="userForm.allowTCP" label="允许 TCP 映射" />
+              </div>
+              <div class="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800 sm:col-span-2">
+                <span><span class="block font-medium">出站代理</span><span class="block text-xs text-neutral-500">允许 ssh -D 动态转发</span></span>
+                <Switch v-model="userForm.allowEgress" label="允许出站代理" />
+              </div>
+            </div>
+            <div class="mt-3 space-y-1.5"><Label>允许端口（逗号分隔）</Label><Input v-model="userForm.allowedPorts" placeholder="41000, 41001" /><p class="text-[11px] text-neutral-500">留空表示不限制固定端口。</p></div>
+          </section>
+
+          <section class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-neutral-500">配额与连接</h3>
+            <div class="mt-3 grid gap-3 sm:grid-cols-2">
+              <div class="space-y-1.5"><Label>最大连接</Label><Input v-model.number="userForm.maxConnections" type="number" min="1" placeholder="默认" /></div>
+              <div class="space-y-1.5"><Label>最大映射</Label><Input v-model.number="userForm.maxMappings" type="number" min="1" placeholder="默认" /></div>
+              <div class="space-y-1.5 sm:col-span-2">
+                <Label>连接时长</Label>
+                <div class="flex gap-2">
+                  <Input v-model.number="userForm.durationValue" type="number" min="0" class="flex-1" />
+                  <select v-model="userForm.durationUnit" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
+                    <option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option>
+                  </select>
+                </div>
+                <p class="text-[11px] text-neutral-500">新建立连接时使用；填 0 表示继承全局默认。</p>
+              </div>
+            </div>
+          </section>
+
+          <div class="flex flex-wrap gap-2 pt-1">
+            <Button :disabled="busy" @click="saveUser">保存</Button>
+            <Button variant="outline" @click="resetUserQuotas">恢复默认配额</Button>
+            <Button variant="outline" @click="resetTOTP(editorUser!)">重置 TOTP</Button>
+          </div>
         </div>
       </div>
     </div>

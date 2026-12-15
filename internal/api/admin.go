@@ -516,6 +516,16 @@ func (h *handler) adminBackups(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"backups": out})
 }
 
+func (h *handler) adminDownloadBackup(w http.ResponseWriter, r *http.Request, _ model.WebSession, _ model.User) {
+	name := r.PathValue("name")
+	if name == "" || name != filepath.Base(name) || !strings.HasSuffix(name, ".db") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeFile(w, r, filepath.Join(h.backupDir(), name))
+}
+
 func (h *handler) adminCreateBackup(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
 	dir := h.backupDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
