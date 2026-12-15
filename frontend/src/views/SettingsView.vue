@@ -219,7 +219,7 @@ onMounted(async () => {
         :key="item.id"
         type="button"
         class="shrink-0 rounded-md px-3 py-1.5"
-        :class="tab === item.id ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
+        :class="tab === item.id ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 dark:bg-blue-500' : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'"
         @click="tab = item.id as SettingsTab"
       >
         {{ item.label }}
