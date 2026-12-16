@@ -570,21 +570,24 @@ onMounted(loadTab)
         </div>
         <div class="hidden overflow-x-auto rounded-2xl border border-neutral-200 bg-white md:block dark:border-neutral-800 dark:bg-neutral-900">
           <table class="w-full min-w-[760px] text-left text-sm">
-            <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">用户</th><th>前缀</th><th>状态</th><th>权限</th><th>映射</th><th>有效期</th><th class="pr-3 text-right">操作</th></tr></thead>
+            <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">用户</th><th>前缀</th><th>权限</th><th>映射</th><th>有效期</th><th>状态</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
               <tr v-for="u in users" :key="u.Username" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
                 <td class="p-3 font-medium">{{ u.Username }}</td>
                 <td class="font-mono text-xs">{{ u.SubdomainPrefix || "-" }}</td>
-                <td>
-                  <Switch
-                    :model-value="u.Enabled ?? true"
-                    :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`"
-                    @update:model-value="toggleUser(u)"
-                  />
-                </td>
                 <td class="text-xs">HTTP {{ u.allow_http_effective ? "✓" : "✕" }} · TCP {{ u.allow_tcp_effective ? "✓" : "✕" }}</td>
                 <td>{{ u.mapping_count }}</td>
                 <td class="text-xs">{{ u.CreatedAt && u.Expiry ? new Date(new Date(u.CreatedAt).getTime() + Number(u.Expiry) / 1e6).toLocaleDateString() : "不限" }}</td>
+                <td>
+                  <div class="flex items-center gap-2">
+                    <span class="whitespace-nowrap text-xs text-neutral-500">{{ (u.Enabled ?? true) ? "启用" : "停用" }}</span>
+                    <Switch
+                      :model-value="u.Enabled ?? true"
+                      :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`"
+                      @update:model-value="toggleUser(u)"
+                    />
+                  </div>
+                </td>
                 <td class="space-x-1 p-3 text-right">
                   <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
                   <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
@@ -600,15 +603,20 @@ onMounted(loadTab)
                 <p class="truncate font-medium">{{ u.Username }}</p>
                 <p class="mt-0.5 text-xs text-neutral-500">{{ u.SubdomainPrefix ? `子域前缀 ${u.SubdomainPrefix}` : "未设置子域前缀" }}</p>
               </div>
-              <Switch :model-value="u.Enabled ?? true" :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`" @update:model-value="toggleUser(u)" />
             </div>
             <div class="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-neutral-50 p-3 text-xs dark:bg-neutral-950/50">
               <div><p class="text-neutral-500">权限</p><p class="mt-1">HTTP {{ u.allow_http_effective ? "✓" : "✕" }} · TCP {{ u.allow_tcp_effective ? "✓" : "✕" }}</p></div>
               <div><p class="text-neutral-500">映射 / 有效期</p><p class="mt-1">{{ u.mapping_count }} 个 · {{ u.CreatedAt && u.Expiry ? new Date(new Date(u.CreatedAt).getTime() + Number(u.Expiry) / 1e6).toLocaleDateString() : "不限" }}</p></div>
             </div>
-            <div class="mt-3 flex justify-end gap-2">
-              <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
-              <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
+            <div class="mt-3 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="whitespace-nowrap text-xs text-neutral-500">{{ (u.Enabled ?? true) ? "启用" : "停用" }}</span>
+                <Switch :model-value="u.Enabled ?? true" :label="`${(u.Enabled ?? true) ? '停用' : '启用'} ${u.Username}`" @update:model-value="toggleUser(u)" />
+              </div>
+              <div class="flex gap-2">
+                <Button size="sm" variant="outline" @click="openUserEditor(u)">编辑</Button>
+                <Button size="sm" variant="destructive" @click="deleteUser(u)">删除</Button>
+              </div>
             </div>
           </div>
         </div>

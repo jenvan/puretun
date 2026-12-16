@@ -397,15 +397,29 @@ onMounted(load)
       </div>
       <Card class="divide-y divide-neutral-200 p-0 dark:divide-neutral-800">
         <article v-for="m in group.items" :key="m.id" class="relative p-3 sm:p-4">
-          <input
-            type="checkbox"
-            class="absolute right-3 top-3 z-10 h-4 w-4 sm:right-4 sm:top-4"
-            :checked="isSelected(m.id)"
-            :aria-label="`选择 ${m.name}`"
-            @change="toggleSelect(m.id)"
-          />
+          <div class="absolute right-3 top-3 z-10 flex items-center gap-2 sm:right-4 sm:top-4">
+            <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="m.enabled"
+              :aria-label="m.enabled ? `停用 ${m.name}` : `启用 ${m.name}`"
+              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
+              :class="m.enabled ? 'bg-blue-600' : 'bg-neutral-300 dark:bg-neutral-700'"
+              @click="toggle(m)"
+            >
+              <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
+            </button>
+            <input
+              type="checkbox"
+              class="h-4 w-4"
+              :checked="isSelected(m.id)"
+              :aria-label="`选择 ${m.name}`"
+              @change="toggleSelect(m.id)"
+            />
+          </div>
 
-          <div class="min-w-0 pr-8">
+          <div class="min-w-0 pr-28">
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span class="font-medium">{{ m.name }}</span>
               <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
@@ -420,18 +434,6 @@ onMounted(load)
 
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <span class="text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="m.enabled"
-                :aria-label="m.enabled ? `停用 ${m.name}` : `启用 ${m.name}`"
-                class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors"
-                :class="m.enabled ? 'bg-blue-600' : 'bg-neutral-300 dark:bg-neutral-700'"
-                @click="toggle(m)"
-              >
-                <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
-              </button>
               <a
                 v-if="m.online && openHref(m)"
                 :href="openHref(m)"
