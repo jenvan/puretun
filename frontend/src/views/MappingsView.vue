@@ -395,64 +395,60 @@ onMounted(load)
         </label>
       </div>
       <section class="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white shadow-sm dark:divide-neutral-800 dark:border-neutral-800 dark:bg-neutral-900">
-        <article v-for="m in group.items" :key="m.id" class="relative p-2.5 sm:p-4">
-          <div class="absolute right-3 top-3 z-10 flex items-center gap-2 sm:right-4 sm:top-4">
-            <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
-            <button
-              type="button"
-              role="switch"
-              :aria-checked="m.enabled"
-              :aria-label="m.enabled ? `停用 ${m.name}` : `启用 ${m.name}`"
-              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
-              :class="m.enabled ? 'bg-blue-600' : 'bg-neutral-300 dark:bg-neutral-700'"
-              @click="toggle(m)"
-            >
-              <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
-            </button>
-            <input
-              type="checkbox"
-              class="h-4 w-4"
-              :checked="isSelected(m.id)"
-              :aria-label="`选择 ${m.name}`"
-              @change="toggleSelect(m.id)"
-            />
-          </div>
-
-          <div class="min-w-0 pr-28">
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span class="font-medium">{{ m.name }}</span>
+        <article v-for="m in group.items" :key="m.id" class="p-2.5 sm:p-4">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="text-[15px] font-medium">{{ m.name }}</span>
               <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
-              <Badge v-if="m.protocol === 'http' && m.anonymous" tone="warning">匿名可访问</Badge>
-              <Badge v-if="m.protocol !== 'http' && m.protocol !== 'tcp'" tone="neutral">仅 Web</Badge>
-            </div>
-            <p class="mt-0.5 text-xs text-neutral-500">
-              目标 {{ m.target_host || "未声明" }}:{{ m.target_port || "-" }} · ↓{{ formatBytes(m.bytes_in) }} ↑{{ formatBytes(m.bytes_out) }}
-            </p>
-            <div class="mt-0.5 flex items-center justify-between gap-2">
-              <p class="min-w-0 truncate font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
-              <template v-if="m.protocol !== 'tcp'">
-                <a
-                  v-if="m.online && openHref(m)"
-                  :href="openHref(m)"
-                  target="_blank"
-                  rel="noopener"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-blue-400 dark:hover:bg-blue-950/40"
-                  title="在线，在新标签页打开"
-                >
-                  <ExternalLink class="h-3.5 w-3.5" />打开
-                </a>
-                <span v-else class="inline-flex shrink-0 items-center gap-1 text-[11px] text-neutral-400 dark:text-neutral-500">
-                  <span class="h-1.5 w-1.5 rounded-full bg-neutral-300 dark:bg-neutral-600" />离线
-                </span>
-              </template>
-              <span v-else class="inline-flex shrink-0 items-center gap-1 text-[11px]" :class="m.online ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400 dark:text-neutral-500'">
+              <span class="inline-flex items-center gap-1 text-[11px]" :class="m.online ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400 dark:text-neutral-500'">
                 <span class="h-1.5 w-1.5 rounded-full" :class="m.online ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'" />
                 {{ m.online ? "在线" : "离线" }}
               </span>
+              <Badge v-if="m.protocol === 'http' && m.anonymous" tone="warning">匿名</Badge>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="m.enabled"
+                :aria-label="m.enabled ? `停用 ${m.name}` : `启用 ${m.name}`"
+                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
+                :class="m.enabled ? 'bg-blue-600' : 'bg-neutral-300 dark:bg-neutral-700'"
+                @click="toggle(m)"
+              >
+                <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform" :class="m.enabled ? 'translate-x-4' : 'translate-x-0.5'" />
+              </button>
+              <input
+                type="checkbox"
+                class="h-4 w-4"
+                :checked="isSelected(m.id)"
+                :aria-label="`选择 ${m.name}`"
+                @change="toggleSelect(m.id)"
+              />
             </div>
           </div>
 
-          <div class="mt-2 flex flex-wrap items-center justify-end gap-2">
+          <div class="mt-2 space-y-1.5">
+            <p class="text-xs leading-6 text-neutral-500">
+              目标 {{ m.target_host || "未声明" }}:{{ m.target_port || "-" }} · ↓{{ formatBytes(m.bytes_in) }} ↑{{ formatBytes(m.bytes_out) }}
+            </p>
+            <div class="flex items-center justify-between gap-2">
+              <p class="min-w-0 truncate font-mono text-xs leading-6 text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
+              <a
+                v-if="m.protocol !== 'tcp' && m.online && openHref(m)"
+                :href="openHref(m)"
+                target="_blank"
+                rel="noopener"
+                class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                title="在线，在新标签页打开"
+              >
+                <ExternalLink class="h-3.5 w-3.5" />打开
+              </a>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
             <div class="-mr-2 flex items-center gap-1">
               <button
                 type="button"
