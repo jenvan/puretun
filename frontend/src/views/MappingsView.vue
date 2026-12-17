@@ -6,7 +6,6 @@ import { state } from "@/lib/session"
 import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
-import Card from "@/components/ui/Card.vue"
 import Alert from "@/components/ui/Alert.vue"
 import Badge from "@/components/ui/Badge.vue"
 
@@ -395,8 +394,8 @@ onMounted(load)
           选择本组
         </label>
       </div>
-      <Card class="divide-y divide-neutral-200 p-0 dark:divide-neutral-800">
-        <article v-for="m in group.items" :key="m.id" class="relative p-3 sm:p-4">
+      <section class="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white shadow-sm dark:divide-neutral-800 dark:border-neutral-800 dark:bg-neutral-900">
+        <article v-for="m in group.items" :key="m.id" class="relative p-2.5 sm:p-4">
           <div class="absolute right-3 top-3 z-10 flex items-center gap-2 sm:right-4 sm:top-4">
             <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
             <button
@@ -475,7 +474,7 @@ onMounted(load)
             </div>
           </div>
         </article>
-      </Card>
+      </section>
     </section>
 
     <div v-if="selected.size" class="fixed inset-x-0 bottom-16 z-40 mx-auto max-w-3xl px-3 sm:bottom-5">
