@@ -30,3 +30,6 @@ frontend/node_modules/
 frontend/dist/
 .pnpm-store/
 .gocache/
+
+# 数据库备份/恢复快照（运行时生成，不应入库）
+/backups/

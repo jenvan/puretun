@@ -429,34 +429,31 @@ onMounted(load)
             <p class="mt-0.5 text-xs text-neutral-500">
               目标 {{ m.target_host || "未声明" }}:{{ m.target_port || "-" }} · ↓{{ formatBytes(m.bytes_in) }} ↑{{ formatBytes(m.bytes_out) }}
             </p>
-            <p class="mt-0.5 truncate font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
+            <div class="mt-0.5 flex items-center justify-between gap-2">
+              <p class="min-w-0 truncate font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ accessText(m) }}</p>
+              <template v-if="m.protocol !== 'tcp'">
+                <a
+                  v-if="m.online && openHref(m)"
+                  :href="openHref(m)"
+                  target="_blank"
+                  rel="noopener"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                  title="在线，在新标签页打开"
+                >
+                  <ExternalLink class="h-3.5 w-3.5" />打开
+                </a>
+                <span v-else class="inline-flex shrink-0 items-center gap-1 text-[11px] text-neutral-400 dark:text-neutral-500">
+                  <span class="h-1.5 w-1.5 rounded-full bg-neutral-300 dark:bg-neutral-600" />离线
+                </span>
+              </template>
+              <span v-else class="inline-flex shrink-0 items-center gap-1 text-[11px]" :class="m.online ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400 dark:text-neutral-500'">
+                <span class="h-1.5 w-1.5 rounded-full" :class="m.online ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'" />
+                {{ m.online ? "在线" : "离线" }}
+              </span>
+            </div>
           </div>
 
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <a
-                v-if="m.online && openHref(m)"
-                :href="openHref(m)"
-                target="_blank"
-                rel="noopener"
-                class="ml-1 flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                title="在线，在新标签页打开"
-              >
-                <ExternalLink class="h-3.5 w-3.5" />
-                在线
-              </a>
-              <button
-                v-else
-                type="button"
-                disabled
-                class="ml-1 flex cursor-not-allowed items-center gap-1 rounded px-1.5 py-1 text-[11px] text-neutral-400 dark:text-neutral-600"
-                title="离线，不可打开"
-              >
-                <ExternalLink class="h-3.5 w-3.5" />
-                离线
-              </button>
-            </div>
-
+          <div class="mt-2 flex flex-wrap items-center justify-end gap-2">
             <div class="-mr-2 flex items-center gap-1">
               <button
                 type="button"
