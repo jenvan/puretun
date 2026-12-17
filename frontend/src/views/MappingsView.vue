@@ -7,7 +7,6 @@ import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
 import Alert from "@/components/ui/Alert.vue"
-import Badge from "@/components/ui/Badge.vue"
 
 const mappings = ref<MappingCard[]>([])
 const loading = ref(false)
@@ -402,9 +401,8 @@ onMounted(load)
               <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
               <span class="inline-flex items-center gap-1 text-[11px]" :class="m.online ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400 dark:text-neutral-500'">
                 <span class="h-1.5 w-1.5 rounded-full" :class="m.online ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'" />
-                {{ m.online ? "在线" : "离线" }}
+                {{ m.online ? "在线" : "离线" }}<span v-if="m.protocol === 'http' && m.anonymous" class="font-normal opacity-60">（匿名）</span>
               </span>
-              <Badge v-if="m.protocol === 'http' && m.anonymous" tone="warning">匿名</Badge>
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
