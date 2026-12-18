@@ -108,7 +108,7 @@ const groups = computed(() => {
   }
   return [...map.entries()].map(([name, items]) => ({
     name,
-    items: items.sort((a, b) => Number(b.enabled && b.online) - Number(a.enabled && a.online) || a.name.localeCompare(b.name)),
+    items: items.sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.id.localeCompare(b.id)),
   }))
 })
 
@@ -527,19 +527,11 @@ onMounted(load)
                 </option>
               </select>
             </div>
-            <div class="space-y-1.5">
-              <Label>目标主机</Label>
-              <Input v-model="form.targetHost" placeholder="localhost" />
-            </div>
-            <div class="space-y-1.5">
-              <Label>目标端口</Label>
-              <Input v-model.number="form.targetPort" type="number" min="0" max="65535" />
-            </div>
             <div v-if="form.protocol === 'http'" class="space-y-1.5">
               <Label>子域（留空自动生成）</Label>
               <Input v-model="form.subdomain" placeholder="alice" />
             </div>
-            <div v-else-if="form.protocol === 'tcp'" class="space-y-1.5 md:col-span-2">
+            <div v-else-if="form.protocol === 'tcp'" class="space-y-1.5">
               <Label>公网 TCP 端口（留空自动分配）</Label>
               <Input
                 v-model.number="form.tcpPort"
@@ -547,7 +539,7 @@ onMounted(load)
                 min="1"
                 max="65535"
                 :disabled="!allowTCP || !allowedPorts.length"
-                :placeholder="allowedPorts.length ? '留空随机，或填写允许的固定端口' : '无固定端口权限，将自动分配'"
+                :placeholder="allowedPorts.length ? '留空随机或填写固定端口' : '无固定端口权限，将自动分配'"
                 :list="allowedPorts.length ? 'allowed-tcp-ports' : undefined"
               />
               <datalist v-if="allowedPorts.length" id="allowed-tcp-ports">
@@ -556,6 +548,15 @@ onMounted(load)
               <p class="text-xs text-neutral-500">
                 {{ allowedPorts.length ? `可指定端口：${allowedPorts.join("、")}` : "留空时使用端口池随机分配；没有固定端口权限时不能填写数字。" }}
               </p>
+            </div>
+            <div v-else class="hidden md:block" aria-hidden="true" />
+            <div class="space-y-1.5">
+              <Label>目标主机</Label>
+              <Input v-model="form.targetHost" placeholder="localhost" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>目标端口</Label>
+              <Input v-model.number="form.targetPort" type="number" min="0" max="65535" />
             </div>
           </div>
           <p v-if="recommendation" class="text-xs text-neutral-500">{{ recommendation }}</p>
