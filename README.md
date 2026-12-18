@@ -43,6 +43,22 @@ ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 
 `tunnel.example.com` 是示例域名。部署时将 `domain.root` 改为自己的域名，并设置根域和通配子域的 DNS。未注册、被禁用或过期的用户无法建立隧道。HTTP 映射默认仅所有者可访问：浏览器访问子域会跳转根域登录/授权，通过后写入 host-only 网关会话；需要在映射页显式开启「允许匿名」才会放行未登录访问。同一用户可在配额内保持多条 SSH 连接，单条连接可挂多个 `-R`；协议、固定公网端口或声明目标变化后需重新执行命令，`mapping update` 或映射页会给出提示。
 
+## Docker 生产部署
+
+仓库根目录提供直接使用已构建镜像的 [compose.prod.yaml](compose.prod.yaml)：
+
+```bash
+cp .env.example .env   # 至少填写 APP_SECRET_KEY、PURETUN_DOMAIN_ROOT
+docker login crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com
+docker compose -f compose.prod.yaml up -d
+docker compose -f compose.prod.yaml logs puretun   # 查看首次初始化令牌
+```
+
+该配置使用 `crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest`，
+采用 host 网络直接监听 80/443/42222 以及 TCP 端口池，数据保存在 `puretun_data` 卷；
+宿主已有的 PureTun/systemd 服务需先停止以避免端口冲突。HTTPS 证书可在首次登录后通过
+管理后台“证书”上传并热加载。
+
 ## 配置与运维
 
 - 可管理业务配置按 SQLite > 进程环境变量 > `.env` > `config.yaml` > 内置模板 > 代码默认值合成。监听、SQLite 路径和 `APP_SECRET_KEY` 等基础设施配置不能写入 SQLite 覆盖。M10 新增 `tcp_pool.web_only_range`（Web-only 逻辑端口）与 `account_defaults.max_connections` / `max_mappings` / `allow_tcp` 配额默认值。

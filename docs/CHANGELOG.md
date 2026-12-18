@@ -9,6 +9,16 @@
 
 本文件记录所有涉及代码改动的需求变更与 bug 修复，采用日期标题和变更类型，说明动机、变更清单与影响面。文档及配置微调可豁免。
 
+## [2026-12-18] 映射表单说明与生产 Compose
+
+### 变更
+
+- 公网 TCP 端口输入框下方的说明移到底部统一说明，输入区更干净。
+- 新增根目录 `compose.prod.yaml`，直接拉取
+  `crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest`；
+  使用 host 网络监听 80/443/42222 与 TCP 端口池，数据卷 `/data`。
+- README/OPERATIONS 补充镜像部署与首次初始化流程。
+
 ## [2026-12-18] 映射顺序稳定与编辑表单重排
 
 ### 变更

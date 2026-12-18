@@ -242,6 +242,24 @@ docker compose exec puretun /puretun --socket /data/puretun.sock user list
 
 构建参数 `PURETUN_VERSION` / `PURETUN_BUILD_TIME` 写入版本信息。镜像构建需 Docker；本机无 Docker 时至少执行 `make release-check` 验证二进制。
 
-### 6.3 systemd
+### 6.3 使用已构建镜像直接部署
+
+仓库根目录的 `compose.prod.yaml` 直接使用发布镜像，不需要本地构建：
+
+```bash
+# 在工作目录准备 .env（APP_SECRET_KEY、PURETUN_DOMAIN_ROOT 等）
+docker login crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com
+docker compose -f compose.prod.yaml up -d
+docker compose -f compose.prod.yaml logs puretun  # 首次启动的一次性初始化令牌
+```
+
+容器使用 host 网络，直接监听 `:80`、`:443`、`:42222` 以及 TCP 端口池；`/data`
+保存 SQLite、host key、管理 socket 与备份，`/tmp` 为 tmpfs。已有 systemd/PureTun
+进程需先停止以免端口冲突。首次启动无证书时可通过 HTTP 登录并上传证书；上传后
+443 热加载生效。需要修改 TCP 池/其他业务配置时，在 `.env` 中设置对应
+`PURETUN_*` 变量后重新创建容器。
+
+### 6.4 systemd
 
 [systemd 单元](../deploy/puretun.service)在 `/var/lib/puretun` 运行，从 `/etc/puretun/puretun.env` 注入基础配置；`StateDirectory`/`RuntimeDirectory` 创建 0700 数据与 socket 目录。单元启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、`ProtectKernel*`、`RestrictSUIDSGID`、`LockPersonality` 与地址族限制，仅保留 `CAP_NET_BIND_SERVICE`。部署时保护密钥文件，只给服务账号数据目录和证书读取权限；升级时替换二进制并 `systemctl restart puretun`，数据与 host key 保留。
+

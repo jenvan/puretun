@@ -545,9 +545,6 @@ onMounted(load)
               <datalist v-if="allowedPorts.length" id="allowed-tcp-ports">
                 <option v-for="port in allowedPorts" :key="port" :value="port" />
               </datalist>
-              <p class="text-xs text-neutral-500">
-                {{ allowedPorts.length ? `可指定端口：${allowedPorts.join("、")}` : "留空时使用端口池随机分配；没有固定端口权限时不能填写数字。" }}
-              </p>
             </div>
             <div v-else class="hidden md:block" aria-hidden="true" />
             <div class="space-y-1.5">
@@ -569,6 +566,9 @@ onMounted(load)
             <input v-model="form.enabled" type="checkbox" />
             启用映射
           </label>
+          <p v-if="form.protocol === 'tcp'" class="text-xs text-neutral-500">
+            {{ allowedPorts.length ? `可指定端口：${allowedPorts.join("、")}；留空使用随机端口。` : "留空时使用端口池随机分配；没有固定端口权限时不能填写数字。" }}
+          </p>
           <p class="text-xs text-neutral-500">协议或公网端口变化会关闭在线绑定，需要重新执行客户端命令；声明目标只用于展示。SSH/VNC/RDP 默认仅 Web 入口。</p>
           <div class="flex justify-end gap-2 pt-2">
             <Button variant="outline" @click="editorOpen = false">取消</Button>

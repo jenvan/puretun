@@ -153,6 +153,7 @@ internal/
 .env.example                   # 环境配置键说明
 deploy/puretun.service         # systemd unit
 Dockerfile / compose.yaml      # 容器构建与部署
+compose.prod.yaml              # 直接使用发布镜像的生产部署
 docs/                          # PRD / TAD / CODING_PLAN / OPERATIONS / CHANGELOG
 scripts/release-check.sh       # 发布包检查（内嵌资源、gzip、PWA、单端口）
 tools/loadtest/                # 1000 并发隧道压测与资源采样
