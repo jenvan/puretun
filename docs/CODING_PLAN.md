@@ -173,7 +173,7 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 ### M18 增补：未配置域名响应
 
-状态：已完成。管理后台可配置 `web.unknown_host_status`（400–599，默认 404）与 `web.unknown_host_body`（纯文本，默认标准 404 文本）；环境变量 `PURETUN_WEB_UNKNOWN_HOST_*` 与后台设置均支持热更新。未配置为根域、根域别名或映射子域格式的 Host 返回该响应；上游 Caddy 需用 catch-all 将未知 Host 转发到 PureTun 才能生效。
+状态：已完成。管理后台可配置 `web.unknown_host_status`（400–599，默认 404）与 `web.unknown_host_body`（纯文本，默认标准 404 文本）；环境变量 `PURETUN_WEB_UNKNOWN_HOST_*` 与后台设置均支持热更新。未配置为根域/首页别名、非法子域或未匹配任何映射的域名/子域名返回该响应且禁止缓存；上游 Caddy 需用 catch-all 将未知 Host 转发到 PureTun 才能生效。
 
 ## 3. 验证与交付约定
 

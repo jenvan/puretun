@@ -18,11 +18,12 @@ const callbackPath = "/__puretun/callback"
 
 // PrivacyDeps 是私有 HTTP 网关的依赖。
 type PrivacyDeps struct {
-	Service *service.Service
-	Root    string
-	Secure  bool
-	Logger  *slog.Logger
-	Next    http.Handler
+	Service     *service.Service
+	Root        string
+	Secure      bool
+	Logger      *slog.Logger
+	Next        http.Handler
+	UnknownHost func() (int, string)
 }
 
 // Privacy 在映射子域上执行私有/匿名访问控制，再交给反向代理。
@@ -55,12 +56,12 @@ func (p *Privacy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := normalizeHost(r.Host)
 	label := strings.TrimSuffix(host, "."+p.deps.Root)
 	if label == "" || strings.Contains(label, ".") {
-		http.NotFound(w, r)
+		writeUnknownHost(w, r, p.deps.UnknownHost)
 		return
 	}
 	mapping, err := p.deps.Service.MappingBySubdomain(r.Context(), label)
 	if err != nil {
-		http.Error(w, "映射不存在", http.StatusNotFound)
+		writeUnknownHost(w, r, p.deps.UnknownHost)
 		return
 	}
 	if !mapping.Enabled {

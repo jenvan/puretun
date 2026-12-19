@@ -159,6 +159,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		})
 		privacy := hostgateway.NewPrivacy(hostgateway.PrivacyDeps{
 			Service: svc, Root: cfg.Domain.Root, Secure: cfg.Listen.HTTPS != "", Logger: logger, Next: router,
+			UnknownHost: svc.UnknownHostResponse,
 		})
 		rootHandler := hostgateway.New(cfg.Domain.Root, apiHandler, withManifestToken(webSrc, svc), privacy)
 		rootHandler.SetRootHosts(svc.HomepageHosts)

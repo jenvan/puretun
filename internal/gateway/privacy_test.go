@@ -87,6 +87,19 @@ func (h *privacyHarness) handler() *Privacy {
 	return NewPrivacy(PrivacyDeps{Service: h.svc, Root: "tunnel.test", Secure: false, Next: h.next})
 }
 
+func TestPrivacyUnknownMappingUsesConfiguredResponse(t *testing.T) {
+	h := newPrivacyHarness(t)
+	p := NewPrivacy(PrivacyDeps{
+		Service: h.svc, Root: "tunnel.test", Next: h.next,
+		UnknownHost: func() (int, string) { return http.StatusForbidden, "未配置该映射" },
+	})
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, request("other.tunnel.test", "/", nil))
+	if rec.Code != http.StatusForbidden || rec.Body.String() != "未配置该映射\n" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("未匹配映射子域未使用自定义响应: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+	}
+}
+
 func request(host, target string, cookie *http.Cookie) *http.Request {
 	r := httptest.NewRequest("GET", target, nil)
 	r.Host = host
