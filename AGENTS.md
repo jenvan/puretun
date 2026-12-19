@@ -6,7 +6,7 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现基线为 M0–M18（M16 RDP 首版范围收敛为启用 NLA 的 Windows 本地账号），包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、仅 SSH 本地转发及映射级访问公钥、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、备份上传恢复、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端、正式部署与 puretun.cn 官网首页）。
+当前实现基线为 M0–M18（M16 RDP 首版范围收敛为启用 NLA 的 Windows 本地账号），包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、仅 SSH 本地转发及映射级访问公钥、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、备份上传恢复、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端、正式部署与可配置域名官网首页）。
 
 M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域账号、RDP 剪贴板与其他版本不在首版范围，需求与架构以第 3 节文档为准。M17 增加用户 HTTP 授权、子域前缀与后台上传证书；M18 增加 TCP 映射 SSH 本地转发与映射级访问公钥。以下速览描述当前实现。
 
@@ -126,9 +126,9 @@ frontend/                      # Vue 3 + TypeScript + Vite + Tailwind 源码与�
 ├── src/components/BrandLogo.vue # 闪电 Logo（页面顶部/登录/初始化/PWA 图标）
 ├── src/components/AuthLayout.vue # 登录/初始化品牌布局
 ├── src/lib/theme.ts           # 明暗主题（localStorage + 系统默认）
-├── src/lib/marketing.ts       # puretun.cn 官网首页域名判断
+├── src/lib/marketing.ts       # 官网首页域名判断与 /api/site 配置加载
 ├── src/views/RootView.vue     # 根路径按域名与登录状态选择首页
-├── src/views/LandingView.vue  # puretun.cn 未登录官网首页
+├── src/views/LandingView.vue  # 配置域名未登录官网首页
 ├── src/views/RdpView.vue      # IronRDP 页面，证书探测/确认与凭据
 ├── src/views/AdminView.vue    # 独立管理面板（用户/证书/连接）
 ├── src/views/SshView.vue      # ghostty-web 终端，按路由懒加载

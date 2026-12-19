@@ -12,13 +12,13 @@ const route = useRoute()
 const router = useRouter()
 const theme = ref(currentTheme())
 const signedIn = computed(() => !!state.me && !state.me.pending_totp)
-const marketingHost = isMarketingHost()
+const marketingHost = computed(() => isMarketingHost())
 const bare = computed(
   () =>
     route.meta.fullscreen === true ||
     route.meta.admin === true ||
     route.meta.bare === true ||
-    (marketingHost && route.name === "home" && !signedIn.value),
+    (marketingHost.value && route.name === "home" && !signedIn.value),
 )
 const isAdmin = computed(() => state.me?.role === "admin")
 const { canInstall, install } = usePwaInstall()
@@ -34,7 +34,7 @@ function switchTheme() {
 }
 async function signOut() {
   await logout()
-  await router.push(marketingHost ? { name: "home" } : { name: "login" })
+  await router.push(marketingHost.value ? { name: "home" } : { name: "login" })
 }
 
 const userNav = [

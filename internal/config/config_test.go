@@ -81,3 +81,26 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestHomepageHostsConfig(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{"PURETUN_WEB_HOMEPAGE_HOSTS": "Example.COM, www.example.com.,example.com, "}
+	l, err := Load(nil, dir, "", func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := l.Config.HomepageHostsList()
+	if len(got) != 2 || got[0] != "example.com" || got[1] != "www.example.com" || l.Sources["web.homepage_hosts"] != Env {
+		t.Fatalf("首页域名解析错误: %v source=%s", got, l.Sources["web.homepage_hosts"])
+	}
+	if def := Defaults().HomepageHostsList(); len(def) != 1 || def[0] != "puretun.cn" {
+		t.Fatalf("默认首页域名错误: %v", def)
+	}
+	for _, raw := range []string{"", "https://example.com", "*.example.com", "example.com:443", "bad host"} {
+		c := Defaults()
+		c.Web.HomepageHosts = raw
+		if err := c.Validate(); err == nil {
+			t.Fatalf("非法首页域名未被拒绝: %q", raw)
+		}
+	}
+}

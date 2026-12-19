@@ -161,6 +161,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			Service: svc, Root: cfg.Domain.Root, Secure: cfg.Listen.HTTPS != "", Logger: logger, Next: router,
 		})
 		rootHandler := hostgateway.New(cfg.Domain.Root, apiHandler, withManifestToken(webSrc, svc), privacy)
+		rootHandler.SetRootHosts(svc.HomepageHosts)
 		ln, err := net.Listen("tcp", cfg.Listen.SSH)
 		if err != nil {
 			return fmt.Errorf("启动 SSH: %w", err)

@@ -32,6 +32,7 @@ account_defaults:
   max_mappings: 20
   allow_tcp: true
 web:
+  homepage_hosts: puretun.cn
   session_ttl: 12h
   totp_session_ttl: 720h
   reauth_ttl: 5m

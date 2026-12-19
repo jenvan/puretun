@@ -58,6 +58,7 @@ func NewHandler(d Deps) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/auth/csrf", h.csrfHandler)
+	mux.HandleFunc("GET /api/site", h.siteInfo)
 	mux.HandleFunc("GET /api/setup/status", h.setupStatus)
 	mux.HandleFunc("POST /api/setup", h.setup)
 	mux.HandleFunc("POST /api/auth/login", h.login)

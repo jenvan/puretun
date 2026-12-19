@@ -87,6 +87,8 @@ func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 
 // WebConfig 控制 Web 登录会话与一次性初始化令牌的有效期。
 type WebConfig struct {
+	// HomepageHosts 是允许展示官网首页的精确域名列表，逗号分隔；默认为 puretun.cn。
+	HomepageHosts  string        `yaml:"homepage_hosts" managed:"true"`
 	SessionTTL     time.Duration `yaml:"session_ttl"`
 	TOTPSessionTTL time.Duration `yaml:"totp_session_ttl"`
 	ReauthTTL      time.Duration `yaml:"reauth_ttl"`
@@ -133,7 +135,8 @@ func Defaults() Config {
 		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
 		Web: WebConfig{
-			SessionTTL: 12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
+			HomepageHosts: "puretun.cn",
+			SessionTTL:    12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
 			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
 		},
 		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
@@ -213,6 +216,9 @@ func (c *Config) Validate() error {
 		c.Web.GatewayTTL <= 0 || c.Web.GatewayCodeTTL <= 0 {
 		return errors.New("config: web 的会话、再认证、初始化令牌与网关有效期必须大于零")
 	}
+	if _, err := normalizeHomepageHosts(c.Web.HomepageHosts); err != nil {
+		return err
+	}
 	if c.Retention.AuditDays < 1 || c.Retention.ConnectionDays < 1 || c.Retention.TrafficDays < 1 || c.Traffic.FlushInterval <= 0 {
 		return errors.New("config: retention 与 traffic.flush_interval 必须大于零")
 	}
@@ -250,6 +256,52 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// HomepageHostsList 返回规范化后的官网首页域名列表。
+func (c Config) HomepageHostsList() []string {
+	hosts, _ := normalizeHomepageHosts(c.Web.HomepageHosts)
+	return hosts
+}
+
+func normalizeHomepageHosts(raw string) ([]string, error) {
+	out := make([]string, 0, 4)
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(part)), ".")
+		if host == "" {
+			continue
+		}
+		if !validHomepageHost(host) {
+			return nil, errors.New("config: web.homepage_hosts 包含非法域名")
+		}
+		if _, exists := seen[host]; exists {
+			continue
+		}
+		seen[host] = struct{}{}
+		out = append(out, host)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("config: web.homepage_hosts 至少配置一个域名")
+	}
+	return out, nil
+}
+
+func validHomepageHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // HTTPModePorts 返回 listen.http 与 listen.https 解析出的端口集合（去掉 0）。

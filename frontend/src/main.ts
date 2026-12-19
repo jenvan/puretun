@@ -3,8 +3,14 @@ import App from "./App.vue"
 import router from "./router"
 import "./style.css"
 import "@/lib/pwa"
+import { loadMarketingConfig } from "@/lib/marketing"
 
-createApp(App).use(router).mount("#app")
+async function bootstrap() {
+  await loadMarketingConfig()
+  createApp(App).use(router).mount("#app")
+}
+
+void bootstrap()
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {

@@ -130,6 +130,7 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `account_defaults.max_connections` | `8` | 每用户并发 SSH 连接默认配额 |
 | `account_defaults.max_mappings` | `20` | 每用户映射数量默认配额 |
 | `account_defaults.allow_tcp` | `true` | 新用户是否允许原生公网 TCP 暴露 |
+| `web.homepage_hosts` | `puretun.cn` | 允许展示官网首页并作为根域别名处理的域名，逗号分隔；后台可热更 |
 | `web.session_ttl` | `12h` | 密码-only Web 登录会话有效期；到期需重新登录 |
 | `web.totp_session_ttl` | `720h` | 完成 TOTP 后的完整 Web 会话有效期（30 天） |
 | `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
@@ -252,7 +253,7 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 根域先处理后端路由，再解析静态资源及前端导航。SPA fallback 只接收 GET/HEAD 的合法前端 HTML 导航，限定前端路由范围。不存在的 JS/CSS/图片等资源返回 404，API 方法错误保留 405，不能返回 index.html。
 
-官网首页由前端按 `location.hostname` 精确判断 `puretun.cn`：未登录时根路径渲染内嵌的 `LandingView`，登录后仍显示控制台首页，其他域名未登录访问根路径仍走现有登录入口；后端不区分首页/控制台，介绍页与所有静态资源同样内嵌在当前前端构建中，不依赖外部托管资源。`RootView` 只在根路径按域名与登录状态选择两个视图，App 壳在未登录的官网首页隐藏用户导航。
+官网首页域名列表由 `web.homepage_hosts`（管理后台可热更）或 `PURETUN_WEB_HOMEPAGE_HOSTS`（逗号分隔，默认 `puretun.cn`）提供；`GET /api/site` 公开返回规范化域名列表，前端在启动及进入根路径时读取后按 `location.hostname` 判断。未登录时根路径渲染内嵌的 `LandingView`，登录后仍显示控制台首页，其他域名未登录访问根路径仍走现有登录入口；后端不区分首页/控制台，介绍页与所有静态资源同样内嵌在当前前端构建中，不依赖外部托管资源。`RootView` 只在根路径按域名与登录状态选择两个视图，App 壳在未登录的官网首页隐藏用户导航。配置的首页域名同时由网关作为根域别名受理（`domain.root` 始终可用），因此多域名部署无需额外副本。
 
 静态来源顺序为 `--web-dev[=URL]` > `--web-dir=DIR` > 进程工作目录 `web/` > embed。dev 无值使用 `http://127.0.0.1:5173`，有值使用指定 URL，代理页面和 HMR WebSocket。业务 `/ws` 始终由后端优先处理。选定来源承载整套前端，缺失文件返回错误，避免按文件混合不同构建。显式指定目录不可读或缺少入口则启动报错，工作目录 `web/` 存在时同样校验，目录不存在才使用 embed。代理不可达显示开发代理错误。`--web-dev` 本身即显式选择开发代理运行方式。生产部署入口关闭该参数，发布检查核验 compose、systemd 与启动示例，镜像及二进制运行无需 Vite。开发 HTTPS、cookie 和 HMR 联调步骤在 M11 验证并写入操作手册。
 
@@ -260,7 +261,7 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 M11 锁定以下 Web 接口约定：
 
-- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址，M18 增加 `/api/mappings/{id}/keys` 访问公钥列表/新增/撤销）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址，M18 增加 `/api/mappings/{id}/keys` 访问公钥列表/新增/撤销）、公开 `GET /api/site`（首页域名与站点元信息）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
 - Cookie：按实际请求协议选择名称与属性。TLS 请求（或带 `X-Forwarded-Proto: https` 的反代请求）使用 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax）；纯 HTTP 使用无前缀 `puretun_session`，避免浏览器丢弃 Secure cookie。CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。

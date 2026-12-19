@@ -57,3 +57,24 @@ func TestOriginAssociationOnAnySubdomain(t *testing.T) {
 		t.Fatalf("关联文件内容异常: %s", rec.Body.String())
 	}
 }
+
+func TestConfiguredRootHosts(t *testing.T) {
+	g := New("tunnel.test", tagHandler("api"), tagHandler("web"), tagHandler("tunnel"))
+	g.SetRootHosts(func() []string { return []string{"www.tunnel.test", "EXAMPLE.ORG."} })
+	for _, host := range []string{"www.tunnel.test", "example.org"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "web" {
+			t.Fatalf("配置的根域别名 %s 未进入根域 Web: %d %q", host, rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Host = "www.tunnel.test"
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "api" {
+		t.Fatalf("根域别名 API 路由异常: %d %q", rec.Code, rec.Body.String())
+	}
+}

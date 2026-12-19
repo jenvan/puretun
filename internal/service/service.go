@@ -252,7 +252,7 @@ func (s *Service) UpdateSetting(ctx context.Context, rev int64, key string, valu
 			return SettingsView{}, err
 		}
 	}
-	applyNow := s.started && st.Status == "applied" && (key == "session.default_duration" || key == "account_defaults.default_expiry")
+	applyNow := s.started && st.Status == "applied" && (key == "session.default_duration" || key == "account_defaults.default_expiry" || key == "web.homepage_hosts")
 	if err = s.store.Set(ctx, rev, key, store, applyNow); err != nil {
 		return SettingsView{}, err
 	}
@@ -270,6 +270,13 @@ func (s *Service) SettingsCached() (config.Config, error) {
 		return config.Config{}, errors.New("服务尚未完成启动")
 	}
 	return s.current.Config, nil
+}
+
+// HomepageHosts 返回允许显示官网首页并作为根域别名处理的域名列表。
+func (s *Service) HomepageHosts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.HomepageHostsList()
 }
 
 // DefaultSessionDuration 返回新连接使用的当前默认时长。
