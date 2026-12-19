@@ -23,11 +23,46 @@ import { currentTheme, toggleTheme } from "@/lib/theme"
 
 const theme = ref(currentTheme())
 const previousTitle = document.title
-const heroCommand = "ssh -R mp-web:0:localhost:3000 alice@puretun.cn"
+type HeroStep = { command: string; output: string }
+const heroSteps: HeroStep[] = [
+  { command: "ssh -R mp-web:0:localhost:3000 alice@puretun.cn", output: "HTTP tunnel: https://web.puretun.cn" },
+  { command: "ssh -R mp-db:0:localhost:3306 alice@puretun.cn", output: "TCP tunnel: puretun.cn:13306" },
+]
+const heroHistory = ref<HeroStep[]>([])
+const heroStep = ref(0)
 const heroTyped = ref("")
 const heroOutputVisible = ref(false)
+const mysqlVisible = ref(false)
 let typingTimer: number | undefined
 let outputTimer: number | undefined
+
+function typeHeroStep() {
+  const step = heroSteps[heroStep.value]
+  let index = 0
+  heroTyped.value = ""
+  typingTimer = window.setInterval(() => {
+    index += 1
+    heroTyped.value = step.command.slice(0, index)
+    if (index >= step.command.length) {
+      window.clearInterval(typingTimer)
+      typingTimer = undefined
+      heroOutputVisible.value = true
+      outputTimer = window.setTimeout(finishHeroStep, 600)
+    }
+  }, 20)
+}
+
+function finishHeroStep() {
+  if (heroStep.value < heroSteps.length - 1) {
+    heroHistory.value.push({ command: heroSteps[heroStep.value].command, output: heroSteps[heroStep.value].output })
+    heroStep.value += 1
+    heroTyped.value = ""
+    heroOutputVisible.value = false
+    typeHeroStep()
+    return
+  }
+  mysqlVisible.value = true
+}
 
 const features = [
   {
@@ -95,22 +130,14 @@ function switchTheme() {
 onMounted(() => {
   document.title = "PureTun · 零客户端 SSH 内网穿透"
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    heroTyped.value = heroCommand
+    heroHistory.value = heroSteps.slice(0, -1).map((step) => ({ ...step }))
+    heroStep.value = heroSteps.length - 1
+    heroTyped.value = heroSteps[heroStep.value].command
     heroOutputVisible.value = true
+    mysqlVisible.value = true
     return
   }
-  let index = 0
-  typingTimer = window.setInterval(() => {
-    index += 1
-    heroTyped.value = heroCommand.slice(0, index)
-    if (index >= heroCommand.length) {
-      window.clearInterval(typingTimer)
-      typingTimer = undefined
-      outputTimer = window.setTimeout(() => {
-        heroOutputVisible.value = true
-      }, 360)
-    }
-  }, 28)
+  typeHeroStep()
 })
 
 onUnmounted(() => {
@@ -251,7 +278,7 @@ onUnmounted(() => {
                     <span class="mt-3 inline-block rounded bg-white/5 px-1.5 py-0.5 text-[9px] text-white/35">服务端</span>
                   </div>
                   <div class="hidden items-center justify-center gap-1 text-[9px] text-white/35 sm:flex">
-                    <span>HTTPS</span>
+                    <span>HTTPS / TCP</span>
                     <ArrowRight class="h-3.5 w-3.5" />
                   </div>
                   <div class="rounded-xl border border-white/10 bg-white/[0.03] p-3">
@@ -263,23 +290,29 @@ onUnmounted(() => {
                   </div>
                 </div>
 
-                <div class="mt-4 min-h-[5.5rem] rounded-xl border border-white/10 bg-[#07111f] p-3 font-mono text-[10px] leading-5 text-white/55">
+                <div class="mt-4 min-h-[7rem] rounded-xl border border-white/10 bg-[#07111f] p-3 font-mono text-[10px] leading-5 text-white/55">
+                  <template v-for="entry in heroHistory" :key="entry.command">
+                    <p class="break-all">
+                      <span class="text-cyan-300">$</span> {{ entry.command }}
+                    </p>
+                    <p class="text-emerald-300/80">{{ entry.output }}</p>
+                  </template>
                   <p class="break-all">
                     <span class="text-cyan-300">$</span> {{ heroTyped }}<span class="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 animate-pulse bg-cyan-300" aria-hidden="true" />
                   </p>
-                  <p v-if="heroOutputVisible" class="text-emerald-300/80">HTTP tunnel: https://web.puretun.cn</p>
-                  <p v-else class="text-white/30"># 正在等待服务端分配域名…</p>
-                  <p v-if="heroOutputVisible" class="text-white/35"># 域名已分配 · 浏览器直接打开</p>
+                  <p v-if="heroOutputVisible" class="text-emerald-300/80">{{ heroSteps[heroStep].output }}</p>
                 </div>
               </div>
             </div>
 
-            <div class="absolute -bottom-5 -right-2 hidden rounded-2xl border border-white/10 bg-[#0b1a2e]/95 p-3 shadow-2xl sm:block">
-              <div class="flex items-center gap-2 text-[10px] text-white/45">
-                <Terminal class="h-3.5 w-3.5" /> 本地客户端
+            <Transition name="mysql-card">
+              <div v-if="mysqlVisible" class="absolute -bottom-5 -right-2 hidden rounded-2xl border border-white/10 bg-[#0b1a2e]/95 p-3 shadow-2xl sm:block">
+                <div class="flex items-center gap-2 text-[10px] text-white/45">
+                  <Terminal class="h-3.5 w-3.5" /> MySQL 客户端
+                </div>
+                <p class="mt-1 font-mono text-[11px] text-white/80">mysql -h puretun.cn -P 13306</p>
               </div>
-              <p class="mt-1 font-mono text-[11px] text-white/80">mysql -h 127.0.0.1 -P 13306</p>
-            </div>
+            </Transition>
           </div>
         </div>
       </section>
@@ -497,3 +530,14 @@ onUnmounted(() => {
     </footer>
   </div>
 </template>
+
+<style scoped>
+.mysql-card-enter-active {
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.mysql-card-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+</style>

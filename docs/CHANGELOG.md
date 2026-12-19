@@ -18,13 +18,13 @@
 - 默认行为保持未知 Host 返回 404 `page not found`；仅当管理员配置后改变状态/正文。
 - 已配置的根域、首页别名、映射子域及映射服务响应不受影响。
 
-## [2026-12-19] 官网首页首图命令精简化
+## [2026-12-19] 官网首页首图命令动态展示
 
 ### 变更
 
-- 首图 SSH 示例统一使用 `@puretun.cn`，只保留一条 `ssh -R` 命令，避免同时展示 `-R` 和 `-L`。
-- 首图命令改为逐字输入动画，完成后回显分配域名 `HTTP tunnel: https://web.puretun.cn`；支持 `prefers-reduced-motion` 直接显示完整结果。
-- 首图拓扑与流程示例中的服务器地址、协议标签同步精简。
+- 首图 SSH 示例统一使用 `@puretun.cn`，不再同时展示 `-R` 和 `-L`；依次输入 HTTP 与 TCP 两条 `ssh -R` 映射命令。
+- 每条命令完成后回显 `HTTP tunnel` / `TCP tunnel`；TCP 映射成功后才显示右下角的 `mysql -h puretun.cn -P 13306` 客户端卡片。
+- 支持 `prefers-reduced-motion` 直接显示完整命令和结果；首图拓扑标签与服务器地址同步更新。
 
 ## [2026-12-19] 拆分 host 与 Caddy 反向代理 Compose
 
