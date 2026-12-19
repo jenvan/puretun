@@ -14,6 +14,8 @@ services:
     image: crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest
     pull_policy: always
     container_name: puretun
+    command: ["serve"]
+    working_dir: /data
     restart: unless-stopped
     init: true
     network_mode: host
@@ -30,8 +32,6 @@ services:
     env_file:
       - .env
     environment:
-      APP_SECRET_KEY: ${APP_SECRET_KEY:?请先在 .env 中填写 APP_SECRET_KEY}
-      PURETUN_DOMAIN_ROOT: ${PURETUN_DOMAIN_ROOT:?请先在 .env 中填写 PURETUN_DOMAIN_ROOT}
       PURETUN_LISTEN_HTTP: ':80'
       PURETUN_LISTEN_HTTPS: ':443'
       PURETUN_LISTEN_SSH: ':42222'
