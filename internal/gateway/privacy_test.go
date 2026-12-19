@@ -21,11 +21,12 @@ import (
 )
 
 type privacyHarness struct {
-	svc  *service.Service
-	reg  *session.Registry
-	next http.Handler
-	anon bool
-	host string
+	svc    *service.Service
+	reg    *session.Registry
+	next   http.Handler
+	anon   bool
+	host   string
+	origin string
 }
 
 func newPrivacyHarness(t *testing.T) *privacyHarness {
@@ -56,6 +57,7 @@ func newPrivacyHarness(t *testing.T) *privacyHarness {
 	h.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.anon = httpproxy.IsAnonymous(r.Context())
 		h.host = r.Host
+		h.origin = r.Header.Get("Origin")
 		if r.Header.Get("X-Puretun-User") != "" {
 			t.Errorf("内部身份头未被剥离")
 		}
@@ -113,13 +115,15 @@ func TestPrivacyRewriteHostForUpstream(t *testing.T) {
 	}
 	h.bind(t, m.ID, "dsh")
 	p := h.handler()
+	req := request("dsh.tunnel.test", "/", nil)
+	req.Header.Set("Origin", "https://dsh.niuren.cn")
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, request("dsh.tunnel.test", "/", nil))
+	p.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "upstream" {
 		t.Fatalf("Host 改写访问失败: %d %s", rec.Code, rec.Body.String())
 	}
-	if h.host != "127.0.0.1:3080" {
-		t.Fatalf("上游 Host 未改写为目标地址: %q", h.host)
+	if h.host != "127.0.0.1:3080" || h.origin != "http://127.0.0.1:3080" {
+		t.Fatalf("上游 Host/Origin 未改写为目标地址: host=%q origin=%q", h.host, h.origin)
 	}
 }
 

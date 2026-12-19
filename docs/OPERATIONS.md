@@ -98,7 +98,7 @@ puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止�
 
 协议、固定公网端口、访问方式或声明目标变化时，命令输出 `restart_required` 提示：服务端已关闭旧绑定，需客户端重新执行 `ssh -R` 命令；同一 SSH 连接上的其他映射不受影响。`--tcp-access direct` 保留公网裸 TCP，`--tcp-access ssh` 仅使用 SSH 本地转发；CLI 的 `mapping add` 默认 `direct`，Web 新建 TCP 默认 `ssh`。声明目标只用于面板展示与命令生成，实际目标仍由客户端 `-R` 决定。
 
-HTTP 映射默认保留原始 Host；在映射页开启“Host 头使用目标地址”，或执行 `mapping add ... --rewrite-host` / `mapping update ... --rewrite-host`，转发到目标时会把 Host 改为声明的目标主机:端口（例如 `127.0.0.1:3080`）。该选项只影响 HTTP 映射，配置即时生效且不需要重建隧道；适合 DSH 等校验 Host 的目标应用。关闭可执行 `mapping update ... --rewrite-host=false`。如果目标应用生成绝对链接或重定向，仍应在目标应用配置对外的公网 URL（如 DSH 的 `--public-url`）。
+HTTP 映射默认保留原始 Host 和 Origin；在映射页开启“Host 与 Origin 使用目标地址”，或执行 `mapping add ... --rewrite-host` / `mapping update ... --rewrite-host`，转发到目标时会把 Host 改为声明目标主机:端口（例如 `127.0.0.1:3080`），并把非空 Origin 改为 `http://目标主机:端口`。该选项只影响 HTTP 映射，配置即时生效且不需要重建隧道；适合 DSH 等校验 Host/Origin 的目标应用。关闭可执行 `mapping update ... --rewrite-host=false`。如果目标应用生成绝对链接或重定向，仍应在目标应用配置对外的公网 URL（如 DSH 的 `--public-url`）。
 
 把正在运行的临时隧道保存为持久映射（先 `connection list` / `connection show <id>` 取得连接与绑定 ID）：
 

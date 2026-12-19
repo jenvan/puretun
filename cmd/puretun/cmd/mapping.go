@@ -276,7 +276,7 @@ func init() {
 	mappingAddCmd.Flags().IntVar(&mapTCPPort, "tcp-port", 0, "固定公网端口（tcp-mode=fixed）")
 	mappingAddCmd.Flags().StringVar(&mapTCPAccess, "tcp-access", "direct", "TCP 访问方式：direct 公网直连|ssh 仅 SSH 本地转发")
 	mappingAddCmd.Flags().BoolVar(&mapAnonymous, "anonymous", false, "HTTP 允许匿名访问")
-	mappingAddCmd.Flags().BoolVar(&mapRewriteHost, "rewrite-host", false, "转发到目标时使用目标主机:端口作为 Host")
+	mappingAddCmd.Flags().BoolVar(&mapRewriteHost, "rewrite-host", false, "转发到目标时使用目标主机:端口作为 Host 和 Origin")
 
 	mappingUpdateCmd.Flags().StringVar(&mapName, "name", "", "映射名称")
 	mappingUpdateCmd.Flags().StringVar(&mapGroup, "group", "", "分组")
@@ -287,7 +287,7 @@ func init() {
 	mappingUpdateCmd.Flags().IntVar(&mapTCPPort, "tcp-port", 0, "固定公网端口，0 表示取消预约")
 	mappingUpdateCmd.Flags().StringVar(&mapTCPAccess, "tcp-access", "", "TCP 访问方式：direct 公网直连|ssh 仅 SSH 本地转发")
 	mappingUpdateCmd.Flags().BoolVar(&mapAnonymous, "anonymous", false, "HTTP 允许匿名访问")
-	mappingUpdateCmd.Flags().BoolVar(&mapRewriteHost, "rewrite-host", false, "转发到目标时使用目标主机:端口作为 Host")
+	mappingUpdateCmd.Flags().BoolVar(&mapRewriteHost, "rewrite-host", false, "转发到目标时使用目标主机:端口作为 Host 和 Origin")
 	mappingUpdateCmd.Flags().Bool("enabled", true, "映射开关")
 
 	mappingSaveCmd.Flags().StringVar(&mapUsername, "username", "", "绑定所属用户")

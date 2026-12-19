@@ -177,7 +177,7 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 ### M18 增补：HTTP 映射 Host 改写
 
-状态：已完成。HTTP 映射新增 `rewrite_host`（默认关闭），开启后上游 Host 使用声明目标 `host:port`，网关仍按原始映射子域路由；支持映射页开关、API/CLI、迁移 011 与即时生效。默认保留原始 Host，非 HTTP 映射忽略该选项。
+状态：已完成。HTTP 映射新增 `rewrite_host`（默认关闭），开启后上游 Host 使用声明目标 `host:port`、非空 Origin 使用目标 HTTP 源，网关仍按原始映射子域路由；支持映射页开关、API/CLI、迁移 011 与即时生效。默认保留原始 Host/Origin，非 HTTP 映射忽略该选项。
 
 ## 3. 验证与交付约定
 

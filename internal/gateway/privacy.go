@@ -173,6 +173,9 @@ func (p *Privacy) serveUpstream(w http.ResponseWriter, r *http.Request, mapping 
 			host = net.JoinHostPort(mapping.TargetHost, strconv.Itoa(mapping.TargetPort))
 		}
 		r.Host = host
+		if origin := r.Header.Get("Origin"); origin != "" {
+			r.Header.Set("Origin", "http://"+host)
+		}
 	}
 	guarded := &responseGuard{ResponseWriter: w}
 	p.deps.Next.ServeHTTP(guarded, r.WithContext(ctx))
