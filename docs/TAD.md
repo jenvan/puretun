@@ -20,6 +20,8 @@ M15 已完成 PWA、明暗主题、移动端适配、正式多阶段构建与部
 
 M16 首版已交付：`/rdp` 页面、IronRDP 资源同源懒加载、RDCleanPath v1 DER 握手、X.224 透传与目标 TLS 终结、证书链回传、`rdp_known_certs` 首次确认/变化阻断/显式替换、会话桥接与并发/空闲限制。已在启用 NLA 的真实 Windows 目标上完成本地账号登录、桌面显示、全屏、错误凭据提示和停用映射断开会话；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。当前部署命令见[操作手册](OPERATIONS.md)。
 
+M18 已加入 TCP 映射的 SSH 本地转发模式（`tcp_access=ssh`）和映射级访问公钥：不开放公网 TCP 端口，所有者账号或映射公钥通过标准 SSH `-L` 经既有反向语义绑定访问；映射公钥只允许所属映射，不能 shell/exec/`-R`/出站；任何身份都不能访问他人映射。
+
 M10 起继续引入多用户多连接、持久映射、Web/PWA 与浏览器远程访问。M9 已删除 SHA-256 密码、空账号开放模式、YAML 业务写入和重复的配置覆盖 flag，不自动导入旧账号。若确认存在需保留的数据，另行确定一次性离线导入步骤。
 
 xtun 提供面板交互、远程前端与 RDP 协议实现参考。PureTun 的远程连接建立在现有 SSH 反向通道上，保持标准 OpenSSH 接入。参考范围限于本需求涉及的 Web 功能，按 PRD 范围实施。
@@ -155,7 +157,7 @@ M9 的 Unix socket 配置接口使用全局 `revision` 防止并发覆盖，返�
 
 ## 4. 数据与密钥
 
-M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。M16 的[迁移 007](../internal/database/migrations/007_rdp.sql)建立 `rdp_known_certs`：按 `(username,mapping_id)` 保存目标 TLS 叶子证书 SHA256、subject、issuer、到期时间与确认时间，映射删除级联；不保存私钥或凭据。M17 的[迁移 008](../internal/database/migrations/008_user_policy_certs.sql)为 `users` 增加 `allow_http` 与唯一 `subdomain_prefix`，并建立 `tls_certificates`（PEM 证书、AES-GCM 加密私钥、到期时间与创建时间），用于管理后台上传根域证书；[迁移 009](../internal/database/migrations/009_web_only_remote.sql)将既有 SSH/VNC/RDP 映射的 `tcp_mode` 归一为 `none`。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密（含设置与上传证书私钥）。
+M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users`、`settings`、`settings_state` 和 `install_key`。M10 的[迁移 002](../internal/database/migrations/002_mappings.sql)把 `users.account` 改为 `username`，删除用户级 `fixed_subdomain`，新增 `max_connections`、`max_mappings`、`allow_tcp` 配额列，并建立 `ssh_keys` 与 `mappings`。M11 的[迁移 003](../internal/database/migrations/003_web_auth.sql)在 `users` 增加 TOTP 密文、密钥版本、启用状态与最后成功时间步，并建立 `web_sessions`、`totp_recovery_codes`、`setup_tokens`。M12 的[迁移 004](../internal/database/migrations/004_gateway_auth.sql)建立 `gateway_codes`：`code_hash` 主键、`mapping_id` 外键级联删除、`username`/`session_id`/`return_path` 绑定与 `expires_at`/`used_at`，消费为单事务原子更新。M13 的[迁移 005](../internal/database/migrations/005_admin_audit.sql)为 `users` 增加 `allow_egress`，并建立 `audit_logs`（追加写、detail 为脱敏 JSON）、`connection_history`（连接元信息，不含终端内容/目标凭据）与 `traffic_daily`（按日/用户/映射聚合，可幂等累加）。M14 的[迁移 006](../internal/database/migrations/006_remote.sql)建立 `ssh_known_hosts`：按 `(username, mapping_id)` 唯一保存目标主机键类型、SHA256 指纹、authorized-key 行与确认时间；删除映射级联删除。M16 的[迁移 007](../internal/database/migrations/007_rdp.sql)建立 `rdp_known_certs`：按 `(username,mapping_id)` 保存目标 TLS 叶子证书 SHA256、subject、issuer、到期时间与确认时间，映射删除级联；不保存私钥或凭据。M17 的[迁移 008](../internal/database/migrations/008_user_policy_certs.sql)为 `users` 增加 `allow_http` 与唯一 `subdomain_prefix`，并建立 `tls_certificates`（PEM 证书、AES-GCM 加密私钥、到期时间与创建时间），用于管理后台上传根域证书；[迁移 009](../internal/database/migrations/009_web_only_remote.sql)将既有 SSH/VNC/RDP 映射的 `tcp_mode` 归一为 `none`。[迁移 010](../internal/database/migrations/010_mapping_access.sql)为 `mappings` 增加 `tcp_access`（`direct|ssh`，既有映射默认 `direct`），并建立 `mapping_keys` 访问公钥表。迁移脚本及 SHA-256 记录一并提交，实际表结构以最新迁移为准。单节点以数据库旁的 `.lock` 文件串行化服务与离线操作，并启用 WAL、外键与 5 秒忙等待。备份通过 `VACUUM INTO` 生成一致快照。恢复验证完整性、迁移和密钥后替换数据库；不在运行期间覆盖主库。`APP_SECRET_KEY` 为 32 随机字节的标准 Base64，凭据通过 HKDF 派生 AES-GCM 密钥，随机 nonce 及按字段绑定的 AAD 防止密文互换。密钥版本随密文保存，轮换命令在停服后用单事务重加密（含设置与上传证书私钥）。
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
@@ -165,7 +167,8 @@ M10 已落地的关键约束：`users.username` 主键、`role` 仅 `admin|user`
 |---|---|
 | `users` | username 唯一、角色、Argon2id 密码、启用状态、到期时间、时长/配额覆盖、允许端口及权限 |
 | `ssh_keys` | user_id、名称、公钥、指纹、启用状态，归属和重复约束 |
-| `mappings` | user_id、名称、分组、协议、声明目标、enabled、anonymous、子域、公网 TCP 模式/预约、revision |
+| `mappings` | user_id、名称、分组、协议、声明目标、enabled、anonymous、子域、公网 TCP 模式/预约、`tcp_access`（direct/ssh）、revision |
+| `mapping_keys` | 映射、名称、算法、公钥、指纹（全局唯一）、启用状态、创建时间；删除映射级联删除 |
 | `web_sessions` | 用户、随机 token 摘要、创建/到期/最近活动、设备信息、撤销状态、认证级别 |
 | `totp_recovery_codes` | 用户、一次性恢复码摘要、使用状态，TOTP 种子及最后成功时间步随用户安全状态保存 |
 | `ssh_known_hosts` | 用户/映射、目标标识、算法与主机公钥指纹、确认时间 |
@@ -208,6 +211,7 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 | HTTP | 80；配置了 `listen.https` 时为 443，URL 随之 http/https | 网关按 `subdomain` 路由 |
 | TCP（`tcp_mode=fixed`） | 预约的固定端口 | 公网 listener |
 | TCP（`tcp_mode=auto`） | 端口池随机端口 | 公网 listener |
+| TCP 且 `tcp_access=ssh` | `tcp_pool.web_only_range` 的逻辑端口 | 不创建公网 listener；只能通过 SSH `direct-tcpip` 映射路由访问 |
 | SSH/VNC/RDP 且 `tcp_mode=none` | `tcp_pool.web_only_range` 的逻辑端口 | 不创建 listener，仅供 Web 远程适配 |
 
 临时快捷隧道保留 `BindAddr=http|https`（HTTP 模式，要求 `BindPort=0`）与其他地址（TCP 模式，`BindPort=0` 随机、非 0 需命中用户 `AllowedPorts`）。M9 依靠 BindPort 命中 HTTP 监听端口的歧义分流已删除。`forwarded-tcpip` 的 `ConnectedAddr` 保留客户端原始 BindAddr，`ConnectedPort` 必须与分配回复一致；OpenSSH 10.2 实测通过。
@@ -223,9 +227,10 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 3. 一个 Mapping 同时最多一个有效 Binding，重复绑定返回明确失败。listener 创建或 SSH reply 失败回滚本次预约和资源。
 4. 公网 TCP 显式授权。端口 0 在全局可用池随机，受用户配额约束。非 0 必须命中用户 AllowedPorts，同时避开系统监听和已有预约。
 5. enabled 与 online 分开表示。停用拒绝新流量并结束该映射现有 HTTP/WS/远程/TCP 业务会话，保留 SSH 连接与绑定。开启时若绑定在线即恢复，否则等待重连。绑定跟踪其承载的业务连接，停用即关闭；HTTP 网关在停用期间返回 503。
-6. HTTP 子域可在绑定在线时在线改名并即时切换网关路由；协议、固定公网端口与声明目标变化时，服务端关闭旧绑定并返回 `restart_required` 及重建命令提示，不影响同一连接的其他映射。
+6. HTTP 子域可在绑定在线时在线改名并即时切换网关路由；协议、固定公网端口、`tcp_access` 访问方式与声明目标变化时，服务端关闭旧绑定并返回 `restart_required` 及重建命令提示，不影响同一连接的其他映射。
 7. ConnSession.Close 幂等处理到期、kick 和断线，移除其绑定和业务会话，持久映射保留。自动公网端口可释放，固定端口继续预约。删除映射终止绑定并释放其持久预约。
 8. 所有解除注册操作按连接/绑定 ID 比较后删除，旧连接延迟清理不得删除新连接绑定。运行资源使用 context 取消、关闭和等待回收，禁止持全局锁等待网络 I/O。
+9. TCP 映射的 SSH 访问模式复用反向绑定：发布端仍执行 `-R mp-<id>:0:目标`，服务端回复逻辑端口但不创建公网 listener；访问端执行 `-L 本地端口:mp-<id>:目标端口`。服务端在 `direct-tcpip` 中按 `mp-` 目标解析映射，校验映射所有者、协议、启用状态和在线绑定，再通过该映射的反向通道转发。映射级访问公钥通过 `mapping_keys` 关联映射，指纹全局唯一且不能与账号公钥重复；其 SSH 会话只允许该映射的 `direct-tcpip`，不能请求 session、`-R` 或出站代理。任何账号或映射公钥都无法访问他人映射，管理员不绕过归属。
 
 用户过期/禁用关闭其全部 Web 会话、SSH 连接和远程会话。多条连接并发分配、保存临时映射、改协议、踢出和重连通过事务约束与运行时锁保持一致。名称、分组和备注可直接更新。协议变更须终止旧协议业务会话，重新校验权限和资源分配，保留同一反向绑定须确认其仍能承载新类型。子域或公网端口变更按新配置重建资源，失败显示期望/实际状态。需要改变 SSH 转发请求的地址、端口或客户端内网目标时，面板更新命令并提示客户端取消旧转发后重新建立，或重连整个 SSH 连接。后台无法修改客户端已经运行的 `-R` 目标。单个映射重建避免踢出同连接的其他映射，UI 明确显示影响和结果。
 
@@ -253,7 +258,7 @@ M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`�
 
 M11 锁定以下 Web 接口约定：
 
-- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
+- 路径：`/api/auth/*`（csrf、login、totp、logout、reauth）、`/api/setup/*`（status、setup、token 仅本机 socket）、`/api/me/*`（密码、公钥、设备会话、TOTP、恢复码）、`/api/mappings*`（用户映射 CRUD、开关、命令与访问地址，M18 增加 `/api/mappings/{id}/keys` 访问公钥列表/新增/撤销）、根域 `GET /authorize`（私有网关授权跳转）、M14 增加 `GET /api/ws/remote/{id}`（SSH 终端）与 `GET /api/ws/vnc/{id}`（VNC 二进制桥接）、M16 增加 `GET /api/ws/rdp/{id}`（RDCleanPath）与 `GET /api/mappings/{id}/rdp-certificate`（目标证书探测）、`/health`。M13 增加 `/api/admin/*`（概览、用户、映射、连接、设置、证书、备份、审计、频控），仅 `role=admin` 且已完成 TOTP 的会话可用；管理员对象权限仍受归属校验约束。未知 `/api/*` 返回 JSON 404，不走 SPA。
 - 错误：非 2xx 统一 `{"error":{"code","message"}}`，`code` 取值包括 `invalid_request`、`unauthorized`、`forbidden`、`reauth_required`、`totp_required`、`invalid_totp`、`invalid_credentials`、`conflict`、`rate_limited`、`not_found`、`internal`、`setup_closed`、`invalid_setup_token`。
 - Cookie：按实际请求协议选择名称与属性。TLS 请求（或带 `X-Forwarded-Proto: https` 的反代请求）使用 `__Host-puretun_session`（Secure、HttpOnly、Path=/、无 Domain、SameSite=Lax）；纯 HTTP 使用无前缀 `puretun_session`，避免浏览器丢弃 Secure cookie。CSRF cookie 为同名 `_csrf` 变体且可被前端读取。
 - CSRF/Origin：所有 POST/PATCH/DELETE 必须带 `X-CSRF-Token` 且与 CSRF cookie 一致；携带 `Origin` 时其 Host 必须与请求 Host 相同。未携带 Origin 的本机 CLI/测试仍受双提交 token 保护。

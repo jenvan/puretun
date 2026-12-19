@@ -20,6 +20,12 @@ const (
 	TCPModeFixed = "fixed"
 )
 
+// TCP 访问方式：direct 监听公网裸 TCP；ssh 不开放公网端口，只能经 SSH -L 访问。
+const (
+	TCPAccessDirect = "direct"
+	TCPAccessSSH    = "ssh"
+)
+
 // ProtocolKnown 报告协议名是否合法。
 func ProtocolKnown(p string) bool {
 	switch p {
@@ -43,6 +49,7 @@ type Mapping struct {
 	Subdomain  string    `json:"subdomain,omitempty"`
 	TCPMode    string    `json:"tcp_mode"`
 	TCPPort    *int      `json:"tcp_port,omitempty"`
+	TCPAccess  string    `json:"tcp_access"`
 	Revision   int64     `json:"revision"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
@@ -50,6 +57,18 @@ type Mapping struct {
 
 // WebOnly 报告映射是否只有 Web 入口（不创建公网 TCP 监听）。
 func (m Mapping) WebOnly() bool { return m.TCPMode == TCPModeNone }
+
+// MappingKey 是仅允许访问指定 TCP 映射的 SSH 公钥；不能用于账号登录或其他映射。
+type MappingKey struct {
+	ID          int64     `json:"id"`
+	MappingID   string    `json:"mapping_id"`
+	Name        string    `json:"name"`
+	Algorithm   string    `json:"algorithm"`
+	PublicKey   string    `json:"public_key"`
+	Fingerprint string    `json:"fingerprint"`
+	Enabled     bool      `json:"enabled"`
+	CreatedAt   time.Time `json:"created_at"`
+}
 
 // SSHKey 是一把具名 SSH 公钥；指纹为 SHA256 base64 形式，全局唯一。
 type SSHKey struct {

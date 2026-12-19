@@ -280,3 +280,89 @@ func TestSaveTempMapping(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestMappingSSHAccessAndKeys(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := context.Background()
+	createUser(t, svc, "access-user", func(u *model.User) { u.AllowTCP = boolPtr(true) })
+	createUser(t, svc, "access-other", func(u *model.User) { u.AllowTCP = boolPtr(true) })
+
+	m, err := svc.CreateMapping(ctx, MappingInput{Username: "access-user", Name: "db", Protocol: "tcp", TargetHost: "db", TargetPort: 3306, TCPAccess: model.TCPAccessSSH})
+	if err != nil {
+		t.Fatalf("create ssh mapping: %v", err)
+	}
+	if m.TCPAccess != model.TCPAccessSSH || m.TCPMode != model.TCPModeAuto || m.TCPPort != nil {
+		t.Fatalf("SSH 访问映射规范化错误: %+v", m)
+	}
+
+	pub1, _, _ := ed25519.GenerateKey(rand.Reader)
+	key1, _ := ssh.NewPublicKey(pub1)
+	line1 := ssh.MarshalAuthorizedKey(key1)
+	k, err := svc.AddMappingKey(ctx, m.ID, "access-user", "laptop", line1)
+	if err != nil || k.ID == 0 || k.MappingID != m.ID {
+		t.Fatalf("add mapping key: %+v %v", k, err)
+	}
+	if _, err = svc.AddMappingKey(ctx, m.ID, "access-user", "laptop2", line1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("重复 fingerprint 应被拒绝，实际 %v", err)
+	}
+	if _, err = svc.AddMappingKey(ctx, m.ID, "access-other", "stolen", line1); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrForbidden) {
+		t.Fatalf("跨用户添加访问密钥应被拒绝，实际 %v", err)
+	}
+	if _, err := svc.MappingKeys(ctx, m.ID, "access-other"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("跨用户列出访问密钥应被拒绝，实际 %v", err)
+	}
+	if got := svc.AuthenticateMappingKey(ctx, "access-user", ssh.FingerprintSHA256(key1)); got == nil || got.ID != m.ID {
+		t.Fatalf("映射密钥认证未通过")
+	}
+	if svc.AuthenticateMappingKey(ctx, "access-other", ssh.FingerprintSHA256(key1)) != nil {
+		t.Fatalf("映射密钥不能被其他账号使用")
+	}
+	// 映射公钥不能同时登记为账号公钥，防止被当成完整账号身份。
+	if _, err = svc.AddSSHKey(ctx, "access-user", "samekey", line1); err == nil {
+		t.Fatalf("映射公钥重复登记为账号公钥应被拒绝")
+	}
+
+	pub2, _, _ := ed25519.GenerateKey(rand.Reader)
+	key2, _ := ssh.NewPublicKey(pub2)
+	if _, err = svc.AddMappingKey(ctx, m.ID, "access-user", "phone", ssh.MarshalAuthorizedKey(key2)); err != nil {
+		t.Fatalf("add second mapping key: %v", err)
+	}
+	if keys, err := svc.MappingKeys(ctx, m.ID, "access-user"); err != nil || len(keys) != 2 {
+		t.Fatalf("mapping keys list: %d %v", len(keys), err)
+	}
+	if err = svc.DeleteMappingKey(ctx, m.ID, "access-user", k.ID); err != nil {
+		t.Fatalf("delete mapping key: %v", err)
+	}
+	if svc.AuthenticateMappingKey(ctx, "access-user", ssh.FingerprintSHA256(key1)) != nil {
+		t.Fatalf("撤销后的映射密钥仍通过认证")
+	}
+	if _, err = svc.MappingKeys(ctx, m.ID, "access-other"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("跨用户查询应被拒绝: %v", err)
+	}
+}
+
+func TestMappingAccessModeSwitchRequiresRestart(t *testing.T) {
+	_, _, svc := setup(t)
+	rt := newFakeRuntime()
+	svc.SetRuntime(rt)
+	ctx := context.Background()
+	createUser(t, svc, "switch-user", func(u *model.User) { u.AllowTCP = boolPtr(true) })
+	m, err := svc.CreateMapping(ctx, MappingInput{Username: "switch-user", Name: "db", Protocol: "tcp", TargetHost: "db", TargetPort: 3306, TCPAccess: model.TCPAccessDirect, TCPMode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.TCPAccess != model.TCPAccessDirect {
+		t.Fatalf("初始访问方式错误: %+v", m)
+	}
+	mode := model.TCPAccessSSH
+	res, err := svc.UpdateMapping(ctx, m.ID, "switch-user", MappingPatch{TCPAccess: &mode})
+	if err != nil {
+		t.Fatalf("切换 SSH 访问失败: %v", err)
+	}
+	if !res.RestartRequired || res.Mapping.TCPAccess != model.TCPAccessSSH || res.Mapping.TCPPort != nil || res.Mapping.TCPMode != model.TCPModeAuto {
+		t.Fatalf("切换访问方式结果错误: %+v", res)
+	}
+	if len(rt.terminated) == 0 {
+		t.Fatalf("访问方式变化应终止旧绑定并提示重建")
+	}
+}

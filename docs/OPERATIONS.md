@@ -79,6 +79,9 @@ puretun mapping add alice db --protocol tcp --target localhost:5432 --tcp-mode f
 puretun user set-port alice 15432
 puretun user set-quota alice --allow-tcp=true --max-mappings 10
 
+# 仅 SSH 本地转发：不开放公网端口（Web 新建 TCP 默认此方式）
+puretun mapping add alice dbssh --protocol tcp --tcp-access ssh --target localhost:5432
+
 # Web-only 远程类型（SSH/VNC/RDP）：不分配公网端口
 puretun mapping add alice shell --protocol ssh --target localhost:22
 
@@ -90,7 +93,7 @@ puretun mapping enable mp-kvdqamut82
 puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止绑定
 ```
 
-协议、固定公网端口或声明目标变化时，命令输出 `restart_required` 提示：服务端已关闭旧绑定，需客户端重新执行 `ssh -R` 命令；同一 SSH 连接上的其他映射不受影响。声明目标只用于面板展示与命令生成，实际目标仍由客户端 `-R` 决定。
+协议、固定公网端口、访问方式或声明目标变化时，命令输出 `restart_required` 提示：服务端已关闭旧绑定，需客户端重新执行 `ssh -R` 命令；同一 SSH 连接上的其他映射不受影响。`--tcp-access direct` 保留公网裸 TCP，`--tcp-access ssh` 仅使用 SSH 本地转发；CLI 的 `mapping add` 默认 `direct`，Web 新建 TCP 默认 `ssh`。声明目标只用于面板展示与命令生成，实际目标仍由客户端 `-R` 决定。
 
 把正在运行的临时隧道保存为持久映射（先 `connection list` / `connection show <id>` 取得连接与绑定 ID）：
 
@@ -98,7 +101,34 @@ puretun mapping remove mp-kvdqamut82      # 释放子域/端口预约并终止�
 puretun mapping save <conn-id> <binding-id> --username alice --name saved --target localhost:3000
 ```
 
-## 4.1.1 管理后台与审计
+### 4.1.1 SSH 本地转发与映射级访问密钥
+
+TCP 映射选择 `tcp_access=ssh` 后不创建公网 TCP listener，发布端仍执行：
+
+```bash
+ssh -T -p 42222 alice@tunnel.example.com -R mp-id:0:localhost:3306
+```
+
+映射所有者可用自己的账号公钥或密码访问本人映射：
+
+```bash
+ssh -N -p 42222 alice@tunnel.example.com -L 13306:mp-id:3306
+mysql -h 127.0.0.1 -P 13306 -u root -p
+```
+
+如果要让其他机器的用户访问，在映射页点击“访问 / 访问密钥”，让对方在本机生成 SSH 密钥并把公钥发给映射所有者；所有者添加公钥后，对方使用私钥执行：
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/puretun-mp-id -C "puretun-mp-id"
+ssh -i ~/.ssh/puretun-mp-id -N -p 42222 alice@tunnel.example.com -L 13306:mp-id:3306
+```
+
+- 映射访问公钥只能访问所属映射，不能 shell、`exec`、`-R` 或出站代理；
+- 访问公钥与账号公钥指纹不能重复，撤销后拒绝新连接；
+- 所有者自己的账号公钥/密码和映射公钥都不能访问其他用户的映射，管理员不绕过归属；
+- 映射访问公钥通过管理面板的“访问”入口管理；Web API 为 `GET/POST /api/mappings/{id}/keys`、`DELETE /api/mappings/{id}/keys/{keyID}`。
+
+### 4.1.2 管理后台与审计
 
 管理员（`role=admin`）登录后访问根域 `/admin`：
 
@@ -133,8 +163,8 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 映射页面 `/mappings`：
 
 - 新建/编辑映射：名称、分组、协议（HTTP/TCP/SSH/VNC/RDP）、声明目标与端口。选择 SSH/VNC/RDP 时目标端口分别自动填 22/5900/3389；HTTP 默认 80。HTTP 映射可留空子域自动生成。
-- **公网 TCP**：仅 TCP 类型显示「公网 TCP 端口」输入框。留空时从端口池随机分配；填写固定端口要求账号已被授权该端口（输入框会禁用或提示允许列表）。SSH/VNC/RDP 只允许 Web 入口，不分配公网 TCP；需要公网端口请新建 TCP 类型映射。
-- 列表按分组展示，支持搜索、协议与状态（在线/离线/停用）筛选；每行显示访问入口、累计流量、客户端命令。命令把 `账号@主机` 放在前面，`-R` 放在后面，可直接在末尾追加；复制图标紧随命令。
+- **TCP 访问方式**：TCP 类型可选择「公网 TCP 直连」或默认的「仅 SSH 本地转发」。公网直连时显示「公网 TCP 端口」输入框，留空从端口池随机分配，填写固定端口要求已授权；仅 SSH 时隐藏公网端口且不创建 listener。SSH/VNC/RDP 只允许 Web 入口，不分配公网 TCP；需要公网端口请在 TCP 类型中显式开启公网直连。
+- 列表按分组展示，支持搜索、协议与状态（在线/离线/停用）筛选；每行显示访问入口、累计流量、客户端命令。TCP 行提供“访问”入口，可查看自己的 SSH `-L` 命令、生成对方密钥命令、添加/撤销映射级访问公钥；命令把 `账号@主机` 放在前面，`-R` 放在后面，可直接在末尾追加；复制图标紧随命令。
 - 行首复选框支持多选（按组或逐条选择）；选中后页面底部直接浮动显示自动拼接的 SSH 命令与复制按钮，不需要额外弹窗。命令条有两个复制按钮：普通命令，以及带 `trap`/`while true`/`sleep 3` 的一行自动重连命令；Ctrl+C 会输出 `Bye ~` 并退出。启停使用开关，打开/编辑/删除图标靠右排列。手机端隐藏页面标题，新建映射使用底部靠上的浮动按钮。
 - 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
 - HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
@@ -213,12 +243,19 @@ ssh -T -p 42222 alice@tunnel.example.com -R mp-evryhnvtqb:0:localhost:22
 # Allocated port 61003 for remote forward to localhost:22
 # Web-only mapping mp-evryhnvtqb ready (ssh) at logical port 61003
 
+# TCP 仅 SSH 本地转发：发布端仍用 -R，访问端用 -L 指向映射 ID
+ssh -T -p 42222 alice@tunnel.example.com -R mp-dbssh:0:localhost:5432
+# 所有者自己的账号（公钥/密码）
+ssh -N -p 42222 alice@tunnel.example.com -L 13306:mp-dbssh:5432
+# 映射级访问公钥（B 机器）
+ssh -i ~/.ssh/puretun-mp-dbssh -N -p 42222 alice@tunnel.example.com -L 13306:mp-dbssh:5432
+
 # 临时快捷隧道（不建持久映射）：HTTP 或 TCP
 ssh -T -p 42222 alice@tunnel.example.com -R http:0:localhost:3000
 ssh -T -p 42222 alice@tunnel.example.com -R tcp:0:localhost:5432
 ```
 
-`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权，详见 TAD §9。
+`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。仅 SSH 访问的 TCP 映射在 `-R` 时回复逻辑端口但不开放公网 listener；`-L` 的映射目标必须是 `mp-<映射ID>` 且只能访问当前账号拥有的映射或映射公钥授权的映射。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权，详见 TAD §9。
 
 ## 6. 部署
 

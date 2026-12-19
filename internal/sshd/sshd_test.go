@@ -78,6 +78,7 @@ type harness struct {
 	router      *httpproxy.Router
 	users       map[string]*model.User
 	keys        map[string]map[string]bool
+	mappingKeys map[string]string
 	mappings    map[string]*model.Mapping
 	maxConns    int
 	allowEgress bool
@@ -102,6 +103,7 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 		router:      httpproxy.NewRouter(),
 		users:       map[string]*model.User{},
 		keys:        map[string]map[string]bool{},
+		mappingKeys: map[string]string{},
 		mappings:    map[string]*model.Mapping{},
 		maxConns:    8,
 		allowEgress: true,
@@ -134,6 +136,20 @@ func newHarnessWithEgress(t *testing.T, rl ratelimit.Config, egress bool) *harne
 				return h.users[username]
 			}
 			return nil
+		},
+		MappingKeyAuth: func(username, fingerprint string) *model.Mapping {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			id, ok := h.mappingKeys[fingerprint]
+			if !ok {
+				return nil
+			}
+			m, ok := h.mappings[id]
+			if !ok || m.Username != username || !m.Enabled {
+				return nil
+			}
+			copied := *m
+			return &copied
 		},
 		UserByUsername: func(username string) *model.User {
 			h.mu.Lock()
@@ -214,6 +230,12 @@ func (h *harness) addMapping(m model.Mapping) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.mappings[m.ID] = &m
+}
+
+func (h *harness) addMappingKey(mappingID string, key ssh.PublicKey) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.mappingKeys[ssh.FingerprintSHA256(key)] = mappingID
 }
 
 func dialClientKey(t *testing.T, addr, username string, key ssh.Signer) (*ssh.Client, error) {
@@ -823,5 +845,141 @@ func TestDirectTCPIPRequiresUserAuthorization(t *testing.T) {
 	defer client.Close()
 	if _, err := client.Dial("tcp", "127.0.0.1:1"); err == nil {
 		t.Fatalf("用户未获出站授权时 direct-tcpip 应被拒绝")
+	}
+}
+
+func TestMappingSSHLocalForwardOwnerAndMappingKey(t *testing.T) {
+	h := newHarnessWithEgress(t, ratelimit.Config{}, false)
+	h.addUser("owner", 0)
+	h.addUser("other", 0)
+	const mappingID = "mp-ownerlocal"
+	h.addMapping(model.Mapping{ID: mappingID, Username: "owner", Name: "db", Protocol: model.ProtocolTCP, TCPMode: model.TCPModeAuto, TCPAccess: model.TCPAccessSSH, TargetHost: "db", TargetPort: 3306, Enabled: true})
+
+	// 发布端只建立 tcpip-forward；-L 访问会通过映射 ID 复用这条反向绑定。
+	publisher, err := dialClient(t, h.addr, "owner")
+	if err != nil {
+		t.Fatalf("publisher dial: %v", err)
+	}
+	defer publisher.Close()
+	if ok, _, err := publisher.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{mappingID, 0})); err != nil || !ok {
+		t.Fatalf("publisher forward failed: ok=%v err=%v", ok, err)
+	}
+	binding, ok := h.registry.LookupByMapping(mappingID)
+	if !ok {
+		t.Fatalf("SSH 访问映射未上线")
+	}
+	if binding.Port != 0 {
+		t.Fatalf("SSH 访问方式不应分配公网端口，实际 %d", binding.Port)
+	}
+
+	// 测试用 echo 目标，替代真实客户端 forwarded-tcpip 链路。
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("echo listen: %v", err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				_, _ = io.Copy(c, c)
+				_ = c.Close()
+			}(c)
+		}
+	}()
+	binding.SetDial(func(context.Context) (net.Conn, error) { return net.Dial("tcp", echo.Addr().String()) })
+
+	owner, err := dialClient(t, h.addr, "owner")
+	if err != nil {
+		t.Fatalf("owner dial: %v", err)
+	}
+	defer owner.Close()
+	conn, err := owner.Dial("tcp", mappingID+":3306")
+	if err != nil {
+		t.Fatalf("owner 本地转发失败: %v", err)
+	}
+	if _, err := conn.Write([]byte("owner-ok")); err != nil {
+		t.Fatalf("owner write: %v", err)
+	}
+	buf := make([]byte, len("owner-ok"))
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "owner-ok" {
+		t.Fatalf("owner echo 失败: %q %v", buf, err)
+	}
+	_ = conn.Close()
+
+	// 所有者自己的账号公钥同样可以通过 -L 访问，无需映射级密钥。
+	_, ownerPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ownerSigner, _ := ssh.NewSignerFromKey(ownerPriv)
+	h.addKey("owner", ownerSigner.PublicKey())
+	ownerKeyClient, err := dialClientKey(t, h.addr, "owner", ownerSigner)
+	if err != nil {
+		t.Fatalf("owner key auth: %v", err)
+	}
+	defer ownerKeyClient.Close()
+	okc, err := ownerKeyClient.Dial("tcp", mappingID+":3306")
+	if err != nil {
+		t.Fatalf("owner key local forward: %v", err)
+	}
+	if _, err := okc.Write([]byte("ownkey")); err != nil {
+		t.Fatalf("owner key write: %v", err)
+	}
+	ownerKeyBuf := make([]byte, len("ownkey"))
+	if _, err := io.ReadFull(okc, ownerKeyBuf); err != nil || string(ownerKeyBuf) != "ownkey" {
+		t.Fatalf("owner key echo 失败: %q %v", ownerKeyBuf, err)
+	}
+	_ = okc.Close()
+
+	// 其他账号即使知道映射 ID，也不能访问。
+	other, err := dialClient(t, h.addr, "other")
+	if err != nil {
+		t.Fatalf("other dial: %v", err)
+	}
+	defer other.Close()
+	if c, err := other.Dial("tcp", mappingID+":3306"); err == nil {
+		_ = c.Close()
+		t.Fatalf("其他用户不应能访问该映射")
+	}
+
+	// 映射级访问密钥：可以访问该映射，不能访问该用户的其他映射。
+	_, mappingPriv, _ := ed25519.GenerateKey(rand.Reader)
+	mappingSigner, _ := ssh.NewSignerFromKey(mappingPriv)
+	h.addMappingKey(mappingID, mappingSigner.PublicKey())
+	shared, err := dialClientKey(t, h.addr, "owner", mappingSigner)
+	if err != nil {
+		t.Fatalf("映射密钥认证失败: %v", err)
+	}
+	defer shared.Close()
+	sc, err := shared.Dial("tcp", mappingID+":3306")
+	if err != nil {
+		t.Fatalf("映射密钥本地转发失败: %v", err)
+	}
+	if _, err := sc.Write([]byte("key-ok")); err != nil {
+		t.Fatalf("key write: %v", err)
+	}
+	keyBuf := make([]byte, len("key-ok"))
+	if _, err := io.ReadFull(sc, keyBuf); err != nil || string(keyBuf) != "key-ok" {
+		t.Fatalf("key echo 失败: %q %v", keyBuf, err)
+	}
+	_ = sc.Close()
+
+	const otherMappingID = "mp-otherlocal"
+	h.addMapping(model.Mapping{ID: otherMappingID, Username: "owner", Name: "other", Protocol: model.ProtocolTCP, TCPMode: model.TCPModeAuto, TCPAccess: model.TCPAccessSSH, TargetHost: "db", TargetPort: 3307, Enabled: true})
+	if c, err := shared.Dial("tcp", otherMappingID+":3307"); err == nil {
+		_ = c.Close()
+		t.Fatalf("映射密钥不应能访问其他映射")
+	}
+
+	// 映射密钥会话不能通过 -R 在线发布新映射。
+	if ok, _, err := shared.SendRequest("tcpip-forward", true, ssh.Marshal(struct {
+		BindAddr string
+		BindPort uint32
+	}{"http", 0})); err != nil || ok {
+		t.Fatalf("映射密钥不应能发起 tcpip-forward: ok=%v err=%v", ok, err)
 	}
 }

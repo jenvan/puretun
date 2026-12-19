@@ -628,7 +628,7 @@ onMounted(loadTab)
             <thead class="text-xs text-neutral-500"><tr class="border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/60"><th class="p-3">映射</th><th>用户</th><th>协议</th><th>目标</th><th>访问</th><th>状态</th><th class="pr-3 text-right">操作</th></tr></thead>
             <tbody>
               <tr v-for="m in mappings" :key="m.id" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
-                <td class="p-3">{{ m.name }}</td><td>{{ m.username }}</td><td>{{ m.protocol.toUpperCase() }}</td><td>{{ m.target_host }}:{{ m.target_port }}</td><td class="max-w-56 truncate font-mono text-xs">{{ m.url || m.public_address || "Web-only" }}</td>
+                <td class="p-3">{{ m.name }}</td><td>{{ m.username }}</td><td>{{ m.protocol.toUpperCase() }}</td><td>{{ m.target_host }}:{{ m.target_port }}</td><td class="max-w-56 truncate font-mono text-xs">{{ m.url || (m.protocol === "tcp" && m.tcp_access === "ssh" ? "SSH 本地转发" : m.public_address) || "Web-only" }}</td>
                 <td>
                   <div class="flex items-center gap-2">
                     <Switch :model-value="m.enabled" :label="`${m.enabled ? '停用' : '启用'} ${m.name}`" @update:model-value="toggleMapping(m)" />
@@ -649,7 +649,7 @@ onMounted(loadTab)
               </div>
               <Switch :model-value="m.enabled" :label="`${m.enabled ? '停用' : '启用'} ${m.name}`" @update:model-value="toggleMapping(m)" />
             </div>
-            <p class="mt-3 truncate font-mono text-xs text-neutral-500">{{ m.url || m.public_address || "Web-only" }}</p>
+            <p class="mt-3 truncate font-mono text-xs text-neutral-500">{{ m.url || (m.protocol === "tcp" && m.tcp_access === "ssh" ? "SSH 本地转发" : m.public_address) || "Web-only" }}</p>
             <div class="mt-3 flex items-center justify-between">
               <span class="text-xs text-neutral-500">{{ !m.enabled ? "已停用" : m.online ? "在线" : "离线" }}</span>
               <Button size="sm" variant="destructive" @click="deleteMapping(m)">删除</Button>

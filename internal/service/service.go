@@ -588,6 +588,11 @@ func (s *Service) AddSSHKey(ctx context.Context, username, name string, authoriz
 	if _, err = s.store.User(ctx, username); err != nil {
 		return model.SSHKey{}, err
 	}
+	if used, err := s.store.MappingKeyFingerprintExists(ctx, ssh.FingerprintSHA256(pub)); err != nil {
+		return model.SSHKey{}, err
+	} else if used {
+		return model.SSHKey{}, fmt.Errorf("%w: 该公钥已用于映射访问，不能再登记为账号公钥", ErrInvalid)
+	}
 	k := model.SSHKey{
 		Username: username, Name: name, Algorithm: pub.Type(),
 		PublicKey:   strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
@@ -632,6 +637,7 @@ type MappingInput struct {
 	Subdomain  string `json:"subdomain"`
 	TCPMode    string `json:"tcp_mode"`
 	TCPPort    int    `json:"tcp_port"`
+	TCPAccess  string `json:"tcp_access"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 }
 
@@ -646,6 +652,7 @@ type MappingPatch struct {
 	Subdomain  *string `json:"subdomain"`
 	TCPMode    *string `json:"tcp_mode"`
 	TCPPort    *int    `json:"tcp_port"`
+	TCPAccess  *string `json:"tcp_access"`
 	Enabled    *bool   `json:"enabled"`
 }
 
@@ -721,24 +728,38 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 		if prefix != "" && m.Subdomain != prefix && !strings.HasPrefix(m.Subdomain, prefix+"-") {
 			return m, fmt.Errorf("%w: 子域必须使用前缀 %s 或以 %s- 开头", ErrForbidden, prefix, prefix)
 		}
-		m.TCPMode, m.TCPPort = model.TCPModeNone, nil
+		m.TCPMode, m.TCPPort, m.TCPAccess = model.TCPModeNone, nil, model.TCPAccessDirect
 	case model.ProtocolTCP:
 		m.Subdomain = ""
-		if m.TCPMode == "" {
-			m.TCPMode = model.TCPModeAuto
+		if m.TCPAccess == "" {
+			m.TCPAccess = model.TCPAccessDirect
 		}
-		if m.TCPMode == model.TCPModeNone {
-			return m, fmt.Errorf("%w: tcp 映射必须公开 TCP 入口", ErrInvalid)
+		if m.TCPAccess != model.TCPAccessDirect && m.TCPAccess != model.TCPAccessSSH {
+			return m, fmt.Errorf("%w: TCP 访问方式无效", ErrInvalid)
 		}
 		if !s.AllowTCP(user) {
 			return m, fmt.Errorf("%w: 用户未获准公开原生 TCP", ErrForbidden)
+		}
+		if m.TCPAccess == model.TCPAccessSSH {
+			// 保持 tcp_mode 合法值，但不申请公网端口；实际由 SSH 本地转发生效。
+			m.TCPMode, m.TCPPort = model.TCPModeAuto, nil
+		} else {
+			if m.TCPMode == "" {
+				m.TCPMode = model.TCPModeAuto
+			}
+			if m.TCPMode == model.TCPModeNone {
+				return m, fmt.Errorf("%w: tcp 映射必须公开 TCP 入口", ErrInvalid)
+			}
+			if m.TCPMode != model.TCPModeAuto && m.TCPMode != model.TCPModeFixed {
+				return m, fmt.Errorf("%w: TCP 公网模式无效", ErrInvalid)
+			}
 		}
 	default:
 		m.Subdomain = ""
 		if m.TCPMode != "" && m.TCPMode != model.TCPModeNone {
 			return m, fmt.Errorf("%w: SSH/VNC/RDP 仅支持 Web 入口；如需公网端口请使用 TCP 类型", ErrInvalid)
 		}
-		m.TCPMode, m.TCPPort = model.TCPModeNone, nil
+		m.TCPMode, m.TCPPort, m.TCPAccess = model.TCPModeNone, nil, model.TCPAccessDirect
 	}
 	if m.TCPMode == model.TCPModeFixed {
 		if m.TCPPort == nil || *m.TCPPort <= 0 || *m.TCPPort > 65535 {
@@ -861,7 +882,7 @@ func (s *Service) CreateMapping(ctx context.Context, in MappingInput) (model.Map
 		ID: newMappingID(), Username: in.Username, Name: in.Name, Group: in.Group,
 		Protocol: in.Protocol, TargetHost: in.TargetHost, TargetPort: in.TargetPort,
 		Enabled: enabled, Anonymous: in.Anonymous, Subdomain: in.Subdomain,
-		TCPMode: in.TCPMode, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		TCPMode: in.TCPMode, TCPAccess: in.TCPAccess, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if in.TCPPort > 0 {
 		port := in.TCPPort
@@ -956,13 +977,14 @@ func (s *Service) UpdateMapping(ctx context.Context, id, username string, patch 
 	normalized.Revision = m.Revision
 	normalized.UpdatedAt = time.Now().UTC()
 	result := MappingUpdate{Mapping: normalized}
-	// 无法热改的差异：协议、固定端口、声明目标变化都要求客户端重建命令。
+	// 无法热改的差异：协议、公网端口、访问方式、声明目标变化都要求客户端重建命令。
 	protocolChanged := original.Protocol != normalized.Protocol
 	portChanged := (original.TCPPort == nil) != (normalized.TCPPort == nil) ||
 		(original.TCPPort != nil && normalized.TCPPort != nil && *original.TCPPort != *normalized.TCPPort)
-	if protocolChanged || portChanged {
+	accessChanged := original.TCPAccess != normalized.TCPAccess
+	if protocolChanged || portChanged || accessChanged {
 		result.RestartRequired = true
-		result.Reason = "协议或公网端口已变化，请重新执行客户端命令"
+		result.Reason = "协议、公网端口或访问方式已变化，请重新执行客户端命令"
 	}
 	if original.TargetHost != normalized.TargetHost || original.TargetPort != normalized.TargetPort {
 		result.RestartRequired = true
@@ -985,7 +1007,7 @@ func (s *Service) UpdateMapping(ctx context.Context, id, username string, patch 
 	result.Mapping = normalized
 	// 运行时收敛：协议或公网端口变化需关闭旧绑定，等待客户端重新建立。
 	if s.runtime != nil {
-		if protocolChanged || portChanged {
+		if protocolChanged || portChanged || accessChanged {
 			if s.runtime.TerminateMapping(id) {
 				result.Reason = "已关闭在线绑定；请重新执行客户端命令"
 			}
@@ -1036,6 +1058,9 @@ func (s *Service) applyMappingPatch(ctx context.Context, m *model.Mapping, p Map
 		} else {
 			m.TCPPort = nil
 		}
+	}
+	if p.TCPAccess != nil {
+		m.TCPAccess = *p.TCPAccess
 	}
 	if p.Enabled != nil {
 		m.Enabled = *p.Enabled

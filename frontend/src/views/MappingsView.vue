@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue"
-import { Check, Copy, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next"
-import { api, ApiError, type MappingCard } from "@/lib/api"
+import { Check, Copy, ExternalLink, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next"
+import { api, ApiError, type MappingCard, type MappingKey } from "@/lib/api"
 import { state } from "@/lib/session"
 import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
 import Alert from "@/components/ui/Alert.vue"
+import Switch from "@/components/ui/Switch.vue"
 
 const mappings = ref<MappingCard[]>([])
 const loading = ref(false)
@@ -32,6 +33,7 @@ const form = reactive({
   subdomain: "",
   anonymous: false,
   tcpPort: 0 as number | "",
+  tcpAccess: "ssh" as "direct" | "ssh",
   enabled: true,
 })
 
@@ -58,6 +60,7 @@ const tcpPortValue = computed(() => Number(form.tcpPort) || 0)
 const tcpError = computed(() => {
   if (form.protocol !== "tcp") return ""
   if (!allowTCP.value) return "当前账号未获准公开原生 TCP，无法创建 TCP 映射。"
+  if (form.tcpAccess === "ssh") return ""
   if (tcpPortValue.value <= 0) return ""
   if (!allowedPorts.value.length) return "当前账号没有固定端口权限，请留空使用自动分配端口。"
   if (!allowedPorts.value.includes(tcpPortValue.value)) {
@@ -130,6 +133,7 @@ function formatBytes(n: number): string {
 function accessText(m: MappingCard): string {
   if (m.protocol === "http") return m.url ?? "-"
   if (m.protocol === "tcp") {
+    if (m.tcp_access === "ssh") return "SSH 本地转发（不开放公网端口）"
     if (m.public_address) return m.public_address
     if (m.tcp_mode === "auto") return "随机端口（在线后可见）"
     if (m.tcp_mode === "fixed") return `端口 ${m.tcp_port ?? ""}（离线，预约保留）`
@@ -227,7 +231,8 @@ watch(
 function onProtocolChange() {
   protocolTouched.value = true
   form.targetPort = defaultPorts[form.protocol] ?? 0
-  if (form.protocol !== "tcp") form.tcpPort = 0
+  if (form.protocol === "tcp") form.tcpAccess = "ssh"
+  else form.tcpPort = 0
 }
 
 function openCreate() {
@@ -243,6 +248,7 @@ function openCreate() {
     subdomain: "",
     anonymous: false,
     tcpPort: 0,
+    tcpAccess: "ssh",
     enabled: true,
   })
   editorOpen.value = true
@@ -265,6 +271,7 @@ function openEdit(m: MappingCard) {
     tcpPort: m.protocol === "tcp" && (m.tcp_port ?? 0) > 0 && !allowedPorts.value.includes(m.tcp_port ?? 0)
       ? 0
       : m.tcp_port ?? 0,
+    tcpAccess: m.tcp_access ?? "direct",
     enabled: m.enabled,
   })
   editorOpen.value = true
@@ -286,8 +293,9 @@ function payload(): Record<string, unknown> {
     base.tcp_mode = "none"
     base.tcp_port = 0
   } else if (form.protocol === "tcp") {
-    base.tcp_mode = tcpPortValue.value > 0 ? "fixed" : "auto"
-    base.tcp_port = tcpPortValue.value > 0 ? tcpPortValue.value : 0
+    base.tcp_access = form.tcpAccess
+    base.tcp_mode = form.tcpAccess === "ssh" ? "auto" : tcpPortValue.value > 0 ? "fixed" : "auto"
+    base.tcp_port = form.tcpAccess === "direct" && tcpPortValue.value > 0 ? tcpPortValue.value : 0
   } else {
     // SSH/VNC/RDP 的 Web 入口是默认形态；原生 TCP 通过 CLI/API 显式配置。
     base.tcp_mode = "none"
@@ -348,6 +356,120 @@ async function remove(m: MappingCard) {
   }
 }
 
+const accessMapping = ref<MappingCard | null>(null)
+const mappingKeys = ref<MappingKey[]>([])
+const keyName = ref("")
+const keyPublicKey = ref("")
+const keyBusy = ref(false)
+const keyLoading = ref(false)
+const keyError = ref("")
+const keyNotice = ref("")
+const localPort = ref(13306)
+const accessCopied = ref("")
+
+function ownerAccessCommand(m: MappingCard) {
+  return `ssh -N -p ${m.ssh_port} ${m.username}@${m.ssh_host} -L ${localPort.value}:${m.id}:${m.target_port}`
+}
+
+function mappingKeyAccessCommand(m: MappingCard) {
+  return `ssh -i ~/.ssh/puretun-${m.id} -N -p ${m.ssh_port} ${m.username}@${m.ssh_host} -L ${localPort.value}:${m.id}:${m.target_port}`
+}
+
+function keygenCommand(m: MappingCard) {
+  return `ssh-keygen -t ed25519 -f ~/.ssh/puretun-${m.id} -C "puretun-${m.id}"`
+}
+
+function publicKeyFromFileCommand(m: MappingCard) {
+  return `cat ~/.ssh/puretun-${m.id}.pub`
+}
+
+async function loadAccessKeys(id: string) {
+  keyLoading.value = true
+  keyError.value = ""
+  try {
+    const resp = await api.get<{ keys: MappingKey[] }>(`/api/mappings/${id}/keys`)
+    mappingKeys.value = resp.keys ?? []
+  } catch (err) {
+    keyError.value = err instanceof ApiError ? err.message : "读取访问密钥失败"
+  } finally {
+    keyLoading.value = false
+  }
+}
+
+async function openAccess(m: MappingCard) {
+  accessMapping.value = m
+  keyName.value = ""
+  keyPublicKey.value = ""
+  keyError.value = ""
+  keyNotice.value = ""
+  accessCopied.value = ""
+  localPort.value = 13306
+  mappingKeys.value = []
+  await loadAccessKeys(m.id)
+}
+
+function closeAccess() {
+  accessMapping.value = null
+  mappingKeys.value = []
+  keyError.value = ""
+  keyNotice.value = ""
+}
+
+async function addAccessKey() {
+  if (!accessMapping.value || !keyName.value.trim() || !keyPublicKey.value.trim()) return
+  keyBusy.value = true
+  keyError.value = ""
+  keyNotice.value = ""
+  try {
+    await api.post(`/api/mappings/${accessMapping.value.id}/keys`, {
+      name: keyName.value.trim(),
+      public_key: keyPublicKey.value.trim(),
+    })
+    keyName.value = ""
+    keyPublicKey.value = ""
+    keyNotice.value = "访问公钥已添加；对方现在可以使用该私钥建立 SSH 本地转发。"
+    await loadAccessKeys(accessMapping.value.id)
+  } catch (err) {
+    keyError.value = err instanceof ApiError ? err.message : "添加访问公钥失败"
+  } finally {
+    keyBusy.value = false
+  }
+}
+
+async function removeAccessKey(key: MappingKey) {
+  if (!accessMapping.value) return
+  if (!window.confirm(`撤销访问公钥「${key.name}」？对方将不能再访问该映射。`)) return
+  keyBusy.value = true
+  keyError.value = ""
+  keyNotice.value = ""
+  try {
+    await api.del(`/api/mappings/${accessMapping.value.id}/keys/${key.id}`)
+    keyNotice.value = "访问公钥已撤销。"
+    await loadAccessKeys(accessMapping.value.id)
+  } catch (err) {
+    keyError.value = err instanceof ApiError ? err.message : "撤销访问公钥失败"
+  } finally {
+    keyBusy.value = false
+  }
+}
+
+async function copyAccess(text: string, key: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const textarea = document.createElement("textarea")
+    textarea.value = text
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand("copy")
+    document.body.removeChild(textarea)
+  }
+  accessCopied.value = key
+  window.setTimeout(() => {
+    if (accessCopied.value === key) accessCopied.value = ""
+  }, 1500)
+}
 
 onMounted(load)
 </script>
@@ -449,6 +571,16 @@ onMounted(load)
           <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
             <div class="-mr-2 flex items-center gap-1">
               <button
+                v-if="m.protocol === 'tcp'"
+                type="button"
+                class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                title="访问与密钥"
+                :aria-label="`管理 ${m.name} 的访问密钥`"
+                @click="openAccess(m)"
+              >
+                <KeyRound class="h-3.5 w-3.5" /><span class="hidden sm:inline">访问</span>
+              </button>
+              <button
                 type="button"
                 class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
                 :title="copied === m.id ? '已复制' : '复制命令'"
@@ -531,7 +663,7 @@ onMounted(load)
               <Label>子域（留空自动生成）</Label>
               <Input v-model="form.subdomain" placeholder="alice" />
             </div>
-            <div v-else-if="form.protocol === 'tcp'" class="space-y-1.5">
+            <div v-else-if="form.protocol === 'tcp' && form.tcpAccess === 'direct'" class="space-y-1.5">
               <Label>公网 TCP 端口（留空自动分配）</Label>
               <Input
                 v-model.number="form.tcpPort"
@@ -556,6 +688,22 @@ onMounted(load)
               <Input v-model.number="form.targetPort" type="number" min="0" max="65535" />
             </div>
           </div>
+          <div v-if="form.protocol === 'tcp'" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <p class="text-sm font-medium">公网 TCP 直连</p>
+                <p class="mt-0.5 text-xs text-neutral-500">关闭后不开放公网端口，只能通过 SSH 本地转发访问；映射级访问密钥仍可单独管理。</p>
+              </div>
+              <Switch
+                :model-value="form.tcpAccess === 'direct'"
+                label="允许公网 TCP 直连"
+                @update:model-value="form.tcpAccess = $event ? 'direct' : 'ssh'"
+              />
+            </div>
+            <p v-if="form.tcpAccess === 'direct'" class="mt-2 text-xs text-amber-600 dark:text-amber-400">
+              公网直连端口没有额外访问控制，任何能连接该端口的人都可以尝试访问目标服务；建议关闭并使用 SSH 本地转发。
+            </p>
+          </div>
           <p v-if="recommendation" class="text-xs text-neutral-500">{{ recommendation }}</p>
           <p v-if="tcpError" class="text-xs text-red-600 dark:text-red-400">{{ tcpError }}</p>
           <label v-if="form.protocol === 'http'" class="flex items-center gap-2 text-sm">
@@ -566,7 +714,7 @@ onMounted(load)
             <input v-model="form.enabled" type="checkbox" />
             启用映射
           </label>
-          <p v-if="form.protocol === 'tcp'" class="text-xs text-neutral-500">
+          <p v-if="form.protocol === 'tcp' && form.tcpAccess === 'direct'" class="text-xs text-neutral-500">
             {{ allowedPorts.length ? `可指定端口：${allowedPorts.join("、")}；留空使用随机端口。` : "留空时使用端口池随机分配；没有固定端口权限时不能填写数字。" }}
           </p>
           <p class="text-xs text-neutral-500">协议或公网端口变化会关闭在线绑定，需要重新执行客户端命令；声明目标只用于展示。SSH/VNC/RDP 默认仅 Web 入口。</p>
@@ -575,6 +723,102 @@ onMounted(load)
             <Button type="submit" :disabled="saving || !!tcpError">{{ saving ? "保存中…" : "保存" }}</Button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <div v-if="accessMapping" class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
+      <div class="mt-8 w-full max-w-2xl rounded-2xl border border-neutral-200 bg-white p-5 shadow-xl sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold">访问与密钥</h2>
+            <p class="mt-1 text-xs text-neutral-500">{{ accessMapping.name }} · TCP · {{ accessMapping.tcp_access === "ssh" ? "仅 SSH 本地转发" : "公网直连 + SSH 本地转发" }}</p>
+          </div>
+          <Button variant="ghost" size="sm" @click="closeAccess">关闭</Button>
+        </div>
+
+        <Alert v-if="keyError" tone="error" class="mt-3">{{ keyError }}</Alert>
+        <Alert v-if="keyNotice" tone="success" class="mt-3">{{ keyNotice }}</Alert>
+
+        <div v-if="accessMapping.tcp_access === 'direct'" class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          该映射当前开放了公网 TCP 直连端口，访问密钥不会保护这个公网端口；如不需要直连，请在编辑映射中关闭“公网 TCP 直连”。
+        </div>
+
+        <div class="mt-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold">自己的 SSH 访问 ({{ accessMapping.username }})</h3>
+            <div class="flex items-center gap-1.5 text-xs text-neutral-500">
+              本地端口
+              <input v-model.number="localPort" type="number" min="1" max="65535" class="h-8 w-20 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900" />
+            </div>
+          </div>
+          <p class="mt-1 text-xs text-neutral-500">使用你的账号公钥或密码，通过 SSH 本地转发访问；不需要额外添加访问密钥。</p>
+          <div class="mt-3 flex items-start gap-2">
+            <code class="min-w-0 flex-1 break-all rounded-lg bg-neutral-100 p-2 font-mono text-[11px] leading-5 dark:bg-neutral-950">{{ ownerAccessCommand(accessMapping) }}</code>
+            <Button size="sm" variant="outline" @click="copyAccess(ownerAccessCommand(accessMapping), 'owner')">{{ accessCopied === "owner" ? "已复制" : "复制" }}</Button>
+          </div>
+        </div>
+
+        <div class="mt-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+          <h3 class="text-sm font-semibold">映射级访问密钥</h3>
+          <p class="mt-1 text-xs leading-5 text-neutral-500">
+            对方只需生成一把 SSH 密钥并把公钥添加到这里（无需 PureTun 账号）；对方使用私钥执行下面的命令，只能访问本映射。
+          </p>
+          <div class="mt-3 space-y-2">
+            <div>
+              <p class="mb-1 text-xs font-medium text-neutral-500">对方生成密钥</p>
+              <div class="flex items-start gap-2">
+                <code class="min-w-0 flex-1 break-all rounded-lg bg-neutral-100 p-2 font-mono text-[11px] dark:bg-neutral-950">{{ keygenCommand(accessMapping) }}</code>
+                <Button size="sm" variant="outline" @click="copyAccess(keygenCommand(accessMapping), 'keygen')">{{ accessCopied === "keygen" ? "已复制" : "复制" }}</Button>
+              </div>
+            </div>
+            <div>
+              <p class="mb-1 text-xs font-medium text-neutral-500">对方访问命令</p>
+              <div class="flex items-start gap-2">
+                <code class="min-w-0 flex-1 break-all rounded-lg bg-neutral-100 p-2 font-mono text-[11px] leading-5 dark:bg-neutral-950">{{ mappingKeyAccessCommand(accessMapping) }}</code>
+                <Button size="sm" variant="outline" @click="copyAccess(mappingKeyAccessCommand(accessMapping), 'key')">{{ accessCopied === "key" ? "已复制" : "复制" }}</Button>
+              </div>
+            </div>
+            <p class="text-xs text-neutral-500">对方需把 <code class="font-mono">~/.ssh/puretun-{{ accessMapping.id }}.pub</code> 内容发给映射所有者，由所有者添加到下方。</p>
+          </div>
+        </div>
+
+        <div class="mt-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold">已添加的访问公钥</h3>
+            <span class="text-xs text-neutral-500">{{ mappingKeys.length }} / 32</span>
+          </div>
+          <div v-if="keyLoading" class="mt-3 text-xs text-neutral-500">加载中…</div>
+          <ul v-else-if="mappingKeys.length" class="mt-3 divide-y divide-neutral-100 dark:divide-neutral-800">
+            <li v-for="key in mappingKeys" :key="key.id" class="flex items-center justify-between gap-3 py-2 text-sm">
+              <div class="min-w-0">
+                <p class="truncate font-medium">{{ key.name }}</p>
+                <p class="mt-0.5 truncate font-mono text-[11px] text-neutral-500">{{ key.fingerprint }}</p>
+              </div>
+              <Button size="sm" variant="outline" class="shrink-0" :disabled="keyBusy" @click="removeAccessKey(key)">撤销</Button>
+            </li>
+          </ul>
+          <p v-else class="mt-3 text-xs text-neutral-500">尚未添加访问公钥；映射所有者仍可使用自己的账号访问。</p>
+
+          <form class="mt-4 grid gap-3 border-t border-neutral-200 pt-4 md:grid-cols-[1fr_2fr_auto] dark:border-neutral-800" @submit.prevent="addAccessKey">
+            <div class="space-y-1.5">
+              <Label>名称</Label>
+              <Input v-model="keyName" required placeholder="例如 张三笔记本" />
+            </div>
+            <div class="space-y-1.5 md:row-span-2">
+              <Label>公钥</Label>
+              <textarea
+                v-model="keyPublicKey"
+                required
+                rows="3"
+                class="w-full resize-y rounded-md border border-neutral-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-900"
+                placeholder="ssh-ed25519 AAAA..."
+              />
+            </div>
+            <div class="flex items-end">
+              <Button type="submit" :disabled="keyBusy || !keyName.trim() || !keyPublicKey.trim()">{{ keyBusy ? "添加中…" : "添加公钥" }}</Button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   </div>

@@ -138,6 +138,7 @@ export interface MappingCard {
   subdomain?: string
   tcp_mode: "none" | "auto" | "fixed"
   tcp_port?: number
+  tcp_access: "direct" | "ssh"
   revision: number
   created_at: string
   updated_at: string
@@ -150,6 +151,17 @@ export interface MappingCard {
   web_path?: string
   ssh_host: string
   ssh_port: number
+}
+
+export interface MappingKey {
+  id: number
+  mapping_id: string
+  name: string
+  algorithm: string
+  public_key: string
+  fingerprint: string
+  enabled: boolean
+  created_at: string
 }
 
 export interface MappingUpdateResult {

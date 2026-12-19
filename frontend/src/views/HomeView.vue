@@ -119,7 +119,7 @@ onMounted(load)
               <span class="truncate font-medium">{{ m.name }}</span>
               <span class="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide" :class="protocolClass(m.protocol)">{{ m.protocol }}</span>
             </div>
-            <p class="mt-0.5 truncate font-mono text-[11px] text-neutral-500">{{ m.url || m.public_address || m.web_path || "Web-only" }}</p>
+            <p class="mt-0.5 truncate font-mono text-[11px] text-neutral-500">{{ m.url || (m.protocol === "tcp" && m.tcp_access === "ssh" ? "SSH 本地转发" : m.public_address) || m.web_path || "Web-only" }}</p>
           </div>
           <ArrowUpRight v-if="m.url || m.web_path" class="h-4 w-4 shrink-0 text-neutral-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
         </component>

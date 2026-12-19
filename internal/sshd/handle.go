@@ -32,6 +32,10 @@ type connState struct {
 	conn     *session.ConnSession
 	username string
 
+	// mappingShareID 非空表示该连接由映射级访问公钥认证，只能访问该映射。
+	mappingShareID        string
+	mappingKeyFingerprint string
+
 	// stderr 回显：session channel 建立前缓存 pending，建立后立即 flush。
 	stderrMu    sync.Mutex
 	stderrW     atomic.Pointer[io.Writer]
@@ -92,6 +96,20 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 
 	username := sshConn.Permissions.Extensions["puretun-username"]
 	method := sshConn.Permissions.Extensions["puretun-method"]
+	shareID := sshConn.Permissions.Extensions["puretun-mapping-id"]
+	keyFingerprint := sshConn.Permissions.Extensions["puretun-mapping-fingerprint"]
+	if shareID != "" {
+		// 认证后再次校验，防止认证与建连之间映射或公钥被撤销。
+		if s.opts.MappingKeyAuth == nil {
+			_ = sshConn.Close()
+			return
+		}
+		m := s.opts.MappingKeyAuth(username, keyFingerprint)
+		if m == nil || m.ID != shareID || m.Username != username {
+			_ = sshConn.Close()
+			return
+		}
+	}
 	entry := s.opts.UserByUsername(username)
 	if entry == nil || !entry.IsEnabled() || entry.IsExpired() {
 		_ = sshConn.Close()
@@ -114,9 +132,13 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 		_ = sshConn.Close()
 		return
 	}
-	s.opts.Logger.Info("SSH 连接建立", "conn", id, "username", username, "remote", sshConn.RemoteAddr(), "auth", method)
+	s.opts.Logger.Info("SSH 连接建立", "conn", id, "username", username, "remote", sshConn.RemoteAddr(), "auth", method, "mapping", shareID)
 
-	state := &connState{server: s, sshConn: sshConn, conn: conn, username: username, bindings: map[string]string{}}
+	state := &connState{
+		server: s, sshConn: sshConn, conn: conn, username: username,
+		mappingShareID: shareID, mappingKeyFingerprint: keyFingerprint,
+		bindings: map[string]string{},
+	}
 	go state.serveGlobalRequests(ctx, reqs)
 	go state.serveChannels(ctx, chans)
 
@@ -130,6 +152,14 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 // serveChannels 接受 session / direct-tcpip channel；flush pending 回显消息。
 func (st *connState) serveChannels(ctx context.Context, chans <-chan ssh.NewChannel) {
 	for newCh := range chans {
+		if st.mappingShareID != "" {
+			if newCh.ChannelType() != "direct-tcpip" {
+				_ = newCh.Reject(ssh.Prohibited, "mapping access key only allows SSH local forwarding")
+				continue
+			}
+			st.handleDirectTCPIP(ctx, newCh)
+			continue
+		}
 		switch newCh.ChannelType() {
 		case "direct-tcpip":
 			st.handleDirectTCPIP(ctx, newCh)
@@ -190,8 +220,25 @@ func (st *connState) serveSessionRequests(ch ssh.Channel, reqs <-chan *ssh.Reque
 	_ = ch.Close()
 }
 
-// handleDirectTCPIP 处理 ssh -D（动态转发 / SOCKS）产生的 direct-tcpip 通道。
+// handleDirectTCPIP 处理 direct-tcpip：优先按映射 ID 路由到映射目标，其余走 ssh -D 出站代理。
 func (st *connState) handleDirectTCPIP(ctx context.Context, newCh ssh.NewChannel) {
+	var p tcpproxy.ForwardedTCPIPPayload
+	if err := ssh.Unmarshal(newCh.ExtraData(), &p); err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, "bad direct-tcpip payload")
+		return
+	}
+	host := p.ConnectedAddr
+	if host == "" {
+		host = "localhost"
+	}
+	if id, ok := mappingIDFromBindAddr(host); ok {
+		st.handleMappingDirectTCPIP(ctx, newCh, id)
+		return
+	}
+	if st.mappingShareID != "" {
+		_ = newCh.Reject(ssh.Prohibited, "mapping access key only allows its own mapping")
+		return
+	}
 	if !st.server.opts.EgressEnabled {
 		_ = newCh.Reject(ssh.Prohibited, "egress disabled")
 		return
@@ -201,16 +248,7 @@ func (st *connState) handleDirectTCPIP(ctx context.Context, newCh ssh.NewChannel
 		_ = newCh.Reject(ssh.Prohibited, "egress not allowed for this user")
 		return
 	}
-	var p tcpproxy.ForwardedTCPIPPayload
-	if err := ssh.Unmarshal(newCh.ExtraData(), &p); err != nil {
-		_ = newCh.Reject(ssh.ConnectionFailed, "bad direct-tcpip payload")
-		return
-	}
-	host := p.ConnectedAddr
 	port := int(p.ConnectedPort)
-	if host == "" {
-		host = "localhost"
-	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	if denied := st.egressDenied(host); denied {
 		_ = newCh.Reject(ssh.Prohibited, "target denied by egress.deny_cidrs")
@@ -223,7 +261,7 @@ func (st *connState) handleDirectTCPIP(ctx context.Context, newCh ssh.NewChannel
 	upstream, err := dialEgress(ctx, host, port, timeout, st.server.opts.EgressDenyPrefixes, 2)
 	if err != nil {
 		st.server.opts.Logger.Info("direct-tcpip 拨号失败", "conn", st.conn.ID, "target", target, "err", err)
-		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		_ = newCh.Reject(ssh.ConnectionFailed, "egress dial failed")
 		return
 	}
 	ch, reqs, err := newCh.Accept()
@@ -241,6 +279,61 @@ func (st *connState) handleDirectTCPIP(ctx context.Context, newCh ssh.NewChannel
 		func(n int64) { binding.BytesOut.Add(n) },
 	)
 	untrack()
+}
+
+// handleMappingDirectTCPIP 将 ssh -L 的映射目标（mp-<id>）路由到该映射当前反向绑定。
+// 仅映射所有者，或持有该映射访问密钥的受限 SSH 会话可访问。
+func (st *connState) handleMappingDirectTCPIP(ctx context.Context, newCh ssh.NewChannel, mappingID string) {
+	if st.mappingShareID != "" {
+		if st.mappingShareID != mappingID || st.mappingKeyFingerprint == "" || st.server.opts.MappingKeyAuth == nil {
+			_ = newCh.Reject(ssh.Prohibited, "mapping access key does not grant this mapping")
+			return
+		}
+		current := st.server.opts.MappingKeyAuth(st.username, st.mappingKeyFingerprint)
+		if current == nil || current.ID != mappingID || current.Username != st.username {
+			_ = newCh.Reject(ssh.Prohibited, "mapping access key revoked or mapping changed")
+			return
+		}
+	}
+	m, err := st.server.opts.Mapping(mappingID)
+	if err != nil || m == nil {
+		_ = newCh.Reject(ssh.Prohibited, "mapping not found")
+		return
+	}
+	if m.Username != st.username {
+		_ = newCh.Reject(ssh.Prohibited, "mapping does not belong to this user")
+		return
+	}
+	if m.Protocol != model.ProtocolTCP {
+		_ = newCh.Reject(ssh.Prohibited, "SSH local forwarding is only available for TCP mappings")
+		return
+	}
+	if !m.Enabled || !st.allowTCP() {
+		_ = newCh.Reject(ssh.Prohibited, "mapping disabled")
+		return
+	}
+	binding, ok := st.server.opts.Registry.LookupByMapping(mappingID)
+	if !ok || !binding.Enabled() {
+		_ = newCh.Reject(ssh.ConnectionFailed, "mapping offline")
+		return
+	}
+	upstream, err := binding.Dial(ctx)
+	if err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, "mapping target unavailable")
+		return
+	}
+	ch, reqs, err := newCh.Accept()
+	if err != nil {
+		_ = upstream.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	tun := &channelConn{ch: ch, local: upstream.LocalAddr(), remote: upstream.RemoteAddr()}
+	st.server.opts.Logger.Info("direct-tcpip 映射访问", "conn", st.conn.ID, "username", st.username, "mapping", mappingID)
+	tcpproxy.Forward(upstream, tun,
+		func(n int64) { binding.BytesIn.Add(n) },
+		func(n int64) { binding.BytesOut.Add(n) },
+	)
 }
 
 // egressDenied 判断目标 host 是否命中 deny_cidrs。
@@ -282,6 +375,12 @@ func ipIsDenied(ip net.IP, prefixes []netip.Prefix) bool {
 // serveGlobalRequests 处理 tcpip-forward / cancel-tcpip-forward。
 func (st *connState) serveGlobalRequests(ctx context.Context, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if st.mappingShareID != "" {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			continue
+		}
 		switch req.Type {
 		case "tcpip-forward":
 			st.handleForward(ctx, req)
@@ -353,7 +452,11 @@ func (st *connState) bindMapping(ctx context.Context, req *ssh.Request, mappingI
 		st.allocateHTTP(req, mappingID, clientPort, m)
 	case model.ProtocolTCP:
 		if !st.allowTCP() {
-			st.replyForwardError(req, "native TCP exposure is not allowed for this user")
+			st.replyForwardError(req, "TCP mappings are not allowed for this user")
+			return
+		}
+		if m.TCPAccess == model.TCPAccessSSH {
+			st.allocateSSHOnly(req, mappingID, m)
 			return
 		}
 		st.allocateTCP(req, mappingID, clientPort, m)
@@ -568,6 +671,40 @@ func (st *connState) allocateTCP(req *ssh.Request, bindAddr string, clientPort i
 	}
 	st.server.opts.Logger.Info("tcpip-forward(tcp) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "port", port)
 	st.writeStderr(fmt.Sprintf("TCP tunnel: %s:%d\r\n", st.server.opts.RootDomain, port))
+}
+
+// allocateSSHOnly 为仅 SSH 本地转发的 TCP 映射分配内部逻辑端口，不创建公网监听。
+func (st *connState) allocateSSHOnly(req *ssh.Request, bindAddr string, m *model.Mapping) {
+	binding := session.NewBinding(uuid.NewString())
+	binding.Type = session.TunnelSSH
+	binding.Protocol = model.ProtocolTCP
+	binding.MappingID = m.ID
+	binding.BindAddr, binding.ReplyPort = bindAddr, 0
+	binding.SetEnabled(m.Enabled)
+	if err := st.server.opts.Registry.AddBinding(st.conn.ID, binding); err != nil {
+		st.replyForwardError(req, bindingErrorText(err))
+		return
+	}
+	logical := binding.LogicalPort
+	binding.BindAddr, binding.ReplyPort = bindAddr, logical
+	binding.SetDial(func(context.Context) (net.Conn, error) {
+		if !binding.Enabled() {
+			return nil, ErrBindingDisabled
+		}
+		conn, err := st.openForwarded(bindAddr, logical)
+		if err != nil {
+			return nil, err
+		}
+		return newTrackedConn(conn, binding, false), nil
+	})
+	st.rememberBinding(bindAddr, 0, logical, binding.ID)
+	if req.WantReply {
+		reply := make([]byte, 4)
+		binary.BigEndian.PutUint32(reply, uint32(logical))
+		_ = req.Reply(true, reply)
+	}
+	st.server.opts.Logger.Info("tcpip-forward(ssh) 分配", "conn", st.conn.ID, "mapping", binding.MappingID, "logical_port", logical)
+	st.writeStderr(fmt.Sprintf("SSH mapping %s ready; use ssh -L with %s:<target port>\r\n", m.ID, m.ID))
 }
 
 // allocateWebOnly 为 SSH/VNC/RDP 映射分配内部逻辑端口，不创建公网监听。

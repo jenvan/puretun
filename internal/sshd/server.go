@@ -32,9 +32,11 @@ type Options struct {
 	Registry        *session.Registry
 	Limiter         *ratelimit.Limiter
 
-	// PasswordAuth 校验用户名口令；KeyAuth 按 SHA256 指纹校验公钥认证。
+	// PasswordAuth 校验用户名口令；KeyAuth 按 SHA256 指纹校验账号公钥认证。
 	PasswordAuth func(username, password string) *model.User
 	KeyAuth      func(username, fingerprint string) *model.User
+	// MappingKeyAuth 校验映射级访问公钥；返回的映射决定该会话可访问的唯一映射。
+	MappingKeyAuth func(username, fingerprint string) *model.Mapping
 	// UserByUsername 在已认证后按用户名取用户（不校验密码）。
 	UserByUsername func(username string) *model.User
 	// MaxConnections 返回用户有效的并发连接配额。
@@ -154,11 +156,16 @@ func (s *Server) authorize(meta ssh.ConnMetadata) (string, error) {
 	return ip, nil
 }
 
-func (s *Server) permissions(username, method string) *ssh.Permissions {
-	return &ssh.Permissions{Extensions: map[string]string{
+func (s *Server) permissions(username, method, mappingID, mappingFingerprint string) *ssh.Permissions {
+	extensions := map[string]string{
 		"puretun-username": username,
 		"puretun-method":   method,
-	}}
+	}
+	if mappingID != "" {
+		extensions["puretun-mapping-id"] = mappingID
+		extensions["puretun-mapping-fingerprint"] = mappingFingerprint
+	}
+	return &ssh.Permissions{Extensions: extensions}
 }
 
 // passwordCallback 校验用户名与口令认证。
@@ -173,7 +180,7 @@ func (s *Server) passwordCallback(meta ssh.ConnMetadata, password []byte) (*ssh.
 		s.opts.Logger.Info("口令认证失败", "ip", ip, "username", username)
 		return nil, errors.New("authentication failed")
 	}
-	return s.permissions(username, "password"), nil
+	return s.permissions(username, "password", "", ""), nil
 }
 
 // publicKeyCallback 校验用户具名公钥；指纹未登记时通知客户端换用其他凭据。
@@ -185,12 +192,18 @@ func (s *Server) publicKeyCallback(meta ssh.ConnMetadata, key ssh.PublicKey) (*s
 	username := meta.User()
 	fingerprint := ssh.FingerprintSHA256(key)
 	entry := s.opts.KeyAuth(username, fingerprint)
-	if entry == nil || !entry.IsEnabled() {
-		s.opts.Logger.Info("公钥认证失败", "ip", ip, "username", username, "fingerprint", fingerprint)
-		return nil, errors.New("authentication failed")
+	if entry != nil && entry.IsEnabled() {
+		s.opts.Logger.Info("公钥认证通过", "ip", ip, "username", username, "fingerprint", fingerprint)
+		return s.permissions(username, "publickey", "", ""), nil
 	}
-	s.opts.Logger.Info("公钥认证通过", "ip", ip, "username", username, "fingerprint", fingerprint)
-	return s.permissions(username, "publickey"), nil
+	if s.opts.MappingKeyAuth != nil {
+		if m := s.opts.MappingKeyAuth(username, fingerprint); m != nil && m.Username == username {
+			s.opts.Logger.Info("映射访问公钥认证通过", "ip", ip, "username", username, "mapping", m.ID)
+			return s.permissions(username, "mapping-key", m.ID, fingerprint), nil
+		}
+	}
+	s.opts.Logger.Info("公钥认证失败", "ip", ip, "username", username, "fingerprint", fingerprint)
+	return nil, errors.New("authentication failed")
 }
 
 func remoteIP(addr net.Addr) string {

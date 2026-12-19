@@ -37,11 +37,16 @@ ssh -T -i ~/.ssh/id_ed25519 -p 42222 alice@tunnel.example.com -R mp-kvdqamut82:0
 ./bin/puretun mapping add alice db --protocol tcp --target localhost:5432 --tcp-mode fixed --tcp-port 15432
 ssh -T -i ~/.ssh/id_ed25519 -p 42222 -R <映射ID>:0:localhost:5432 alice@tunnel.example.com
 
+# 推荐：仅 SSH 本地转发（不开放公网端口），访问端用 -L
+./bin/puretun mapping add alice dbssh --protocol tcp --tcp-access ssh --target localhost:5432
+ssh -T -i ~/.ssh/id_ed25519 -p 42222 -R <映射ID>:0:localhost:5432 alice@tunnel.example.com
+ssh -N -i ~/.ssh/id_ed25519 -p 42222 -L 13306:<映射ID>:5432 alice@tunnel.example.com
+
 # 临时快捷隧道（不建持久映射）
 ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 ```
 
-`tunnel.example.com` 是示例域名。部署时将 `domain.root` 改为自己的域名，并设置根域和通配子域的 DNS。未注册、被禁用或过期的用户无法建立隧道。HTTP 映射默认仅所有者可访问：浏览器访问子域会跳转根域登录/授权，通过后写入 host-only 网关会话；需要在映射页显式开启「允许匿名」才会放行未登录访问。同一用户可在配额内保持多条 SSH 连接，单条连接可挂多个 `-R`；协议、固定公网端口或声明目标变化后需重新执行命令，`mapping update` 或映射页会给出提示。
+`tunnel.example.com` 是示例域名。部署时将 `domain.root` 改为自己的域名，并设置根域和通配子域的 DNS。未注册、被禁用或过期的用户无法建立隧道。HTTP 映射默认仅所有者可访问：浏览器访问子域会跳转根域登录/授权，通过后写入 host-only 网关会话；需要在映射页显式开启「允许匿名」才会放行未登录访问。TCP 映射可在“访问”中管理映射级 SSH 访问公钥，对方无需账号即可通过 `ssh -L` 访问单个映射；任何账号/密钥都不能访问其他用户映射。同一用户可在配额内保持多条 SSH 连接，单条连接可挂多个 `-R`；协议、固定公网端口、访问方式或声明目标变化后需重新执行命令，`mapping update` 或映射页会给出提示。
 
 ## Docker 生产部署
 

@@ -85,7 +85,7 @@ func (r *Registry) AddBinding(connID string, b *TunnelBinding) error {
 	if err := r.checkBindingLocked(b); err != nil {
 		return err
 	}
-	if b.Type == TunnelWebOnly && b.LogicalPort == 0 {
+	if (b.Type == TunnelWebOnly || b.Type == TunnelSSH) && b.LogicalPort == 0 {
 		port, err := r.pickLogicalLocked()
 		if err != nil {
 			return err
@@ -113,7 +113,7 @@ func (r *Registry) checkBindingLocked(b *TunnelBinding) error {
 		if _, exists := r.byPort[b.Port]; exists {
 			return ErrPortInUse
 		}
-	case TunnelWebOnly:
+	case TunnelWebOnly, TunnelSSH:
 		if b.LogicalPort != 0 {
 			if _, exists := r.byLogical[b.LogicalPort]; exists {
 				return ErrPortInUse
@@ -129,7 +129,7 @@ func (r *Registry) indexBindingLocked(b *TunnelBinding) {
 		r.bySubdomain[b.Subdomain] = b
 	case TunnelTCP:
 		r.byPort[b.Port] = b
-	case TunnelWebOnly:
+	case TunnelWebOnly, TunnelSSH:
 		if b.LogicalPort != 0 {
 			r.byLogical[b.LogicalPort] = b
 		}
@@ -150,7 +150,7 @@ func (r *Registry) detachBindingLocked(b *TunnelBinding) {
 		if r.byPort[b.Port] == b {
 			delete(r.byPort, b.Port)
 		}
-	case TunnelWebOnly:
+	case TunnelWebOnly, TunnelSSH:
 		if r.byLogical[b.LogicalPort] == b {
 			delete(r.byLogical, b.LogicalPort)
 		}

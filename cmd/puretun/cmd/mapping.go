@@ -20,6 +20,7 @@ var (
 	mapSubdomain string
 	mapTCPMode   string
 	mapTCPPort   int
+	mapTCPAccess string
 	mapAnonymous bool
 	mapUsername  string
 )
@@ -43,11 +44,13 @@ var mappingListCmd = &cobra.Command{
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tUSER\tPROTOCOL\tNAME\tTARGET\tSUBDOMAIN\tPUBLIC_TCP\tONLINE\tENABLED\tANON")
+		fmt.Fprintln(tw, "ID\tUSER\tPROTOCOL\tNAME\tTARGET\tSUBDOMAIN\tPUBLIC_TCP\tACCESS\tONLINE\tENABLED\tANON")
 		for _, item := range list {
 			m := item.Mapping
 			public := "-"
-			if m.TCPPort != nil {
+			if m.TCPAccess == model.TCPAccessSSH {
+				public = "-"
+			} else if m.TCPPort != nil {
 				public = fmt.Sprintf("fixed:%d", *m.TCPPort)
 			} else if m.TCPMode != "" && m.TCPMode != model.TCPModeNone {
 				public = m.TCPMode
@@ -56,8 +59,8 @@ var mappingListCmd = &cobra.Command{
 			if item.Online {
 				online = "yes"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s:%d\t%s\t%s\t%s\t%v\t%v\n",
-				m.ID, m.Username, m.Protocol, m.Name, m.TargetHost, m.TargetPort, m.Subdomain, public, online, m.Enabled, m.Anonymous)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s:%d\t%s\t%s\t%s\t%s\t%v\t%v\n",
+				m.ID, m.Username, m.Protocol, m.Name, m.TargetHost, m.TargetPort, m.Subdomain, public, m.TCPAccess, online, m.Enabled, m.Anonymous)
 		}
 		return tw.Flush()
 	},
@@ -70,7 +73,7 @@ var mappingAddCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		in := service.MappingInput{
 			Username: args[0], Name: args[1], Group: mapGroup, Protocol: mapProtocol,
-			Anonymous: mapAnonymous, Subdomain: mapSubdomain, TCPMode: mapTCPMode, TCPPort: mapTCPPort,
+			Anonymous: mapAnonymous, Subdomain: mapSubdomain, TCPMode: mapTCPMode, TCPPort: mapTCPPort, TCPAccess: mapTCPAccess,
 		}
 		host, port, err := splitTarget(mapTarget)
 		if err != nil {
@@ -135,6 +138,9 @@ var mappingUpdateCmd = &cobra.Command{
 		if cmd.Flags().Changed("tcp-port") {
 			port := mapTCPPort
 			patch.TCPPort = &port
+		}
+		if cmd.Flags().Changed("tcp-access") {
+			patch.TCPAccess = &mapTCPAccess
 		}
 		if cmd.Flags().Changed("enabled") {
 			enabled, _ := cmd.Flags().GetBool("enabled")
@@ -233,7 +239,9 @@ func splitTarget(s string) (string, int, error) {
 
 func printMapping(m model.Mapping) {
 	public := "-"
-	if m.TCPPort != nil {
+	if m.TCPAccess == model.TCPAccessSSH {
+		public = "-"
+	} else if m.TCPPort != nil {
 		public = fmt.Sprintf("fixed:%d", *m.TCPPort)
 	} else if m.TCPMode != model.TCPModeNone {
 		public = m.TCPMode
@@ -242,8 +250,8 @@ func printMapping(m model.Mapping) {
 	if m.TargetHost != "" || m.TargetPort != 0 {
 		target = fmt.Sprintf("%s:%d", m.TargetHost, m.TargetPort)
 	}
-	fmt.Printf("ID:        %s\nUsername:  %s\nName:      %s\nGroup:     %s\nProtocol:  %s\nTarget:    %s\nSubdomain: %s\nPublicTCP: %s\nEnabled:   %v\nAnonymous: %v\nRevision:  %d\n",
-		m.ID, m.Username, m.Name, m.Group, m.Protocol, target, m.Subdomain, public, m.Enabled, m.Anonymous, m.Revision)
+	fmt.Printf("ID:        %s\nUsername:  %s\nName:      %s\nGroup:     %s\nProtocol:  %s\nTarget:    %s\nSubdomain: %s\nPublicTCP: %s\nTCPAccess: %s\nEnabled:   %v\nAnonymous: %v\nRevision:  %d\n",
+		m.ID, m.Username, m.Name, m.Group, m.Protocol, target, m.Subdomain, public, m.TCPAccess, m.Enabled, m.Anonymous, m.Revision)
 }
 
 func init() {
@@ -253,6 +261,7 @@ func init() {
 	mappingAddCmd.Flags().StringVar(&mapSubdomain, "subdomain", "", "HTTP 固定子域，省略自动生成")
 	mappingAddCmd.Flags().StringVar(&mapTCPMode, "tcp-mode", "", "公网 TCP：none|auto|fixed")
 	mappingAddCmd.Flags().IntVar(&mapTCPPort, "tcp-port", 0, "固定公网端口（tcp-mode=fixed）")
+	mappingAddCmd.Flags().StringVar(&mapTCPAccess, "tcp-access", "direct", "TCP 访问方式：direct 公网直连|ssh 仅 SSH 本地转发")
 	mappingAddCmd.Flags().BoolVar(&mapAnonymous, "anonymous", false, "HTTP 允许匿名访问")
 
 	mappingUpdateCmd.Flags().StringVar(&mapName, "name", "", "映射名称")
@@ -262,6 +271,7 @@ func init() {
 	mappingUpdateCmd.Flags().StringVar(&mapSubdomain, "subdomain", "", "HTTP 固定子域")
 	mappingUpdateCmd.Flags().StringVar(&mapTCPMode, "tcp-mode", "", "公网 TCP：none|auto|fixed")
 	mappingUpdateCmd.Flags().IntVar(&mapTCPPort, "tcp-port", 0, "固定公网端口，0 表示取消预约")
+	mappingUpdateCmd.Flags().StringVar(&mapTCPAccess, "tcp-access", "", "TCP 访问方式：direct 公网直连|ssh 仅 SSH 本地转发")
 	mappingUpdateCmd.Flags().BoolVar(&mapAnonymous, "anonymous", false, "HTTP 允许匿名访问")
 	mappingUpdateCmd.Flags().Bool("enabled", true, "映射开关")
 

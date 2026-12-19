@@ -184,7 +184,74 @@ func (s Store) DeleteSSHKey(ctx context.Context, username, name string) error {
 	return err
 }
 
-const mappingColumns = "id,username,name,group_name,protocol,target_host,target_port,enabled,anonymous,subdomain,tcp_mode,tcp_port,revision,created_at,updated_at"
+const mappingKeyColumns = "id,mapping_id,name,algorithm,public_key,fingerprint,enabled,created_at"
+
+func scanMappingKey(s rowScanner) (model.MappingKey, error) {
+	var k model.MappingKey
+	var created int64
+	if err := s.Scan(&k.ID, &k.MappingID, &k.Name, &k.Algorithm, &k.PublicKey, &k.Fingerprint, &k.Enabled, &created); err != nil {
+		return k, err
+	}
+	k.CreatedAt = time.Unix(0, created).UTC()
+	return k, nil
+}
+
+func (s Store) MappingKeys(ctx context.Context, mappingID string) ([]model.MappingKey, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT "+mappingKeyColumns+" FROM mapping_keys WHERE mapping_id=? ORDER BY id", mappingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := []model.MappingKey{}
+	for rows.Next() {
+		k, err := scanMappingKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
+func (s Store) AddMappingKey(ctx context.Context, k model.MappingKey) error {
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO mapping_keys(mapping_id,name,algorithm,public_key,fingerprint,enabled,created_at) VALUES(?,?,?,?,?,?,?)",
+		k.MappingID, k.Name, k.Algorithm, k.PublicKey, k.Fingerprint, k.Enabled, k.CreatedAt.UnixNano())
+	return err
+}
+
+func (s Store) DeleteMappingKey(ctx context.Context, mappingID string, id int64) error {
+	result, err := s.DB.ExecContext(ctx, "DELETE FROM mapping_keys WHERE id=? AND mapping_id=?", id, mappingID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// MappingKeyByFingerprint 返回启用映射密钥所属的映射；只返回启用密钥。
+func (s Store) MappingKeyByFingerprint(ctx context.Context, fingerprint string) (model.Mapping, error) {
+	return scanMapping(s.DB.QueryRowContext(ctx,
+		"SELECT "+mappingColumns+" FROM mappings WHERE id=(SELECT mapping_id FROM mapping_keys WHERE fingerprint=? AND enabled=1)", fingerprint))
+}
+
+// MappingKeyFingerprintExists 报告指纹是否已用于映射公钥。
+func (s Store) MappingKeyFingerprintExists(ctx context.Context, fingerprint string) (bool, error) {
+	var exists bool
+	err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mapping_keys WHERE fingerprint=?)", fingerprint).Scan(&exists)
+	return exists, err
+}
+
+// KeyFingerprintInUse 报告指纹是否已用于用户公钥或映射公钥。
+func (s Store) KeyFingerprintInUse(ctx context.Context, fingerprint string) (bool, error) {
+	var exists bool
+	err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE fingerprint=?) OR EXISTS(SELECT 1 FROM mapping_keys WHERE fingerprint=?)", fingerprint, fingerprint).Scan(&exists)
+	return exists, err
+}
+
+const mappingColumns = "id,username,name,group_name,protocol,target_host,target_port,enabled,anonymous,subdomain,tcp_mode,tcp_port,tcp_access,revision,created_at,updated_at"
 
 func scanMapping(s rowScanner) (model.Mapping, error) {
 	var m model.Mapping
@@ -192,7 +259,7 @@ func scanMapping(s rowScanner) (model.Mapping, error) {
 	var port sql.NullInt64
 	var created, updated int64
 	if err := s.Scan(&m.ID, &m.Username, &m.Name, &m.Group, &m.Protocol, &m.TargetHost, &m.TargetPort,
-		&m.Enabled, &m.Anonymous, &sub, &m.TCPMode, &port, &m.Revision, &created, &updated); err != nil {
+		&m.Enabled, &m.Anonymous, &sub, &m.TCPMode, &port, &m.TCPAccess, &m.Revision, &created, &updated); err != nil {
 		return m, err
 	}
 	m.Subdomain = sub.String
@@ -268,9 +335,9 @@ func (s Store) CreateMapping(ctx context.Context, m model.Mapping, maxMappings i
 	if err = checkReserved(ctx, tx, m, ""); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO mappings("+mappingColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO mappings("+mappingColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		m.ID, m.Username, m.Name, m.Group, m.Protocol, m.TargetHost, m.TargetPort, m.Enabled, m.Anonymous,
-		nullText(m.Subdomain), m.TCPMode, nullableInt(m.TCPPort), m.Revision, m.CreatedAt.UnixNano(), m.UpdatedAt.UnixNano())
+		nullText(m.Subdomain), m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.Revision, m.CreatedAt.UnixNano(), m.UpdatedAt.UnixNano())
 	if err != nil {
 		return err
 	}
@@ -288,9 +355,9 @@ func (s Store) UpdateMapping(ctx context.Context, m model.Mapping, expected int6
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE mappings SET name=?, group_name=?, protocol=?, target_host=?, target_port=?,
- enabled=?, anonymous=?, subdomain=?, tcp_mode=?, tcp_port=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?`,
+ enabled=?, anonymous=?, subdomain=?, tcp_mode=?, tcp_port=?, tcp_access=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?`,
 		m.Name, m.Group, m.Protocol, m.TargetHost, m.TargetPort, m.Enabled, m.Anonymous, nullText(m.Subdomain),
-		m.TCPMode, nullableInt(m.TCPPort), m.UpdatedAt.UnixNano(), m.ID, expected)
+		m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.UpdatedAt.UnixNano(), m.ID, expected)
 	if err != nil {
 		return err
 	}

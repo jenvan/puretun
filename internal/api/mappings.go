@@ -41,10 +41,10 @@ func (h *handler) mappingCard(m model.Mapping) mappingCard {
 	if binding, ok := h.Service.MappingBinding(m.ID); ok {
 		card.Online = true
 		card.BytesIn, card.BytesOut = binding.BytesIn, binding.BytesOut
-		if binding.Port > 0 {
+		if binding.Port > 0 && m.TCPAccess != model.TCPAccessSSH {
 			card.PublicAddress = fmt.Sprintf("%s:%d", root, binding.Port)
 		}
-	} else if m.TCPPort != nil {
+	} else if m.TCPPort != nil && m.TCPAccess != model.TCPAccessSSH {
 		card.PublicAddress = fmt.Sprintf("%s:%d", root, *m.TCPPort)
 	}
 	if m.Protocol == model.ProtocolHTTP && m.Subdomain != "" {

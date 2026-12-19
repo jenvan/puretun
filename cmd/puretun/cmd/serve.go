@@ -121,8 +121,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			Listen: cfg.Listen.SSH, HostKey: signer, RootDomain: cfg.Domain.Root, SubdomainLength: cfg.Domain.SubdomainLength,
 			HTTPSEnabled: cfg.Listen.HTTPS != "",
 			DefaultTTL:   svc.DefaultSessionDuration, Registry: registry, Limiter: limiter,
-			PasswordAuth:   func(name, password string) *model.User { return svc.Authenticate(ctx, name, password) },
-			KeyAuth:        func(name, fingerprint string) *model.User { return svc.AuthenticateKey(ctx, name, fingerprint) },
+			PasswordAuth: func(name, password string) *model.User { return svc.Authenticate(ctx, name, password) },
+			KeyAuth:      func(name, fingerprint string) *model.User { return svc.AuthenticateKey(ctx, name, fingerprint) },
+			MappingKeyAuth: func(name, fingerprint string) *model.Mapping {
+				return svc.AuthenticateMappingKey(ctx, name, fingerprint)
+			},
 			UserByUsername: func(name string) *model.User { return svc.ActiveUser(ctx, name) },
 			MaxConnections: svc.MaxConnections,
 			AllowTCP:       svc.AllowTCP,

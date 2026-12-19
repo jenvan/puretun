@@ -17,6 +17,7 @@ const (
 	TunnelHTTP TunnelType = iota
 	TunnelTCP
 	TunnelWebOnly // 仅 Web 入口：不创建公网监听，使用内部逻辑端口
+	TunnelSSH     // 仅 SSH 本地转发：不创建公网监听，使用内部逻辑端口
 	TunnelEgress
 )
 
@@ -28,6 +29,8 @@ func (t TunnelType) String() string {
 		return "tcp"
 	case TunnelWebOnly:
 		return "web"
+	case TunnelSSH:
+		return "ssh"
 	case TunnelEgress:
 		return "egress"
 	default:
