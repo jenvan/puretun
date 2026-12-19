@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue"
+import { computed, onMounted, reactive, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 import { Activity, ArrowLeft, ChevronDown, Download, Info, Link2, Moon, Sun, Users } from "lucide-vue-next"
 import {
@@ -56,6 +56,7 @@ const users = ref<AdminUser[]>([])
 const mappings = ref<MappingCard[]>([])
 const connections = ref<AdminConnection[]>([])
 const settings = ref<SettingsView | null>(null)
+const settingSourceFilter = ref("")
 const audit = ref<AuditLog[]>([])
 const backups = ref<BackupInfo[]>([])
 const pendingRestore = ref("")
@@ -445,6 +446,24 @@ const effectiveRows = computed(() => {
   if (!s?.effective) return []
   return Object.entries(s.effective).map(([key, value]) => ({ key, effective: value, desired: s.desired?.[key] }))
 })
+const settingSourceOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of effectiveRows.value) {
+    counts.set(row.effective.source, (counts.get(row.effective.source) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([source, count]) => ({ source, count }))
+})
+const filteredSettingRows = computed(() => {
+  if (!settingSourceFilter.value) return effectiveRows.value
+  return effectiveRows.value.filter((row) => row.effective.source === settingSourceFilter.value)
+})
+watch(settingSourceOptions, (options) => {
+  if (settingSourceFilter.value && !options.some((item) => item.source === settingSourceFilter.value)) {
+    settingSourceFilter.value = ""
+  }
+})
 
 onMounted(loadTab)
 </script>
@@ -753,6 +772,14 @@ onMounted(loadTab)
               <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
             </div>
           </div>
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <label for="settings-source" class="text-xs text-neutral-500">来源</label>
+            <select id="settings-source" v-model="settingSourceFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
+              <option value="">全部来源</option>
+              <option v-for="item in settingSourceOptions" :key="item.source" :value="item.source">{{ item.source }}（{{ item.count }}）</option>
+            </select>
+            <span class="text-xs text-neutral-500">显示 {{ filteredSettingRows.length }} / {{ effectiveRows.length }} 项</span>
+          </div>
           <div class="mt-4 hidden overflow-x-auto md:block">
             <table class="w-full text-left text-sm">
               <thead class="text-xs text-neutral-500">
@@ -765,7 +792,7 @@ onMounted(loadTab)
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in effectiveRows" :key="row.key" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
+                <tr v-for="row in filteredSettingRows" :key="row.key" class="border-b border-neutral-100 transition-colors hover:bg-neutral-50 dark:border-neutral-900 dark:hover:bg-neutral-900/50">
                   <td class="py-2.5 pr-3 font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ row.key }}</td>
                   <td class="max-w-60 break-all py-2.5 pr-3">{{ row.effective.secret ? (row.effective.configured ? "已配置" : "未配置") : JSON.stringify(row.effective.value) }}</td>
                   <td class="max-w-60 break-all py-2.5 pr-3 text-neutral-500">{{ row.desired ? JSON.stringify(row.desired.value) : "-" }}</td>
@@ -776,7 +803,7 @@ onMounted(loadTab)
             </table>
           </div>
           <div class="mt-4 space-y-3 md:hidden">
-            <div v-for="row in effectiveRows" :key="row.key" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+            <div v-for="row in filteredSettingRows" :key="row.key" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
               <div class="flex items-start justify-between gap-2">
                 <code class="min-w-0 break-all font-mono text-xs text-neutral-600 dark:text-neutral-300">{{ row.key }}</code>
                 <Button size="sm" variant="ghost" class="shrink-0" @click="editSetting(row.key)">编辑</Button>
@@ -845,6 +872,14 @@ onMounted(loadTab)
             <div class="space-y-1"><Label>动作</Label><Input v-model="auditFilter.action" placeholder="user.update" /></div>
             <Button type="submit" variant="outline">筛选</Button>
           </form>
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <label for="settings-source" class="text-xs text-neutral-500">来源</label>
+            <select id="settings-source" v-model="settingSourceFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
+              <option value="">全部来源</option>
+              <option v-for="item in settingSourceOptions" :key="item.source" :value="item.source">{{ item.source }}（{{ item.count }}）</option>
+            </select>
+            <span class="text-xs text-neutral-500">显示 {{ filteredSettingRows.length }} / {{ effectiveRows.length }} 项</span>
+          </div>
           <div class="mt-4 hidden overflow-x-auto md:block">
             <table class="w-full text-left text-sm">
               <thead class="text-xs text-neutral-500">
