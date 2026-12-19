@@ -6,12 +6,20 @@ import { logout, state } from "@/lib/session"
 import BrandLogo from "@/components/BrandLogo.vue"
 import { setManifestToken, usePwaInstall } from "@/lib/pwa"
 import { currentTheme, toggleTheme } from "@/lib/theme"
+import { isMarketingHost } from "@/lib/marketing"
 
 const route = useRoute()
 const router = useRouter()
 const theme = ref(currentTheme())
 const signedIn = computed(() => !!state.me && !state.me.pending_totp)
-const bare = computed(() => route.meta.fullscreen === true || route.meta.admin === true || route.meta.bare === true)
+const marketingHost = isMarketingHost()
+const bare = computed(
+  () =>
+    route.meta.fullscreen === true ||
+    route.meta.admin === true ||
+    route.meta.bare === true ||
+    (marketingHost && route.name === "home" && !signedIn.value),
+)
 const isAdmin = computed(() => state.me?.role === "admin")
 const { canInstall, install } = usePwaInstall()
 
@@ -26,7 +34,7 @@ function switchTheme() {
 }
 async function signOut() {
   await logout()
-  await router.push({ name: "login" })
+  await router.push(marketingHost ? { name: "home" } : { name: "login" })
 }
 
 const userNav = [

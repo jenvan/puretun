@@ -4,6 +4,8 @@ PureTun 是 Go 编写的内网穿透服务。客户端使用标准 OpenSSH，通
 
 **当前实现基线：M18。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI、管理后台（含备份上传恢复与移动端卡片）、PWA，以及在线 SSH/VNC/RDP 可用。TCP 映射支持仅 SSH 本地转发和映射级访问公钥。用户与业务配置使用 SQLite，空库拒绝登录。
 
+未登录访问 `https://puretun.cn/` 时显示软件介绍首页；其他域名未登录访问根路径仍直接显示登录入口。登录后根路径继续是控制台首页。
+
 ## 快速开始
 
 需要 Go 1.26 或兼容的更新版本。
@@ -54,7 +56,7 @@ ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 
 ```bash
 cp .env.example .env   # 至少填写 APP_SECRET_KEY、PURETUN_DOMAIN_ROOT
-docker login crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com
+# 镜像仓库为公开仓库，无需 docker login；若改为私有仓库再登录
 docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml logs puretun   # 查看首次初始化令牌
 ```

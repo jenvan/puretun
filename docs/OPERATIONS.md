@@ -161,6 +161,8 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。
 - 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun user reset-totp <username>` 救援，忘记密码用 `puretun user set-password <username>`。
 
+- **官网首页**：仅当未登录访问 `puretun.cn` 根路径时显示软件介绍页（功能、使用流程、安全边界与部署方式），页面提供登录控制台入口；其他域名未登录根路径仍直接进入登录页，登录后根路径仍显示控制台首页。首页资源随前端构建内嵌，不依赖外部托管服务。
+
 用户面板首屏为首页 `/`：顶部为在线映射/配额卡片，下方按组列出在线映射，点击卡片直接打开。桌面与手机均不再显示页面级大标题/副标题；首页卡片在手机端作为第二行浮动，映射筛选与设置标签固定在全局导航下方，不随内容滚动。底部导航为首页/映射/设置（管理员多一个管理）。设置页分为账户安全、SSH 公钥、登录设备、配额与账户四个标签。账户安全顶部的“重新验证”是改密、公钥、TOTP、撤销设备等敏感操作的一次性校验；修改密码只需在新密码框输入，不再重复当前密码。
 
 映射页面 `/mappings`：
@@ -290,7 +292,7 @@ GitHub Actions 的 `Release` 工作流**仅在推送 tag 时**构建二进制并
 
 ```bash
 # 在工作目录准备 .env（APP_SECRET_KEY、PURETUN_DOMAIN_ROOT 等）
-docker login crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com
+# 镜像仓库为公开仓库，无需 docker login；若改为私有仓库再登录
 docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml logs puretun  # 首次启动的一次性初始化令牌
 ```
