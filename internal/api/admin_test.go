@@ -97,6 +97,47 @@ func TestAdminUserLifecycleAndAudit(t *testing.T) {
 	}
 }
 
+func TestAdminCredentialChangesRevokeSessions(t *testing.T) {
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	root := loginAdmin(t, srv.URL, svc)
+	if resp, body := root.do(http.MethodPost, "/api/admin/users", map[string]any{"Username": "bob", "Password": testPassword}, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("创建用户失败: %d %s", resp.StatusCode, body)
+	}
+	// 重复创建（尤其是管理员用户名）不能覆盖既有账号。
+	if resp, _ := root.do(http.MethodPost, "/api/admin/users", map[string]any{"Username": "root", "Password": "attacker-long-password-2"}, nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("重复创建管理员应冲突，实际 %d", resp.StatusCode)
+	}
+	bob := newClient(t, srv.URL)
+	if resp, _ := bob.login("bob", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("bob 登录失败")
+	}
+	newPassword := "bob-new-long-password-3"
+	if resp, body := root.do(http.MethodPatch, "/api/admin/users/bob", map[string]any{"password": newPassword}, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("重置密码失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := bob.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("管理员重置密码后旧 Web 会话应失效: %d", resp.StatusCode)
+	}
+	bob2 := newClient(t, srv.URL)
+	if resp, _ := bob2.login("bob", newPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("新密码登录失败")
+	}
+	// 启用 TOTP 后重置 TOTP，也要撤销该用户的既有 Web 会话。
+	code, _ := enableTOTP(t, svc, "bob")
+	bob3 := newClient(t, srv.URL)
+	if _, _ = bob3.login("bob", newPassword); true {
+		if resp, body := bob3.do(http.MethodPost, "/api/auth/totp", map[string]string{"code": code}, nil); resp.StatusCode != http.StatusOK {
+			t.Fatalf("完成 TOTP 登录失败: %d %s", resp.StatusCode, body)
+		}
+	}
+	if resp, body := root.do(http.MethodPost, "/api/admin/users/bob/reset-totp", nil, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("重置 TOTP 失败: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := bob3.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("管理员重置 TOTP 后旧 Web 会话应失效: %d", resp.StatusCode)
+	}
+}
+
 func TestAdminSettingsConflict(t *testing.T) {
 	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	root := loginAdmin(t, srv.URL, svc)

@@ -12,6 +12,8 @@ services:
       - /tmp:size=16m,mode=1777
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     stop_grace_period: 15s
     environment:
       APP_SECRET_KEY: ${APP_SECRET_KEY:?请先通过 generate-key 生成部署密钥}

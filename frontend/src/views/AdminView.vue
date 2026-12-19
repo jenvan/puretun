@@ -14,7 +14,7 @@ import {
   type MappingCard,
   type SettingsView,
 } from "@/lib/api"
-import { logout, state } from "@/lib/session"
+import { logout, refreshMe, state } from "@/lib/session"
 import BrandLogo from "@/components/BrandLogo.vue"
 import { currentTheme, toggleTheme } from "@/lib/theme"
 import Button from "@/components/ui/Button.vue"
@@ -49,6 +49,24 @@ function report(err: unknown, fallback = "操作失败") {
 function clearMessages() {
   error.value = ""
   notice.value = ""
+}
+const reauthPassword = ref("")
+const reauthCode = ref("")
+const reauthBusy = ref(false)
+async function doAdminReauth() {
+  clearMessages()
+  reauthBusy.value = true
+  try {
+    await api.post("/api/auth/reauth", { password: reauthPassword.value, code: reauthCode.value.trim() })
+    reauthPassword.value = ""
+    reauthCode.value = ""
+    await refreshMe()
+    notice.value = "重新验证成功，可执行敏感管理操作。"
+  } catch (err) {
+    report(err, "重新验证失败")
+  } finally {
+    reauthBusy.value = false
+  }
 }
 
 const overview = ref<AdminOverview | null>(null)
@@ -538,6 +556,15 @@ onMounted(loadTab)
     <main class="mx-auto max-w-7xl space-y-5 px-4 py-6">
       <Alert v-if="error" tone="error">{{ error }}</Alert>
       <Alert v-if="notice" tone="success">{{ notice }}</Alert>
+      <div v-if="state.me && !state.me.reauth_fresh" class="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm dark:border-amber-900 dark:bg-amber-950">
+        <h2 class="font-semibold">敏感管理操作需重新验证</h2>
+        <p class="mt-1 text-xs text-amber-800 dark:text-amber-200">管理员重置密码或 TOTP 前需要重新验证身份，有效期 5 分钟。</p>
+        <form class="mt-3 grid gap-2 sm:grid-cols-3" @submit.prevent="doAdminReauth">
+          <div class="space-y-1.5"><Label>当前密码</Label><Input v-model="reauthPassword" type="password" autocomplete="current-password" required /></div>
+          <div v-if="state.me.totp_enabled" class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="reauthCode" autocomplete="one-time-code" placeholder="可选填恢复码" /></div>
+          <div class="flex items-end"><Button type="submit" :disabled="reauthBusy">{{ reauthBusy ? "验证中…" : "重新验证" }}</Button></div>
+        </form>
+      </div>
 
       <template v-if="tab === 'overview' && overview">
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

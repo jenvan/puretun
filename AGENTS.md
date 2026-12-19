@@ -39,6 +39,7 @@ M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域
 | 操作手册 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | CLI 子命令与参数、客户端 OpenSSH 用法 |
 | 变更历史 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | 所有代码相关变更的动机与影响面 |
 | 使用说明 | [`README.md`](README.md) | 面向使用者的特性、快速上手、配置样例 |
+| 安全审计 | [`docs/SECURITY.md`](docs/SECURITY.md) | 安全审计发现、本轮修复与残余风险 |
 
 - 各文档各司其职：跨文档只做链接与一句话摘要，**不复制正文**。
 - 行为或选型变化必须同步更新对应文档章节，禁止只改一边造成分裂。
@@ -170,7 +171,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 
 - **标准 OpenSSH**。隧道协商通过 username、`tcpip-forward` 和 `forwarded-tcpip` 表达，命名映射语法先经真实客户端验证。服务端只能获得 BindAddr/BindPort，类型推荐依据用户声明的目标。
 - **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
-- **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认保留原始 Host；可按映射开启 `rewrite_host`，在访问控制通过后把上游 Host 改为声明目标 `host:port`、非空 Origin 改为目标 HTTP 源，Router 通过上下文保留原始子域标签，不改变映射匹配。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
+- **HTTP 网关**。按规范化 Host 路由，每个绑定独立 `http.Transport`/ReverseProxy（禁止跨映射连接池复用），匿名请求使用无 keep-alive 隔离传输；保留 cookie 在普通响应与 101 升级响应都过滤；使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认保留原始 Host；可按映射开启 `rewrite_host`，在访问控制通过后把上游 Host 改为声明目标 `host:port`、非空 Origin 改为目标 HTTP 源，Router 通过上下文保留原始子域标签，不改变映射匹配。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
 - **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
 - **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。SSH/VNC/RDP 只允许 Web 入口，公网端口必须使用 TCP 类型映射；出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
 - **RDP 首版**。`/api/ws/rdp/{id}` + `/api/mappings/{id}/rdp-certificate`：RDCleanPath v1 DER、X.224 透传、服务端终结目标 TLS、证书链回传；`rdp_known_certs` 首次确认/变化显式替换；服务端能接触 CredSSP 材料，凭据不落库。真实 Windows NLA 本地账号/桌面/错误凭据/停用断开已验证；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。
@@ -180,7 +181,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。
-- **Web 认证约定**。会话/CSRF cookie 按实际请求协议选择：TLS 或 `X-Forwarded-Proto=https` 用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 用无前缀名（避免 Secure cookie 被浏览器丢弃）；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
+- **反向代理信任**。只从回环/私网反代采信 `X-Forwarded-Proto`（取最后值）与 `X-Forwarded-For`（取最右侧客户端地址）；公网直连伪造的转发头被忽略；网关/API cookie 与 OAuth 回调按每个请求的实际协议生成。会话/CSRF cookie 按实际请求协议选择：TLS 或 `X-Forwarded-Proto=https` 用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 用无前缀名（避免 Secure cookie 被浏览器丢弃）；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`，并撤销其他旧会话；管理员改密/重置 TOTP/停用会撤销目标全部 Web 会话；TOTP 启用码会消费当前时间步；最后有效管理员按启用且未过期计数，不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
 - **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
 - **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。远程页面按路由懒加载；构建生成 `.gz`、许可与摘要清单，服务端按协商发送并区分 ETag。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 - **PWA 与缓存边界**。manifest 启用 tabbed 模式：home tab 固定根域首页，new tab button 打开映射页；服务入口使用 `target=_blank`；HTTP 映射直接打开子域 URL，不经过同源 `/open` 占位页（旧路径重定向到映射页）；动态 manifest 带签名票据，通过 `scope_extensions` 纳入最多 10 个 HTTP 子域，子域统一响应 web-app-origin-association；RDP/VNC/SSH 与受支持的 HTTP 子域在新标签打开，超出上限回退浏览器。Service Worker 不缓存 manifest，前端在认证状态未知时保留服务端注入的带票据 manifest link，映射列表加载后刷新 manifest。Service Worker 只缓存公共壳、图标和带指纹静态资源；`/api/`、`/ws/`、`/webhooks/`、`/authorize`、`/__puretun/`、非 GET 与远程会话数据不进入缓存。导航网络优先、离线回退壳/离线页；缓存版本由构建内容派生，升级清理旧缓存。安装作用域为根域，映射子域独立 origin，不纳入 PWA。
@@ -188,7 +189,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 
 ## 9. 技术栈与依赖
 
-- 当前 Go 1.26（见 `go.mod`），产物为单二进制。
+- 当前 Go 1.26.12（见 `go.mod`，含安全补丁），产物为单二进制。`golang.org/x/crypto` 固定为 v0.62.0。
 - `github.com/coder/websocket`：浏览器远程会话 WebSocket；`golang.org/x/crypto/ssh`：SSH 服务端与目标客户端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
 - 前端 PWA 无额外运行时依赖（原生 manifest/Service Worker/Fullscreen API）；`modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）、`qrcode-generator` 1.4.4（TOTP 二维码）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）、@devolutions/iron-remote-desktop 0.11.0 + -rdp 0.7.0（同源 ESM，WASM 内联）；见 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。

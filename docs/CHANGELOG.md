@@ -1,5 +1,31 @@
 # 变更日志
 
+## [2026-12-20] 安全审计与边界加固
+
+### 动机
+
+对公网暴露面做一次全量复查，修复跨映射连接复用、Origin/频控绕过、管理员会话撤销、反代 HTTPS 网关 cookie、egress IPv6 zone、TOTP 重放与 Go 依赖漏洞等问题。完整审计记录见 `docs/SECURITY.md`。
+
+### 变更清单
+
+- Fixed（Critical）：HTTP 网关每个绑定使用独立 Transport/ReverseProxy，删除或替换路由时关闭空闲连接；匿名请求使用独立无 keep-alive 传输，阻止跨映射/跨用户连接池复用和匿名流跟随所有者连接存活。
+- Fixed（High）：CSRF 与 WebSocket 的 Origin 校验改为完整 scheme、主机与有效端口；只从回环/私网反代采信 X-Forwarded-Proto/X-Forwarded-For；网关 cookie 和授权跳转按请求协议生成，Caddy HTTPS 部署使用 Secure/`__Host-` cookie。
+- Fixed（High）：频控在放行时立即占用额度，登录增加 IP 总桶，修正 IPv6 封禁键；限制代理后来源 IP 识别；清理过期频控桶。
+- Fixed（High）：初始化先校验管理员状态与令牌哈希再做 Argon2id；管理员改密/重置 TOTP/停用会撤销目标 Web 会话；启用 TOTP 撤销其他旧会话；创建用户拒绝覆盖已有账号；最后管理员按启用且未过期计数。
+- Fixed：启用 TOTP 的验证码消费时间步；db rotate-key 重加密 TOTP 种子；egress 拒绝带 IPv6 zone 地址并默认 deny 回环/私网/链路本地/ULA/多播网段；101 Upgrade 响应也过滤保留 cookie。
+- Fixed：管理员密码重置/TOTP 重置增加 fresh reauth，管理页面增加重新验证卡，补上个人设置之外的管理面再认证绕过。
+- Fixed：根 HTTP 服务增加读头/空闲超时与头大小限制；管理 socket 创建期间收紧 umask；开发 compose 增加 cap_drop；.dockerignore 排除 .env、host key、SQLite WAL 与备份。
+- Changed：Go toolchain 升至 1.26.12，`golang.org/x/crypto` 升至 v0.62.0；Docker 构建镜像固定 Go 1.26.12；Service Worker shell 预缓存改为 `credentials: omit`。
+- Added：新增 `docs/SECURITY.md` 与相关回归测试；同步 TAD、OPERATIONS、AGENTS、CODING_PLAN。
+
+### 影响面
+
+- 每个 HTTP 绑定独立连接池；匿名请求不保持上游 keep-alive（安全优先的取舍）。
+- 登录失败同时计入 IP 总桶；公网直连伪造 X-Forwarded-* 不再生效。
+- egress 默认拒绝私网/回环等网段，管理员需要显式调整 deny_cidrs 才能访问。
+- 管理员重置密码/TOTP 或停用用户后，目标用户既有 Web 会话失效；修改密码还会断开目标 SSH 连接。
+- 仍有待后续处理的安全项见 `docs/SECURITY.md`（管理员敏感接口再认证、TOTP 强制策略、绑定数量/固定端口预约、socket peer 校验等）。
+
 ## [2026-12-20] 手机端映射筛选与设置页签整理
 
 ### 变更

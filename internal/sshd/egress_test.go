@@ -83,6 +83,18 @@ func TestDialEgressLiteralIPDenied(t *testing.T) {
 	}
 }
 
+func TestDialEgressRejectsZonedIPv6(t *testing.T) {
+	deny := []netip.Prefix{netip.MustParsePrefix("::1/128")}
+	dialed := false
+	dial := func(context.Context, string, string) (net.Conn, error) { dialed = true; return &fakeConn{}, nil }
+	if _, err := dialEgressWith(context.Background(), "::1%lo0", 80, deny, 1, nil, dial); !errors.Is(err, errEgressDenied) {
+		t.Fatalf("带 zone 的回环 IPv6 应被拒绝: %v", err)
+	}
+	if dialed {
+		t.Fatal("带 zone 的拒绝目标不应拨号")
+	}
+}
+
 func TestDialEgressInvalidPort(t *testing.T) {
 	_, err := dialEgressWith(context.Background(), "example.test", 0, nil, 1, func(context.Context, string) ([]netip.Addr, error) { return nil, nil }, nil)
 	if err == nil {

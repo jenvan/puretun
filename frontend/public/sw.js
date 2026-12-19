@@ -7,7 +7,9 @@ const SHELL = ["/", "/offline.html", "/icons/bolt-192.png", "/icons/bolt-512.png
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()),
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { credentials: "omit" }))))
+      .then(() => self.skipWaiting()),
   );
 });
 

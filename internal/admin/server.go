@@ -61,7 +61,11 @@ func (s *Server) Listen() (net.Listener, error) {
 		return nil, err
 	}
 
+	// net.Listen 创建 socket 时受进程 umask 影响；临时收紧，避免 chmod 前
+	// 出现其他本地用户可连接的权限窗口。
+	oldMask := syscall.Umask(0o177)
 	ln, err := net.Listen("unix", s.socketPath)
+	syscall.Umask(oldMask)
 	if err != nil {
 		return nil, fmt.Errorf("admin: 监听 %s 失败: %w", s.socketPath, err)
 	}

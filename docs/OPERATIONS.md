@@ -138,7 +138,7 @@ ssh -i ~/.ssh/puretun-mp-id -N -p 42222 alice@tunnel.example.com -L 13306:mp-id:
 管理员（`role=admin`）登录后访问根域 `/admin`：
 
 - **概览**：在线用户/连接/映射、近 7 天 Top 用户流量、证书到期、版本与构建时间；统计按约 30 秒刷新，流量按周期汇总，异常退出可能丢失最后一个窗口。
-- **用户**：创建、编辑、启停、删除、重置 TOTP；状态列使用开关直接启停。编辑抽屉支持启用状态、子域前缀、HTTP 映射开关、TCP/公网 TCP 开关、允许端口、并发/映射配额、连接时长（数字+单位）、账户有效期（日期，当天 23:59 到期）和出站代理。子域前缀唯一且不可是保留名；设置后 HTTP 子域必须等于前缀或以 `前缀-` 开头，已有不符合的映射需先调整。收回 HTTP 或 TCP 权限时，依赖该权限的映射会被停用并终止业务流，需管理员显式重新启用。
+- **用户**：创建、编辑、启停、删除、重置 TOTP；重置密码/重置 TOTP 需要管理员在管理页先完成重新验证。状态列使用开关直接启停。编辑抽屉支持启用状态、子域前缀、HTTP 映射开关、TCP/公网 TCP 开关、允许端口、并发/映射配额、连接时长（数字+单位）、账户有效期（日期，当天 23:59 到期）和出站代理。子域前缀唯一且不可是保留名；设置后 HTTP 子域必须等于前缀或以 `前缀-` 开头，已有不符合的映射需先调整。收回 HTTP 或 TCP 权限时，依赖该权限的映射会被停用并终止业务流，需管理员显式重新启用。
 - **映射/连接**：查看全部用户资源，状态列使用开关启停映射并显示在线/离线，支持删除映射、踢出、续期或缩短连接；管理员**不会**获得用户私有 HTTP 服务的访问权限。
 - **证书**：展示当前生效证书与上传证书；可上传 PEM 证书/私钥（同名覆盖）、删除上传证书、重新加载。上传证书优先于 `tls.certs` 文件，私钥加密保存在数据库；证书 SAN 必须包含根域名且未过期。“热加载”即重新组装并原子替换证书集合，无需重启，失败保留旧证书。
 - **系统设置**：按“键 / 有效值 / 期望值 / 来源”展示并保留 revision；保存可热生效项立即生效，其余按状态提示重启。数据库备份卡支持一键生成一致性快照、查看时间/大小、下载，以及上传 `.db` 备份进行恢复；上传后会校验完整性、迁移记录与 `APP_SECRET_KEY`，校验通过后排队，重启服务时离线替换数据库。文件保存在数据库同目录 `backups/`。
@@ -161,7 +161,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - `/`：账号状态、配额、公钥与两步验证概览。
 - `/settings`：修改密码（会撤销其他设备会话）、SSH 公钥增删、TOTP 启用/绑定/关闭/恢复码重生成、登录设备查看与撤销、重新验证。TOTP 未启用时只显示“启用”；点击后显示二维码、动态码输入和“绑定”，绑定完成后才切换为“动态码 / 恢复码”及恢复码/关闭操作。
 - 敏感操作（改密、公钥、TOTP、撤销其他设备）需要在 `web.reauth_ttl`（默认 5 分钟）内重新输入密码；启用 TOTP 后还需动态码或恢复码。
-- TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`（默认 720h / 30 天）；后续完成 TOTP 的登录同样使用该有效期。
+- TOTP 使用 30 秒步长、6 位数字；绑定成功时展示 10 个一次性恢复码，仅显示一次。启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`（默认 720h / 30 天），并撤销其他旧会话；后续完成 TOTP 的登录同样使用该有效期。启用码记录时间步，不能同一时间步重放。
 - 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun user reset-totp <username>` 救援，忘记密码用 `puretun user set-password <username>`。
 
 - **官网首页**：未登录访问 `web.homepage_hosts` 配置的域名根路径时显示软件介绍页（功能、使用流程、安全边界与部署方式），页面提供登录控制台入口；默认 `puretun.cn`，支持管理后台“设置 → `web.homepage_hosts`”或环境变量 `PURETUN_WEB_HOMEPAGE_HOSTS` 配置多个域名（逗号分隔）。配置域名同时作为根域别名受理；其他域名未登录根路径仍直接进入登录页，登录后根路径仍显示控制台首页。每个配置域名需要 DNS 指向当前服务，并确保证书 SAN 覆盖该域名；首页资源随前端构建内嵌，不依赖外部托管服务。
@@ -178,7 +178,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - 协议或公网端口变化会关闭在线绑定并提示重新执行客户端命令；同名连接上的其他映射不受影响。
 - HTTP 映射默认仅所有者可访问。匿名访问关闭时，子域会跳转根域授权：必须是已登录的映射所有者（管理员不例外），授权后返回子域并写入 host-only 网关会话；切换为「允许匿名」后未登录访问直接放行，切回私有会立即断开既有匿名 HTTP/SSE/WebSocket 流。
 
-Web 会话与 CSRF cookie 按请求实际协议选择：HTTPS（或反代传入 `X-Forwarded-Proto=https`）使用 `__Host-` 前缀与 Secure/HttpOnly/SameSite=Lax，纯 HTTP 使用无前缀名；因此同一实例可同时提供 HTTP 与 HTTPS，不会因 Secure cookie 在 HTTP 下缺失而报 CSRF 错误。所有写请求要求 CSRF 双提交 token 与同源 Origin。完成 TOTP 的完整会话默认 30 天；密码-only 会话默认 12 小时。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
+Web 会话与 CSRF cookie 按请求实际协议选择：HTTPS（或回环/私网反代传入 `X-Forwarded-Proto=https`）使用 `__Host-` 前缀与 Secure/HttpOnly/SameSite=Lax，纯 HTTP 使用无前缀名；因此同一实例可同时提供 HTTP 与 HTTPS，不会因 Secure cookie 在 HTTP 下缺失而报 CSRF 错误。所有写请求要求 CSRF 双提交 token 与同源 Origin。完成 TOTP 的完整会话默认 30 天；密码-only 会话默认 12 小时。生产部署建议由外部反向代理统一 TLS，并把根域指向服务 Web 监听。
 
 ## 4.3 前端开发与静态来源
 
@@ -264,7 +264,7 @@ ssh -T -p 42222 alice@tunnel.example.com -R http:0:localhost:3000
 ssh -T -p 42222 alice@tunnel.example.com -R tcp:0:localhost:5432
 ```
 
-`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。仅 SSH 访问的 TCP 映射在 `-R` 时回复逻辑端口但不开放公网 listener；`-L` 的映射目标必须是 `mp-<映射ID>` 且只能访问当前账号拥有的映射或映射公钥授权的映射。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权，详见 TAD §9。
+`-T` 保留分配回显；`-N` 只建隧道，不开启 session channel，也看不到回显。服务端拒绝 PTY 与 `exec`；交互终端会提示 `PTY allocation request failed on channel 0`（隧道不受影响），显式 `-t`/`-tt` 会因此退出。同一用户可同时保持多条 SSH 连接（受 `max_connections` 配额），单条连接可承载多个 `-R`；同一映射同时只允许一个有效绑定，重复绑定会在 stderr 返回明确错误。命名映射与非 HTTP 临时隧道的公网 TCP 都要求用户具备原生 TCP 权限（`account_defaults.allow_tcp` 或用户覆盖）。仅 SSH 访问的 TCP 映射在 `-R` 时回复逻辑端口但不开放公网 listener；`-L` 的映射目标必须是 `mp-<映射ID>` 且只能访问当前账号拥有的映射或映射公钥授权的映射。`ssh -D` 出站代理需全局 `egress.enabled` 与用户 `allow_egress` 双重授权；默认 `egress.deny_cidrs` 拒绝回环、私网、链路本地、ULA 与多播网段，可按实际网络调整，详见 TAD §9。
 
 ## 6. 部署
 
@@ -306,7 +306,7 @@ docker compose -f compose.prod.yaml logs puretun  # 首次启动的一次性初�
 ```
 
 - 只把 Web 发布到宿主 `127.0.0.1:40080`，SSH 发布到 `:42222`；容器内只监听 HTTP `:40080`，`PURETUN_LISTEN_HTTPS` 为空，不创建 443 listener，也不需要上传证书；
-- Caddy 负责终止 HTTPS 并代理根域/子域到 `127.0.0.1:40080`，保留 Host 并传递 `X-Forwarded-Proto: https`；Caddy 默认会设置该头；PureTun 据此使用 Secure/`__Host-` cookie；
+- Caddy 负责终止 HTTPS 并代理根域/子域到 `127.0.0.1:40080`，保留 Host 并传递 `X-Forwarded-Proto: https`；Caddy 默认会设置该头；PureTun 只在直连对端为回环/私网反代时采信该头，据此使用 Secure/`__Host-` cookie；
 - HTTP 映射子域需要 Caddy 通配站点（如 `*.puretun.cn`）；通配证书通常使用 DNS challenge；Caddyfile 示例见 README；
 - 如果 Caddy 也是容器，使用同一 Docker 网络（如 `puretun:40080`）或 `host.docker.internal:40080`，不能使用容器内 `127.0.0.1`；
 - `/data` 保存 SQLite、host key、管理 socket 与备份，`/tmp` 为 tmpfs；非 host 模式不发布公网 TCP 池，优先使用 SSH 本地转发，公网 TCP 直连建议改用 host 模式或显式发布端口。

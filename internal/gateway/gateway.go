@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jenvan/puretun/internal/util/httpinfo"
 )
 
 // Handler 是统一入口：根域承载 Web/API，映射子域进入反代网关。
@@ -118,9 +120,9 @@ func (h *Handler) serveOriginAssociation(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	scheme := "https"
-	if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "http"
+	scheme := "http"
+	if httpinfo.Secure(r) {
+		scheme = "https"
 	}
 	authority := h.root
 	if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "80" && port != "443" {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jenvan/puretun/internal/service"
+	"github.com/jenvan/puretun/internal/util/httpinfo"
 )
 
 // withManifestToken 在根域 HTML 中直接写入带票据的 manifest link。
@@ -49,7 +50,7 @@ func withManifestToken(next http.Handler, svc *service.Service) http.Handler {
 
 func manifestTokenFromRequest(r *http.Request, svc *service.Service) string {
 	name := "puretun_session"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if httpinfo.Secure(r) {
 		name = "__Host-puretun_session"
 	}
 	cookie, err := r.Cookie(name)

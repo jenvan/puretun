@@ -163,7 +163,10 @@ func (h *handler) adminPatchUser(w http.ResponseWriter, r *http.Request, sess mo
 		}
 		return nil
 	}
-	if err := h.Service.EditUser(r.Context(), name, update, patch.Password); err != nil {
+	if patch.Password != nil && !h.requireFresh(w, sess) {
+		return
+	}
+	if err := h.Service.EditUserAsAdmin(r.Context(), name, update, patch.Password); err != nil {
 		h.audit(r, sess.Username, "user.update", "user", name, "failure", nil)
 		h.writeServiceError(w, err)
 		return
@@ -185,6 +188,9 @@ func (h *handler) adminDeleteUser(w http.ResponseWriter, r *http.Request, sess m
 
 func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
 	name := r.PathValue("name")
+	if !h.requireFresh(w, sess) {
+		return
+	}
 	if err := h.Service.ResetTOTP(r.Context(), name); err != nil {
 		h.writeServiceError(w, err)
 		return

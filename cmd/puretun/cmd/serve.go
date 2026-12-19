@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/jenvan/puretun/internal/admin"
 	"github.com/jenvan/puretun/internal/api"
@@ -158,7 +159,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			SSHLimiter: limiter, Version: Version, BuildTime: BuildTime, Remote: remoteMgr,
 		})
 		privacy := hostgateway.NewPrivacy(hostgateway.PrivacyDeps{
-			Service: svc, Root: cfg.Domain.Root, Secure: cfg.Listen.HTTPS != "", Logger: logger, Next: router,
+			Service: svc, Root: cfg.Domain.Root, Logger: logger, Next: router,
 			UnknownHost: svc.UnknownHostResponse,
 		})
 		rootHandler := hostgateway.New(cfg.Domain.Root, apiHandler, withManifestToken(webSrc, svc), privacy)
@@ -219,7 +220,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 }
 
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h}
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
+	}
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()
 	err := srv.Serve(ln)

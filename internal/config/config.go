@@ -131,11 +131,18 @@ func Defaults() Config {
 	return Config{
 		Listen:       Listen{SSH: ":42222", HTTP: ":80", HTTPS: ":443", AdminSocket: "/tmp/puretun.sock"},
 		DatabasePath: "puretun.db", HostKey: "puretun_host_ed25519", LogLevel: "info",
-		Domain:          Domain{Root: "tunnel.example.com", SubdomainLength: 7},
-		TCPPool:         TCPPool{Range: [2]int{40000, 42222}, WebOnlyRange: [2]int{60000, 60999}},
-		Session:         SessionConfig{DefaultDuration: 2 * time.Hour},
-		RateLimit:       RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
-		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
+		Domain:    Domain{Root: "tunnel.example.com", SubdomainLength: 7},
+		TCPPool:   TCPPool{Range: [2]int{40000, 42222}, WebOnlyRange: [2]int{60000, 60999}},
+		Session:   SessionConfig{DefaultDuration: 2 * time.Hour},
+		RateLimit: RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: 5 * time.Minute},
+		Egress: EgressConfig{
+			DialTimeout: 10 * time.Second,
+			DenyCIDRs: []string{
+				"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+				"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+				"::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+			},
+		},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
 		Web: WebConfig{
 			HomepageHosts:     "puretun.cn",

@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/jenvan/puretun/internal/remote"
 	"github.com/jenvan/puretun/internal/service"
 	"github.com/jenvan/puretun/internal/session"
+	"github.com/jenvan/puretun/internal/util/httpinfo"
 	"github.com/jenvan/puretun/internal/util/ratelimit"
 )
 
@@ -156,6 +158,9 @@ func (h *handler) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if secureRequest(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
@@ -177,12 +182,7 @@ func isUnsafe(method string) bool {
 
 // secureRequest 以实际请求协议决定 cookie 前缀与 Secure，
 // 避免 HTTP 请求被写入 Secure 的 __Host- cookie 而被浏览器丢弃。
-func secureRequest(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-}
+func secureRequest(r *http.Request) bool { return httpinfo.Secure(r) }
 
 func requestScheme(r *http.Request) string {
 	if secureRequest(r) {
@@ -246,12 +246,9 @@ func (h *handler) ensureCSRF(w http.ResponseWriter, r *http.Request) {
 
 // checkCSRF 校验 Origin 与双提交 CSRF token；失败直接写响应。
 func (h *handler) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" || normalizeHost(u.Host) != normalizeHost(r.Host) {
-			writeError(w, http.StatusForbidden, codeForbidden, "来源不被允许")
-			return false
-		}
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
+		writeError(w, http.StatusForbidden, codeForbidden, "来源不被允许")
+		return false
 	}
 	cookie, err := r.Cookie(h.csrfCookieName(r))
 	if err != nil || cookie.Value == "" {
@@ -264,6 +261,52 @@ func (h *handler) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// sameOrigin 严格比较 scheme、主机名与端口；Host 校验不能忽略端口或协议，
+// 否则同主机其他端口上的用户服务可以借助 cookie 发起 CSRF/WebSocket 请求。
+func sameOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" || scheme != requestScheme(r) {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if port == "" {
+		port = defaultOriginPort(scheme)
+	}
+	reqHost, reqPort, ok := requestHostPort(r)
+	if !ok {
+		return false
+	}
+	return host == reqHost && port == reqPort
+}
+
+func defaultOriginPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+func requestHostPort(r *http.Request) (string, string, bool) {
+	hostport := strings.TrimSuffix(strings.ToLower(r.Host), ".")
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = hostport, ""
+	}
+	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if host == "" {
+		return "", "", false
+	}
+	if port == "" {
+		port = defaultOriginPort(requestScheme(r))
+	}
+	return host, port, true
 }
 
 func normalizeHost(hostport string) string {
@@ -319,13 +362,7 @@ func (h *handler) requireFresh(w http.ResponseWriter, sess model.WebSession) boo
 	return false
 }
 
-func clientIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
-	}
-	return host
-}
+func clientIP(r *http.Request) string { return httpinfo.ClientIP(r) }
 
 func (h *handler) limited(w http.ResponseWriter, key string) bool {
 	ok, retry := h.limit.allow(key)

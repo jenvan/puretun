@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"net/url"
 
 	"github.com/coder/websocket"
 	"github.com/jenvan/puretun/internal/model"
@@ -28,12 +27,9 @@ func (h *handler) wsHandler(protocol string, serve func(*websocket.Conn, model.M
 			writeError(w, http.StatusServiceUnavailable, codeNotFound, "映射离线，请等待客户端重连")
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || normalizeHost(u.Host) != normalizeHost(r.Host) {
-				writeError(w, http.StatusForbidden, codeForbidden, "跨源 WebSocket 被拒绝")
-				return
-			}
+		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(r, origin) {
+			writeError(w, http.StatusForbidden, codeForbidden, "跨源 WebSocket 被拒绝")
+			return
 		}
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			OriginPatterns:     []string{"*"},

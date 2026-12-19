@@ -19,6 +19,9 @@ type dialAddr func(ctx context.Context, network, address string) (net.Conn, erro
 var errEgressDenied = errors.New("egress: 目标地址被拒绝")
 
 func addrDenied(a netip.Addr, prefixes []netip.Prefix) bool {
+	if a.Zone() != "" {
+		return true // 带 scope/zone 的 IPv6 地址不能用于绕过 CIDR 校验
+	}
 	a = a.Unmap()
 	for _, p := range prefixes {
 		if p.Contains(a) {

@@ -13,6 +13,7 @@ import (
 	"github.com/jenvan/puretun/internal/model"
 	httpproxy "github.com/jenvan/puretun/internal/proxy/http"
 	"github.com/jenvan/puretun/internal/service"
+	"github.com/jenvan/puretun/internal/util/httpinfo"
 )
 
 const callbackPath = "/__puretun/callback"
@@ -21,7 +22,6 @@ const callbackPath = "/__puretun/callback"
 type PrivacyDeps struct {
 	Service     *service.Service
 	Root        string
-	Secure      bool
 	Logger      *slog.Logger
 	Next        http.Handler
 	UnknownHost func() (int, string)
@@ -41,16 +41,15 @@ func NewPrivacy(d PrivacyDeps) *Privacy {
 	return &Privacy{deps: d}
 }
 
-func (p *Privacy) gatewayCookieName() string {
-	if p.deps.Secure {
+// requestSecure 与本进程 TLS 或上游反代传入的协议头一致；网关 cookie 与
+// 授权跳转必须按每个请求的实际协议决定，不能使用静态监听配置。
+func requestSecure(r *http.Request) bool { return httpinfo.Secure(r) }
+
+func (p *Privacy) gatewayCookieName(r *http.Request) string {
+	if requestSecure(r) {
 		return "__Host-puretun_gateway"
 	}
 	return "puretun_gateway"
-}
-
-func reservedCookie(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.HasPrefix(lower, "puretun_") || strings.HasPrefix(lower, "__host-puretun_")
 }
 
 func (p *Privacy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -79,11 +78,11 @@ func (p *Privacy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	owner := false
-	if cookie, err := r.Cookie(p.gatewayCookieName()); err == nil && cookie.Value != "" {
+	if cookie, err := r.Cookie(p.gatewayCookieName(r)); err == nil && cookie.Value != "" {
 		if granted, _, accessErr := p.deps.Service.GatewayAccess(r.Context(), cookie.Value); accessErr == nil && granted.ID == mapping.ID {
 			owner = true
 		} else {
-			p.clearGatewayCookie(w)
+			p.clearGatewayCookie(w, r)
 		}
 	}
 	if !owner && !mapping.Anonymous {
@@ -108,7 +107,7 @@ func (p *Privacy) rootHostWithPort(r *http.Request, label string) string {
 
 func (p *Privacy) redirectAuthorize(w http.ResponseWriter, r *http.Request, mapping model.Mapping) {
 	scheme := "http"
-	if p.deps.Secure {
+	if requestSecure(r) {
 		scheme = "https"
 	}
 	rootHost := p.rootHostWithPort(r, mapping.Subdomain)
@@ -133,7 +132,7 @@ func (p *Privacy) callback(w http.ResponseWriter, r *http.Request, mapping model
 		returnPath = "/"
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: p.gatewayCookieName(), Value: token, Path: "/", HttpOnly: true, Secure: p.deps.Secure,
+		Name: p.gatewayCookieName(r), Value: token, Path: "/", HttpOnly: true, Secure: requestSecure(r),
 		SameSite: http.SameSiteLaxMode, MaxAge: int(p.deps.Service.GatewayTTL().Seconds()),
 	})
 	w.Header().Set("Cache-Control", "no-store")
@@ -141,15 +140,15 @@ func (p *Privacy) callback(w http.ResponseWriter, r *http.Request, mapping model
 	http.Redirect(w, r, returnPath, http.StatusFound)
 }
 
-func (p *Privacy) clearGatewayCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: p.gatewayCookieName(), Value: "", Path: "/", HttpOnly: true, Secure: p.deps.Secure, MaxAge: -1, SameSite: http.SameSiteLaxMode})
+func (p *Privacy) clearGatewayCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: p.gatewayCookieName(r), Value: "", Path: "/", HttpOnly: true, Secure: requestSecure(r), MaxAge: -1, SameSite: http.SameSiteLaxMode})
 }
 
 // serveUpstream 剥离网关凭据与内部头后交给反代；同时防止用户服务覆盖网关 cookie。
 func (p *Privacy) serveUpstream(w http.ResponseWriter, r *http.Request, mapping model.Mapping, owner bool) {
 	kept := make([]string, 0, 4)
 	for _, cookie := range r.Cookies() {
-		if reservedCookie(cookie.Name) {
+		if httpproxy.IsReservedCookie(cookie.Name) {
 			continue
 		}
 		kept = append(kept, cookie.Name+"="+cookie.Value)
@@ -192,7 +191,7 @@ func (g *responseGuard) filter() {
 	kept := values[:0]
 	for _, v := range values {
 		name, _, _ := strings.Cut(v, "=")
-		if !reservedCookie(strings.TrimSpace(name)) {
+		if !httpproxy.IsReservedCookie(name) {
 			kept = append(kept, v)
 		}
 	}

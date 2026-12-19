@@ -8,3 +8,13 @@ frontend/dist
 internal/web/dist
 *.db
 *.sock
+.env
+!.env.example
+config.yaml
+config.*.yaml
+puretun.db
+puretun.db-*
+puretun_host_ed25519
+puretun_host_ed25519.pub
+*.lock
+backups

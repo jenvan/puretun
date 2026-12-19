@@ -25,7 +25,21 @@ ratelimit:
 egress:
   enabled: false
   dial_timeout: 10s
-  deny_cidrs: []
+  deny_cidrs:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/4
+    - 240.0.0.0/4
+    - "::/128"
+    - "::1/128"
+    - "fc00::/7"
+    - "fe80::/10"
+    - "ff00::/8"
 account_defaults:
   default_expiry: 0s
   max_connections: 8

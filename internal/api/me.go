@@ -214,6 +214,11 @@ func (h *handler) totpEnable(w http.ResponseWriter, r *http.Request, sess model.
 		h.writeServiceError(w, err)
 		return
 	}
+	// 启用二次验证后，旧的只完成密码登录的会话不能继续绕过 TOTP。
+	if err := h.Service.RevokeOtherSessions(r.Context(), sess.Username, rotated.ID); err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
 	h.setSessionCookieTTL(w, r, token, ttl)
 	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "session_id": rotated.ID})
 }

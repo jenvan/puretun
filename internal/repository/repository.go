@@ -569,6 +569,13 @@ func (s Store) CountAdmins(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// CountActiveAdmins 只统计启用且未过期的管理员，用于最后管理员保护。
+func (s Store) CountActiveAdmins(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND (expiry_ns=0 OR created_at + expiry_ns > ?)", now.UnixNano()).Scan(&n)
+	return n, err
+}
+
 // CreateFirstAdmin 在没有任何管理员时创建管理员并原子消费初始化令牌。
 func (s Store) CreateFirstAdmin(ctx context.Context, u model.User, tokenHash string, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -623,6 +630,13 @@ func (s Store) PutSetupToken(ctx context.Context, tokenHash string, now, expires
 func (s Store) ValidSetupToken(ctx context.Context, now time.Time) (bool, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM setup_tokens WHERE id=1 AND used_at IS NULL AND expires_at>?", now.UnixNano()).Scan(&n)
+	return n == 1, err
+}
+
+// ValidSetupTokenHash 校验提交的初始化令牌是否匹配当前有效令牌，但不消费它。
+func (s Store) ValidSetupTokenHash(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM setup_tokens WHERE id=1 AND token_hash=? AND used_at IS NULL AND expires_at>?", tokenHash, now.UnixNano()).Scan(&n)
 	return n == 1, err
 }
 

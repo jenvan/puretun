@@ -431,9 +431,8 @@ func (s *Service) CreateUser(ctx context.Context, u model.User, password string,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, err := s.store.User(ctx, u.Username); err == nil {
-		u.Role = old.Role
-		u.CreatedAt = old.CreatedAt
+	if _, err := s.store.User(ctx, u.Username); err == nil {
+		return fmt.Errorf("%w: 用户名已存在", repository.ErrConflict)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -441,6 +440,10 @@ func (s *Service) CreateUser(ctx context.Context, u model.User, password string,
 		u.Role = "user"
 	}
 	u.PasswordHash = hash
+	u.TOTPSecret = nil
+	u.TOTPSecretVersion = 0
+	u.TOTPEnabled = false
+	u.TOTPLastStep = 0
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = time.Now().UTC()
 	}
@@ -536,6 +539,25 @@ func (s *Service) EditUser(ctx context.Context, name string, edit func(*model.Us
 	return nil
 }
 
+// EditUserAsAdmin 是管理面的用户编辑入口：密码变更、停用或过期后撤销
+// 目标用户全部 Web 会话（密码变更同时断开其既有 SSH 连接）。
+func (s *Service) EditUserAsAdmin(ctx context.Context, name string, edit func(*model.User) error, password *string) error {
+	if err := s.EditUser(ctx, name, edit, password); err != nil {
+		return err
+	}
+	u, err := s.store.User(ctx, name)
+	if err != nil {
+		return err
+	}
+	if password != nil && s.runtime != nil {
+		s.runtime.CloseUserConnections(name)
+	}
+	if password != nil || !u.IsEnabled() || u.IsExpired() {
+		return s.store.RevokeUserSessions(ctx, name, "")
+	}
+	return nil
+}
+
 // ensureAdminRemains 阻止停用、过期、降级或删除最后一个有效管理员。
 func (s *Service) ensureAdminRemains(ctx context.Context, name string, next model.User) error {
 	old, err := s.store.User(ctx, name)
@@ -548,7 +570,7 @@ func (s *Service) ensureAdminRemains(ctx context.Context, name string, next mode
 	if next.Role == "admin" && next.IsEnabled() && !next.IsExpired() {
 		return nil
 	}
-	admins, err := s.store.CountAdmins(ctx)
+	admins, err := s.store.CountActiveAdmins(ctx, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -558,7 +580,7 @@ func (s *Service) ensureAdminRemains(ctx context.Context, name string, next mode
 	return nil
 }
 
-// ResetTOTP 由本机 CLI 救援：清除 TOTP 种子与恢复码。
+// ResetTOTP 由本机 CLI 救援：清除 TOTP 种子与恢复码；既有 Web 会话全部撤销。
 func (s *Service) ResetTOTP(ctx context.Context, username string) error {
 	if _, err := s.store.User(ctx, username); err != nil {
 		return err
@@ -566,7 +588,10 @@ func (s *Service) ResetTOTP(ctx context.Context, username string) error {
 	if err := s.store.DisableTOTP(ctx, username); err != nil {
 		return err
 	}
-	return s.store.ReplaceRecoveryCodes(ctx, username, nil, time.Now().UTC())
+	if err := s.store.ReplaceRecoveryCodes(ctx, username, nil, time.Now().UTC()); err != nil {
+		return err
+	}
+	return s.store.RevokeUserSessions(ctx, username, "")
 }
 func (s *Service) DeleteUser(ctx context.Context, name string) error {
 	s.mu.Lock()
@@ -575,8 +600,8 @@ func (s *Service) DeleteUser(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if u.Role == "admin" {
-		admins, err := s.store.CountAdmins(ctx)
+	if u.Role == "admin" && u.IsEnabled() && !u.IsExpired() {
+		admins, err := s.store.CountActiveAdmins(ctx, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -1303,6 +1328,39 @@ func RotateKey(ctx context.Context, db *sql.DB, previous, next string) error {
 			return err
 		}
 	}
+	totpRows, err := tx.QueryContext(ctx, "SELECT username,totp_secret,totp_secret_version FROM users WHERE totp_secret IS NOT NULL AND length(totp_secret)>0")
+	if err != nil {
+		return err
+	}
+	type totpChange struct {
+		username string
+		cipher   []byte
+	}
+	var totpChanges []totpChange
+	for totpRows.Next() {
+		var username string
+		var secret []byte
+		var version int
+		if err = totpRows.Scan(&username, &secret, &version); err != nil {
+			_ = totpRows.Close()
+			return err
+		}
+		plain, err := before.Open("user:"+username+":totp:v1", secret, version)
+		if err != nil {
+			_ = totpRows.Close()
+			return err
+		}
+		totpChanges = append(totpChanges, totpChange{username: username, cipher: after.Seal("user:"+username+":totp:v1", plain)})
+		clear(plain)
+	}
+	if err = errors.Join(totpRows.Err(), totpRows.Close()); err != nil {
+		return err
+	}
+	for _, c := range totpChanges {
+		if _, err = tx.ExecContext(ctx, "UPDATE users SET totp_secret=?,totp_secret_version=? WHERE username=?", c.cipher, auth.KeyVersion, c.username); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, "UPDATE install_key SET verifier=? WHERE id=1", after.Seal(keyPurpose, keyProbe)); err != nil {
 		return err
 	}
@@ -1537,10 +1595,6 @@ func (s *Service) SetupAdmin(ctx context.Context, token, username, password stri
 	if !accountName.MatchString(username) {
 		return model.User{}, ErrInvalid
 	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return model.User{}, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if need, err := s.NeedsSetup(ctx); err != nil {
@@ -1549,8 +1603,21 @@ func (s *Service) SetupAdmin(ctx context.Context, token, username, password stri
 		return model.User{}, ErrSetupClosed
 	}
 	now := time.Now().UTC()
+	tokenHash := auth.TokenDigest(strings.TrimSpace(token))
+	valid, err := s.store.ValidSetupTokenHash(ctx, tokenHash, now)
+	if err != nil {
+		return model.User{}, err
+	}
+	if !valid {
+		return model.User{}, ErrSetupTokenInvalid
+	}
+	// 只有有效初始化请求才承担 Argon2id 成本，避免已初始化/错误令牌请求耗尽 CPU。
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return model.User{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	u := model.User{Username: username, PasswordHash: hash, Role: "admin", CreatedAt: now}
-	if err = s.store.CreateFirstAdmin(ctx, u, auth.TokenDigest(strings.TrimSpace(token)), now); err != nil {
+	if err = s.store.CreateFirstAdmin(ctx, u, tokenHash, now); err != nil {
 		if errors.Is(err, repository.ErrInvalidSetupToken) {
 			return model.User{}, ErrSetupTokenInvalid
 		}
@@ -1608,10 +1675,11 @@ func (s *Service) EnableTOTP(ctx context.Context, username, code string) ([]stri
 		return nil, err
 	}
 	defer clear(secret)
-	if _, ok := auth.VerifyTOTP(secret, code, time.Now(), 1); !ok {
+	step, ok := auth.VerifyTOTP(secret, code, time.Now(), 1)
+	if !ok {
 		return nil, ErrTOTPInvalid
 	}
-	if err = s.store.EnableTOTP(ctx, username, 0); err != nil {
+	if err = s.store.EnableTOTP(ctx, username, step); err != nil {
 		return nil, err
 	}
 	codes, hashes, err := auth.GenerateRecoveryCodes(10)

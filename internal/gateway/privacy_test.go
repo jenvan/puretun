@@ -87,7 +87,7 @@ func (h *privacyHarness) bind(t *testing.T, mappingID, sub string) {
 }
 
 func (h *privacyHarness) handler() *Privacy {
-	return NewPrivacy(PrivacyDeps{Service: h.svc, Root: "tunnel.test", Secure: false, Next: h.next})
+	return NewPrivacy(PrivacyDeps{Service: h.svc, Root: "tunnel.test", Next: h.next})
 }
 
 func TestPrivacyUnknownMappingUsesConfiguredResponse(t *testing.T) {
@@ -124,6 +124,51 @@ func TestPrivacyRewriteHostForUpstream(t *testing.T) {
 	}
 	if h.host != "127.0.0.1:3080" || h.origin != "http://127.0.0.1:3080" {
 		t.Fatalf("上游 Host/Origin 未改写为目标地址: host=%q origin=%q", h.host, h.origin)
+	}
+}
+
+func TestProxiedHTTPSGatewayUsesSecureCookieAndRedirect(t *testing.T) {
+	h := newPrivacyHarness(t)
+	ctx := context.Background()
+	m, err := h.svc.CreateMapping(ctx, service.MappingInput{Username: "alice", Name: "web", Protocol: "http", Subdomain: "secure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.bind(t, m.ID, "secure")
+	p := h.handler()
+
+	req := request("secure.tunnel.test", "/hello", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("私有映射应跳转授权: %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://tunnel.test/authorize?") {
+		t.Fatalf("反代 HTTPS 下授权跳转应为 https: %s", loc)
+	}
+
+	sess, _, err := h.svc.CreateWebSession(ctx, "alice", model.AuthFull, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback, err := h.svc.AuthorizeGatewayWithScheme(ctx, sess, m.ID, "/path", "tunnel.test", "https")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(callback)
+	cb := request("secure.tunnel.test", callbackPath+"?code="+u.Query().Get("code"), nil)
+	cb.RemoteAddr = "127.0.0.1:12345"
+	cb.Header.Set("X-Forwarded-Proto", "https")
+	cbRec := httptest.NewRecorder()
+	p.ServeHTTP(cbRec, cb)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("回调失败: %d", cbRec.Code)
+	}
+	cookies := cbRec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "__Host-puretun_gateway" || !cookies[0].Secure {
+		t.Fatalf("反代 HTTPS 下网关 cookie 应为 __Host- 且 Secure: %+v", cookies)
 	}
 }
 

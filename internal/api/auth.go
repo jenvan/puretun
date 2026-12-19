@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -36,7 +38,6 @@ func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := h.Service.SetupAdmin(r.Context(), req.Token, strings.TrimSpace(req.Username), req.Password)
 	if err != nil {
-		h.limit.fail("setup:" + ip)
 		h.writeServiceError(w, err)
 		return
 	}
@@ -61,19 +62,21 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	key := "login:" + ip + ":" + strings.ToLower(strings.TrimSpace(req.Username))
+	username := strings.TrimSpace(req.Username)
+	auditName := loginAuditName(username)
+	ipKey := "login-ip:" + ip
+	if h.limited(w, ipKey) {
+		return
+	}
+	key := "login:" + ip + ":" + loginKeyName(username)
 	if h.limited(w, key) {
 		return
 	}
-	sess, user, token, err := h.Service.LoginWeb(r.Context(), strings.TrimSpace(req.Username), req.Password, ip, r.UserAgent())
+	sess, user, token, err := h.Service.LoginWeb(r.Context(), username, req.Password, ip, r.UserAgent())
 	if err != nil {
 		switch {
-		case errors.Is(err, service.ErrInvalidCredentials):
-			h.limit.fail(key)
-			h.audit(r, strings.TrimSpace(req.Username), "auth.login", "user", strings.TrimSpace(req.Username), "failure", nil)
-			writeError(w, http.StatusUnauthorized, codeInvalidCreds, "用户名或密码错误")
-		case errors.Is(err, service.ErrUnauthorized):
-			h.limit.fail(key)
+		case errors.Is(err, service.ErrInvalidCredentials), errors.Is(err, service.ErrUnauthorized):
+			h.audit(r, auditName, "auth.login", "user", auditName, "failure", nil)
 			writeError(w, http.StatusUnauthorized, codeInvalidCreds, "用户名或密码错误")
 		default:
 			h.Logger.Warn("登录失败", "err", err)
@@ -81,12 +84,29 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	h.limit.reset(ipKey)
 	h.limit.reset(key)
 	h.audit(r, user.Username, "auth.login", "user", user.Username, "success", map[string]any{"totp_required": !sess.IsFull()})
 	h.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username": user.Username, "totp_required": !sess.IsFull(), "session_id": sess.ID,
 	})
+}
+
+func loginKeyName(username string) string {
+	name := strings.ToLower(strings.TrimSpace(username))
+	if len(name) <= 64 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
+}
+
+func loginAuditName(username string) string {
+	if len(username) <= 64 {
+		return username
+	}
+	return loginKeyName(username)
 }
 
 func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
@@ -113,11 +133,11 @@ func (h *handler) completeTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess.IsFull() {
+		h.limit.reset(key)
 		writeJSON(w, http.StatusOK, map[string]any{"username": sess.Username, "already_full": true})
 		return
 	}
 	if err := h.Service.VerifySecondFactor(r.Context(), sess.Username, req.Code); err != nil {
-		h.limit.fail(key)
 		h.audit(r, sess.Username, "auth.totp", "user", sess.Username, "failure", nil)
 		writeError(w, http.StatusUnauthorized, codeInvalidTOTP, "验证码无效或已使用")
 		return
@@ -158,13 +178,11 @@ func (h *handler) reauth(w http.ResponseWriter, r *http.Request, sess model.WebS
 		return
 	}
 	if h.Service.Authenticate(r.Context(), sess.Username, req.Password) == nil {
-		h.limit.fail(key)
 		writeError(w, http.StatusUnauthorized, codeInvalidCreds, "密码错误")
 		return
 	}
 	if user.TOTPEnabled {
 		if err := h.Service.VerifySecondFactor(r.Context(), sess.Username, req.Code); err != nil {
-			h.limit.fail(key)
 			writeError(w, http.StatusUnauthorized, codeInvalidTOTP, "验证码无效或已使用")
 			return
 		}

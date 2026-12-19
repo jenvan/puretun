@@ -192,7 +192,7 @@ func NewHandler(deps Deps) http.Handler {
 			}
 			return nil
 		}
-		if writeError(w, deps.Service.EditUser(r.Context(), name, update, patch.Password)) {
+		if writeError(w, deps.Service.EditUserAsAdmin(r.Context(), name, update, patch.Password)) {
 			return
 		}
 		deps.audit(r, "user.update", "user", name, nil)

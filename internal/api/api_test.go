@@ -279,12 +279,14 @@ func enableTOTP(t *testing.T, svc *service.Service, username string) (string, []
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := auth.TOTPCodeAt(raw, auth.TOTPStep(time.Now()))
-	codes, err := svc.EnableTOTP(t.Context(), username, code)
+	step := auth.TOTPStep(time.Now())
+	enableCode := auth.TOTPCodeAt(raw, step)
+	codes, err := svc.EnableTOTP(t.Context(), username, enableCode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return code, codes
+	// 启用验证码已被消费；登录测试使用下一个时间步的码。
+	return auth.TOTPCodeAt(raw, step+1), codes
 }
 
 func TestTOTPEnableExtendsCurrentSession(t *testing.T) {
@@ -293,6 +295,10 @@ func TestTOTPEnableExtendsCurrentSession(t *testing.T) {
 	c := newClient(t, srv.URL)
 	if resp, _ := c.login("alice", testPassword); resp.StatusCode != http.StatusOK {
 		t.Fatal("登录失败")
+	}
+	other := newClient(t, srv.URL)
+	if resp, _ := other.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("第二个会话登录失败")
 	}
 	resp, body := c.do(http.MethodPost, "/api/me/totp/setup", nil, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -318,6 +324,9 @@ func TestTOTPEnableExtendsCurrentSession(t *testing.T) {
 	}
 	if remaining := time.Until(sessions[0].ExpiresAt); remaining < 29*24*time.Hour {
 		t.Fatalf("启用 TOTP 后当前会话未延长到一个月: %v", remaining)
+	}
+	if resp, _ := other.do(http.MethodGet, "/api/me", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("启用 TOTP 后其他旧会话应被撤销: %d", resp.StatusCode)
 	}
 }
 

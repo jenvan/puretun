@@ -66,7 +66,7 @@ docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml logs puretun   # 查看首次初始化令牌
 ```
 
-`compose.prod.yaml` 只在本机 `127.0.0.1:40080` 发布 Web 端口，另发布 SSH `42222`；PureTun 不监听 443，也不需要上传证书。Caddy 负责 TLS，把根域和需要的子域代理到 `127.0.0.1:40080`，并保留 `Host`、传递 `X-Forwarded-Proto: https`。Caddyfile 示例：
+`compose.prod.yaml` 只在本机 `127.0.0.1:40080` 发布 Web 端口，另发布 SSH `42222`；PureTun 不监听 443，也不需要上传证书。Caddy 负责 TLS，把根域和需要的子域代理到 `127.0.0.1:40080`，并保留 `Host`、传递 `X-Forwarded-Proto: https`；PureTun 只采信来自回环/私网反代的转发头，Caddy 应与 PureTun 同机或位于私网。Caddyfile 示例：
 
 ```caddyfile
 puretun.cn, www.puretun.cn {
