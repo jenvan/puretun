@@ -23,6 +23,11 @@ import { currentTheme, toggleTheme } from "@/lib/theme"
 
 const theme = ref(currentTheme())
 const previousTitle = document.title
+const heroCommand = "ssh -R mp-web:0:localhost:3000 alice@puretun.cn"
+const heroTyped = ref("")
+const heroOutputVisible = ref(false)
+let typingTimer: number | undefined
+let outputTimer: number | undefined
 
 const features = [
   {
@@ -67,11 +72,11 @@ const accessRows = [
 const deployChips = ["单二进制", "SQLite", "Docker Compose", "systemd", "HTTPS 热加载"]
 
 const flowCode = `# A 机器：发布内网服务
-ssh -T -p 42222 alice@tunnel.example.com \\
+ssh -T -p 42222 alice@puretun.cn \\
   -R mp-db:0:localhost:3306
 
 # B 机器：不开放公网端口，只做 SSH 本地转发
-ssh -N -p 42222 alice@tunnel.example.com \\
+ssh -N -p 42222 alice@puretun.cn \\
   -L 13306:mp-db:3306
 
 mysql -h 127.0.0.1 -P 13306 -u root -p`
@@ -89,10 +94,29 @@ function switchTheme() {
 
 onMounted(() => {
   document.title = "PureTun · 零客户端 SSH 内网穿透"
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    heroTyped.value = heroCommand
+    heroOutputVisible.value = true
+    return
+  }
+  let index = 0
+  typingTimer = window.setInterval(() => {
+    index += 1
+    heroTyped.value = heroCommand.slice(0, index)
+    if (index >= heroCommand.length) {
+      window.clearInterval(typingTimer)
+      typingTimer = undefined
+      outputTimer = window.setTimeout(() => {
+        heroOutputVisible.value = true
+      }, 360)
+    }
+  }, 28)
 })
 
 onUnmounted(() => {
   document.title = previousTitle
+  if (typingTimer !== undefined) window.clearInterval(typingTimer)
+  if (outputTimer !== undefined) window.clearTimeout(outputTimer)
 })
 </script>
 
@@ -227,22 +251,25 @@ onUnmounted(() => {
                     <span class="mt-3 inline-block rounded bg-white/5 px-1.5 py-0.5 text-[9px] text-white/35">服务端</span>
                   </div>
                   <div class="hidden items-center justify-center gap-1 text-[9px] text-white/35 sm:flex">
-                    <span>HTTPS / -L</span>
+                    <span>HTTPS</span>
                     <ArrowRight class="h-3.5 w-3.5" />
                   </div>
                   <div class="rounded-xl border border-white/10 bg-white/[0.03] p-3">
                     <div class="flex items-center gap-1.5 text-xs font-medium text-white/90">
                       <Globe class="h-3.5 w-3.5 text-cyan-300" /> 外部访问
                     </div>
-                    <p class="mt-2 text-[10px] leading-4 text-white/40">浏览器 · SSH -L</p>
+                    <p class="mt-2 text-[10px] leading-4 text-white/40">浏览器 · 客户端</p>
                     <span class="mt-3 inline-block rounded bg-white/5 px-1.5 py-0.5 text-[9px] text-white/35">B 机器</span>
                   </div>
                 </div>
 
-                <div class="mt-4 rounded-xl border border-white/10 bg-[#07111f] p-3 font-mono text-[10px] leading-5 text-white/55">
-                  <p><span class="text-cyan-300">$</span> ssh -R mp-db:0:localhost:3306 alice@tunnel</p>
-                  <p class="text-emerald-300/80"># TCP tunnel ready · no client binary</p>
-                  <p><span class="text-cyan-300">$</span> ssh -L 13306:mp-db:3306 alice@tunnel</p>
+                <div class="mt-4 min-h-[5.5rem] rounded-xl border border-white/10 bg-[#07111f] p-3 font-mono text-[10px] leading-5 text-white/55">
+                  <p class="break-all">
+                    <span class="text-cyan-300">$</span> {{ heroTyped }}<span class="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 animate-pulse bg-cyan-300" aria-hidden="true" />
+                  </p>
+                  <p v-if="heroOutputVisible" class="text-emerald-300/80">HTTP tunnel: https://web.puretun.cn</p>
+                  <p v-else class="text-white/30"># 正在等待服务端分配域名…</p>
+                  <p v-if="heroOutputVisible" class="text-white/35"># 域名已分配 · 浏览器直接打开</p>
                 </div>
               </div>
             </div>
@@ -327,7 +354,7 @@ onUnmounted(() => {
                 <span class="h-2 w-2 rounded-full bg-amber-300/70" />
                 <span class="h-2 w-2 rounded-full bg-emerald-400/70" />
               </div>
-              <span class="font-mono text-[10px] text-white/35">alice@tunnel.example.com</span>
+              <span class="font-mono text-[10px] text-white/35">alice@puretun.cn</span>
             </div>
             <pre class="overflow-x-auto p-3 font-mono text-[11px] leading-6 text-white/65"><code>{{ flowCode }}</code></pre>
           </div>
