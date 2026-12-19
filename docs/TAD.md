@@ -1,6 +1,6 @@
 # PureTun 技术架构文档（TAD）
 
-**2026-12-13 目标架构，M15 已完成；M16 首版交付完成（范围收敛）。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
+**当前架构基线：M18 已交付（M16 RDP 首版范围收敛）。** 需求以 [PRD](PRD.md) 为准，交付及验证顺序见[编码计划](CODING_PLAN.md)，资源实测见[资源评估](ASSETS.md)。
 
 ## 1. 当前基线与演进边界
 
@@ -161,7 +161,7 @@ M9 以[迁移 001](../internal/database/migrations/001_initial.sql)建立 `users
 
 M11 会话与令牌约束：`web_sessions` 以随机 `id` 对外、`token_hash`（cookie token 的 SHA-256）唯一并只存摘要，含 `auth_level`（`pending_totp`/`full`）、`reauth_at`、`revoked`；停用/过期用户登录时立即失效。`totp_recovery_codes` 以摘要为主键，`used_at` 原子消费保证一次性；`setup_tokens` 单行（`id=1`），`used_at` 由创建管理员的同一事务消费，过期或已用即拒绝。密码仍存 Argon2id，TOTP 种子用 `APP_SECRET_KEY` 派生密钥加密并以 `user:<username>:totp:v1` 为 AAD、保存密钥版本。
 
-M10 已落地的关键约束：`users.username` 主键、`role` 仅 `admin|user`；`ssh_keys` 以 `(username,name)` 与 `fingerprint` 唯一，删除用户级联删除；`mappings` 以 `(username,name)` 唯一，`subdomain` 与 `tcp_port` 用部分唯一索引做预约，协议/子域/公网 TCP 模式由 CHECK 约束保持自洽（HTTP 必有子域且不公开 TCP；`tcp` 必须公开 TCP；`ssh/vnc/rdp` 可为 Web-only）。映射的 `revision` 用于乐观并发更新。运行时绑定不落库，重启由客户端重连恢复。以下为完整目标数据模型（`web_sessions`、`totp_recovery_codes`、`ssh_known_hosts`、`connection_history`、`traffic_daily`、`audit_logs` 由后续阶段建立）。
+M10/M18 已落地的关键约束：`users.username` 主键、`role` 仅 `admin|user`；`ssh_keys` 以 `(username,name)` 与 `fingerprint` 唯一，删除用户级联删除；`mappings` 以 `(username,name)` 唯一，`subdomain` 与 `tcp_port` 用部分唯一索引做预约，协议/子域/公网 TCP 模式由 CHECK 约束保持自洽（HTTP 必有子域且不公开 TCP；`tcp` 可为 `tcp_access=direct` 的公网端口或 `tcp_access=ssh` 的仅 SSH 转发；`ssh/vnc/rdp` 可为 Web-only）；`mapping_keys` 以 `(mapping_id,name)` 与 `fingerprint` 唯一，删除映射级联删除，指纹不能与账号公钥重复。映射的 `revision` 用于乐观并发更新。运行时绑定不落库，重启由客户端重连恢复。以下为当前数据模型（由迁移 001–010 建立，后续字段以实际迁移为准）。
 
 | 表 | 关键数据与约束 |
 |---|---|
@@ -266,7 +266,7 @@ M11 锁定以下 Web 接口约定：
 - 初始化：无管理员时启动或 `puretun setup-token` 生成一次性令牌，仅在控制台/本机 socket 输出；创建管理员在同一事务内校验“无管理员”并消费令牌，支持并发安全。
 - 敏感操作：改密、公钥增删、TOTP 启停/恢复码重生成、撤销其他设备需 `web.reauth_ttl` 内的再认证；改密只在再认证卡片验证一次当前密码，不再重复输入；登录、TOTP 完成与权限变化会轮换会话标识。
 - 最后管理员：停用、过期、降级或删除最后一个有效管理员返回 `forbidden`；本机 CLI 可用 `user reset-totp` 救援。
-- 管理面：`/api/admin/overview` 汇总在线用户/连接/映射、近 7 天 Top 用户、证书与版本；用户/映射/连接管理复用 service 与 Registry；用户编辑支持启用、子域前缀、HTTP/TCP 授权、允许端口、配额、连接时长、绝对有效期与出站代理；收回 HTTP/TCP 授权会停用依赖映射并终止业务流；系统设置读取有效值、来源与 revision，写入走统一 service；证书支持列表、同名上传覆盖、删除与热加载，上传证书优先于 `tls.certs` 文件并原子替换，失败保留旧证书；备份写入数据库同目录 `backups/`（恢复仍在停服后由本机 CLI 完成）；审计与连接历史按保留期清理。
+- 管理面：`/api/admin/overview` 汇总在线用户/连接/映射、近 7 天 Top 用户、证书与版本；用户/映射/连接管理复用 service 与 Registry；用户编辑支持启用、子域前缀、HTTP/TCP 授权、允许端口、配额、连接时长、绝对有效期与出站代理；收回 HTTP/TCP 授权会停用依赖映射并终止业务流；系统设置读取有效值/期望值/来源与 revision，写入走统一 service；证书支持列表、同名上传覆盖、删除与热加载，上传证书优先于 `tls.certs` 文件并原子替换，失败保留旧证书；备份写入数据库同目录 `backups/`，支持下载和上传校验后排队，重启时由启动流程在打开数据库前离线替换主库（运行中不替换）；审计与连接历史按保留期清理。
 - 审计：登录、TOTP、再认证、用户/公钥/映射/连接/设置/证书/备份/解封等操作写入 `audit_logs`，敏感字段（password/secret/token/credential/totp/recovery/code）脱敏；终端内容与目标凭据不进入审计。
 - 出站代理：`egress.enabled` 全局开关与用户 `allow_egress` 双重授权；解析全部候选 IP 后按 deny 列表过滤，拨号固定到已检查 IP，失败重试时重新解析并复查，防止 DNS 重绑定。
 
@@ -292,11 +292,11 @@ M12 已落地以下行为：
 
 ### 7.4 PWA 与用户交互
 
-manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；首页/映射页的 HTTP 入口先打开同源 `/open/{id}` 跳转页，再导航到 HTTP 子域；动态 manifest 的 `scope_extensions`（签名票据、最多 10 个）让这次跨源导航留在应用内，每个子域由网关统一回答 `/.well-known/web-app-origin-association`；不支持或超出上限时回退浏览器标签。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
+manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；首页/映射页的 HTTP 入口先打开同源 `/open/{id}` 跳转页，再导航到 HTTP 子域；动态 manifest 的 `scope_extensions`（签名票据默认 30 天、最多 10 个）让这次跨源导航留在应用内，每个子域由网关统一回答 `/.well-known/web-app-origin-association`；不支持或超出上限时回退浏览器标签。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
 
 Service Worker 只缓存公共静态外壳与指纹资源，更新时清理旧版本。不缓存认证 API、用户服务 HTML、远程会话、凭据或私有数据。离线展示可理解状态，恢复网络后重新鉴权。
 
-映射页采用紧凑列表、设备/自定义分组、搜索与类型/状态筛选，在线优先，移动端单列。HTTP 打开服务，SSH/VNC/RDP 打开对应页面，TCP 复制地址。表单包含名称、分组、声明目标/端口、类型、子域、匿名策略、公网 TCP 选项、开关和备注，按权限显示可编辑项。个人中心包含密码、公钥、TOTP/恢复码、会话设备、活动及配额。管理模块依照 PRD R-38，复用表格、筛选、确认和状态反馈组件。
+映射页采用紧凑列表、设备/自定义分组、搜索与类型/状态筛选；组内按名称/ID 稳定排序，启停在原位置，移动端使用卡片。HTTP 映射在访问地址行右侧打开服务，SSH/VNC/RDP 打开对应页面，TCP 映射在相同位置进入“访问与密钥”弹窗（自己的 `-L` 命令、映射级公钥管理）。表单包含名称、分组、声明目标/端口、类型、子域、匿名策略、TCP 访问方式、开关和备注，按权限显示可编辑项；HTTP 匿名与 TCP 公网直连使用边框+开关卡片。个人中心包含密码、公钥、TOTP/恢复码、会话设备、活动及配额。管理模块依照 PRD R-38，桌面为两字标签 Tab，手机折叠为当前页下拉，列表在手机端为卡片。
 
 ## 8. 浏览器远程访问
 
@@ -378,4 +378,4 @@ CLI RPC 与 Web handler 只适配输入/输出，禁止直接改配置对象或�
 
 Dockerfile 为 Node 26（pnpm 构建前端）+ Go 1.26（CGO 关闭、trimpath、版本注入）双阶段，运行层为 scratch，复制二进制、CA 与 zoneinfo。compose 只发布 SSH 与一个 Web 端口，启用 `read_only`、tmpfs `/tmp`、`no-new-privileges`、`init` 与优雅停止；持久卷保存 DB、host key 和管理 socket，密钥经环境注入。systemd 单元以受限服务账号运行，启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、地址族/时钟/内核保护与 `ReadWritePaths`，仅保留绑定低端口能力。生产运行时不需要 Vite、Node 或外部前端资源站。
 
-M9–M16 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。M15 实测 1000 并发隧道（本机回环、每次一条临时 HTTP 转发、100/s 爬坡、保持 15s）：0 失败，建连 p50 3.3 ms / p95 4.4 ms / max 13.4 ms，峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 峰值 26.7%；关闭后会话/绑定归零、goroutine 回到 11。正式 TLS、请求数据面与跨平台 PWA 仍需在部署环境复测。验收矩阵见[编码计划](CODING_PLAN.md)。
+M9–M18 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、映射级 SSH 访问、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。M15 实测 1000 并发隧道（本机回环、每次一条临时 HTTP 转发、100/s 爬坡、保持 15s）：0 失败，建连 p50 3.3 ms / p95 4.4 ms / max 13.4 ms，峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 峰值 26.7%；关闭后会话/绑定归零、goroutine 回到 11。正式 TLS、请求数据面与跨平台 PWA 仍需在部署环境复测。验收矩阵见[编码计划](CODING_PLAN.md)。

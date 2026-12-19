@@ -2,7 +2,7 @@
 
 PureTun 是 Go 编写的内网穿透服务。客户端使用标准 OpenSSH，通过 `ssh -R` 建立 HTTP/HTTPS 或 TCP 隧道，不需要安装专用客户端。
 
-**当前已完成 M16 首版。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI、管理后台、PWA，以及在线 SSH/VNC/RDP 可用。用户与业务配置使用 SQLite，空库拒绝登录。
+**当前实现基线：M18。** SSH 接入（口令与具名公钥）、多用户多连接、持久映射与子域/端口预约、HTTP/TCP 反代、证书热加载、本机管理 CLI、管理后台（含备份上传恢复与移动端卡片）、PWA，以及在线 SSH/VNC/RDP 可用。TCP 映射支持仅 SSH 本地转发和映射级访问公钥。用户与业务配置使用 SQLite，空库拒绝登录。
 
 ## 快速开始
 
@@ -63,6 +63,8 @@ docker compose -f compose.prod.yaml logs puretun   # 查看首次初始化令牌
 采用 host 网络直接监听 80/443/42222 以及 TCP 端口池，数据保存在 `puretun_data` 卷；
 宿主已有的 PureTun/systemd 服务需先停止以避免端口冲突。HTTPS 证书可在首次登录后通过
 管理后台“证书”上传并热加载。
+
+二进制发布由 GitHub Actions 在推送 tag 时触发：`git tag v1.2.3 && git push origin v1.2.3`。矩阵包含 `linux/amd64`、`darwin/arm64`、`windows/amd64`，不构建 386；普通 `main` 推送不构建二进制。
 
 ## 配置与运维
 

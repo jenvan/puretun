@@ -1,6 +1,6 @@
 # PureTun 操作手册
 
-本文对应 M16 首版已交付行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）、管理后台（概览/用户/映射/连接/设置/审计）与在线 SSH/VNC 已可用；RDP 首版支持启用 NLA 的 Windows 本地账号；域账号/剪贴板不在首版范围，见[编码计划](CODING_PLAN.md)。
+本文对应 M18 已交付行为。Web 控制台（初始化、登录、映射页面、私有 HTTP 网关、个人中心、TOTP、公钥与设备会话）、管理后台（概览/用户/映射/连接/证书/设置/审计、备份上传恢复）、在线 SSH/VNC/RDP 和映射级 SSH 本地转发均已可用；RDP 首版支持启用 NLA 的 Windows 本地账号，域账号/剪贴板不在首版范围，见[编码计划](CODING_PLAN.md)。
 
 ## 1. 启动与升级
 
@@ -37,7 +37,9 @@ puretun db backup /受保护目录/puretun.snapshot.db
 puretun db restore /受保护目录/puretun.snapshot.db
 ```
 
-备份命令由服务进程执行，目标目录必须已存在且允许服务账号写入，目标文件不能已存在。快照包含 WAL 已提交数据。数据库、对应 `APP_SECRET_KEY` 和 SSH host key 分开备份，不要复制正在运行的单个 SQLite 主文件。恢复会替换目标库；命令持有离线锁，先校验快照完整性、迁移记录和密钥，失败不替换目标数据。
+备份命令由服务进程执行，目标目录必须已存在且允许服务账号写入，目标文件不能已存在。快照包含 WAL 已提交数据。数据库、对应 `APP_SECRET_KEY` 和 SSH host key 分开备份，不要复制正在运行的单个 SQLite 主文件。恢复会替换目标库；CLI 恢复持有离线锁，先校验快照完整性、迁移记录和密钥，失败不替换目标数据。
+
+管理后台“系统设置 → 数据库备份”也支持上传 `.db` 备份：服务端先校验 SQLite 完整性、外键、迁移记录和 `APP_SECRET_KEY`，通过后写入 `backups/` 并排队；运行中的数据库不会被在线替换，重启服务时在打开数据库前离线应用，成功后清除待恢复标记。上传失败或重启前可继续使用当前数据库。
 
 轮换前备份数据库并保留旧密钥，停止服务。将新密钥作为一行标准输入交给 `puretun db rotate-key`，命令用当前启动配置中的旧密钥验证安装记录，并事务化重加密。成功后用新密钥启动；历史备份使用各自对应的旧密钥。不要把密钥放进命令行参数。
 
@@ -138,6 +140,7 @@ ssh -i ~/.ssh/puretun-mp-id -N -p 42222 alice@tunnel.example.com -L 13306:mp-id:
 - **证书**：展示当前生效证书与上传证书；可上传 PEM 证书/私钥（同名覆盖）、删除上传证书、重新加载。上传证书优先于 `tls.certs` 文件，私钥加密保存在数据库；证书 SAN 必须包含根域名且未过期。“热加载”即重新组装并原子替换证书集合，无需重启，失败保留旧证书。
 - **系统设置**：按“键 / 有效值 / 期望值 / 来源”展示并保留 revision；保存可热生效项立即生效，其余按状态提示重启。数据库备份卡支持一键生成一致性快照、查看时间/大小、下载，以及上传 `.db` 备份进行恢复；上传后会校验完整性、迁移记录与 `APP_SECRET_KEY`，校验通过后排队，重启服务时离线替换数据库。文件保存在数据库同目录 `backups/`。
 - **安全审计**：登录、TOTP、用户/公钥/映射/连接/设置/证书/备份/解封等操作；支持按操作者/动作筛选、每页 20 条分页与总数显示，敏感字段脱敏。
+- **导航与移动端**：顶部 Tab 为概览/用户/映射/连接/证书/设置/审计（手机折叠下拉）；用户、映射、连接、设置、审计在手机端为纵向卡片，避免横向滚动；用户/映射状态使用开关，证书上传区按“当前生效/上传证书”分区。
 - 频控封禁可通过 `ratelimit list/unban` 或后续接口查看/解除；连接历史通过 `history list` 查看。
 
 ## 4.2 Web 控制台与身份
@@ -206,7 +209,7 @@ SSH/VNC 映射建立后，在“映射”页面点击“打开”进入根域 `/
 ## 4.4 PWA、主题与移动端
 
 - **安装**：根域在安全上下文（HTTPS 或 localhost）下提供 `manifest.webmanifest`、192/512/maskable 图标和公共壳 Service Worker。登录后进入“设置 → 配额与账户”的“安装应用”卡片，浏览器提供安装入口时显示“安装到桌面”；Chrome/Edge/Android 也可从地址栏或菜单安装，iOS Safari 用“分享 → 添加到主屏幕”。HTTP 公网地址不会注册 Service Worker，也没有安装入口，页面会明确提示改用 HTTPS。standalone 启动进入根域，映射子域是独立 origin，跨子域按普通浏览器导航打开，根域会话与子域 cookie 各自独立。
-- **多标签**：manifest 使用 Chrome tabbed 应用模式，home tab 固定根域首页，新标签按钮打开映射页；首页和映射页的在线服务使用 `target=_blank` 链接，不替换当前页面；RDP/VNC/SSH 进入新的应用标签，页面标题显示“映射名 · 协议 - PureTun”。HTTP 子域通过 manifest `scope_extensions` 接入：登录后服务端返回的 HTML 直接带签名 manifest link（24 小时票据），最多枚举 10 个已启用 HTTP 映射；支持的 Chrome 桌面会通过同源 `/open/{id}` 跳转页在应用标签打开 HTTP 子域，不支持/超出上限时回退浏览器标签。子域统一由网关返回 `/.well-known/web-app-origin-association`。
+- **多标签**：manifest 使用 Chrome tabbed 应用模式，home tab 固定根域首页，新标签按钮打开映射页；首页和映射页的在线服务使用 `target=_blank` 链接，不替换当前页面；RDP/VNC/SSH 进入新的应用标签，页面标题显示“映射名 · 协议 - PureTun”。HTTP 子域通过 manifest `scope_extensions` 接入：登录后服务端返回的 HTML 直接带签名 manifest link（30 天票据），最多枚举 10 个已启用 HTTP 映射；支持的 Chrome 桌面会通过同源 `/open/{id}` 跳转页在应用标签打开 HTTP 子域，不支持/超出上限时回退浏览器标签。子域统一由网关返回 `/.well-known/web-app-origin-association`。
 - **离线与缓存边界**：SW 只缓存应用壳、图标和带指纹的静态资源；认证、API、私有内容、`/authorize`、`/__puretun/`、WebSocket 与远程会话字节不进入缓存。离线时导航回退缓存的壳或 `offline.html`；升级后构建号变化会清理旧缓存，API 实时请求，不会复用失效会话。清除站点数据可移除已安装的 PWA 与缓存。
 - **协议切换**：从 HTTP 切到 HTTPS 时服务端使用 `__Host-` cookie；旧 HTTP cookie 不会再被前端用于 CSRF。页面异常时可硬刷新或清除站点数据后重新登录。
 - **主题**：默认跟随系统 `prefers-color-scheme`，右上角按钮在浅色/深色间切换并写入 `localStorage`；刷新不闪白。终端固定深色画布，VNC 画布由目标画面决定。
@@ -278,6 +281,8 @@ docker compose exec puretun /puretun --socket /data/puretun.sock user list
 ```
 
 构建参数 `PURETUN_VERSION` / `PURETUN_BUILD_TIME` 写入版本信息。镜像构建需 Docker；本机无 Docker 时至少执行 `make release-check` 验证二进制。
+
+GitHub Actions 的 `Release` 工作流**仅在推送 tag 时**构建二进制并创建 GitHub Release；`main` 分支推送不构建二进制，矩阵为 `linux/amd64`、`darwin/arm64`、`windows/amd64`，不再构建 `linux/386`。发布示例：`git tag v1.2.3 && git push origin v1.2.3`。
 
 ### 6.3 使用已构建镜像直接部署
 

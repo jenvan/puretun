@@ -6,9 +6,9 @@
 
 **PureTun（纯洞）**：Go 编写的**零客户端**内网穿透服务端。用户只用系统自带 `ssh`（`-R` 建隧道、`-D` 走出站代理），协议解析、鉴权、资源分配、反向代理全部在服务端完成，不需要任何客户端二进制。
 
-当前实现完成 M0–M16 首版（RDP 范围收敛为启用 NLA 的 Windows 本地账号），包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端与正式部署）。
+当前实现基线为 M0–M18（M16 RDP 首版范围收敛为启用 NLA 的 Windows 本地账号），包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、仅 SSH 本地转发及映射级访问公钥、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、备份上传恢复、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端与正式部署）。
 
-M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域账号、RDP 剪贴板与其他版本不在首版范围，需求与架构以第 3 节文档为准。以下速览描述当前实现。
+M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域账号、RDP 剪贴板与其他版本不在首版范围，需求与架构以第 3 节文档为准。M17 增加用户 HTTP 授权、子域前缀与后台上传证书；M18 增加 TCP 映射 SSH 本地转发与映射级访问公钥。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -16,7 +16,7 @@ M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域
 
 - **SSH 接入层**（`internal/sshd`）：用户名走 username 位置，口令与具名公钥认证；`tcpip-forward` 按 `BindAddr` 分流命名映射（`mp-<id>`）、临时 HTTP 与临时 TCP；session channel 的 stderr 回显分配结果。
 - **资源分配与反代**（`internal/proxy/{http,tcp}`）：80/443 共用 L7 反代 + 服务端 TLS 终止；TCP 走端口池 + `forwarded-tcpip` 桥接。
-- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin` / `internal/remote`）：根域同一监听分发页面、API、管理后台、SSH/VNC WebSocket 与预留 WS；映射子域经私有/匿名网关再反代。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite。
+- **Web 与管理面**（`internal/api` / `internal/web` / `internal/gateway` / `internal/admin` / `internal/remote`）：根域同一监听分发页面、API、管理后台、SSH/VNC WebSocket 与预留 WS；映射子域经私有/匿名网关再反代；管理后台支持备份上传排队、重启离线恢复、移动端卡片和 20 条审计分页。Web 与 Unix socket CLI 共用 service，业务数据在 SQLite。
 
 ## 2. 协作规则（项目强制）
 
@@ -139,7 +139,7 @@ internal/
 ├── config/                    # 配置来源与数据库覆盖白名单
 ├── database/                  # SQLite、迁移、锁与备份恢复
 ├── repository/                # SQL 读写
-├── model/                     # 持久实体（user / mapping / ssh_key / web_session / audit / history / known_host / tls_cert）
+├── model/                     # 持久实体（user / mapping / mapping_key / ssh_key / web_session / audit / history / known_host / tls_cert）
 ├── service/                   # 用户与业务配置规则
 ├── auth/                      # Argon2id、凭据加密
 ├── session/                   # ConnSession / TunnelBinding / Registry
@@ -171,7 +171,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。SSH/VNC/RDP 只允许 Web 入口，公网端口必须使用 TCP 类型映射；出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
 - **RDP 首版**。`/api/ws/rdp/{id}` + `/api/mappings/{id}/rdp-certificate`：RDCleanPath v1 DER、X.224 透传、服务端终结目标 TLS、证书链回传；`rdp_known_certs` 首次确认/变化显式替换；服务端能接触 CredSSP 材料，凭据不落库。真实 Windows NLA 本地账号/桌面/错误凭据/停用断开已验证；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。
 - **浏览器远程访问**。`/api/ws/remote/{id}` 与 `/api/ws/vnc/{id}` 仅映射所有者且会话全量认证可用，校验同源、协议、enabled/online 与 `remote.max_sessions`；从 Binding 打开既有 SSH 连接的反向通道。SSH 页面全屏，用户名/密码在 TTY 内输入，控制帧为 text JSON、终端字节为 binary；先用无认证握手采集目标主机键，首次确认/变化 yes/no 也在终端内完成，确认后按用户/映射保存。目标凭据只存在于本次会话内存/帧，不落库不写日志。VNC 页面全屏嵌入 noVNC 原生 `vnc.html`/`vnc_lite.html`（同源模块树），RFB 与认证在目标端完成，支持 URL 参数调节；VNC AES 认证需 HTTPS/localhost。RDP 全屏、登录与控制条浮动，桌面尺寸按视口计算。
-- **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户编辑支持 `allow_http`、`subdomain_prefix`、配额/端口/有效期，HTTP 子域须匹配前缀；证书支持上传/同名覆盖/删除与原子热加载（上传优先于 `tls.certs`，私钥加密存 DB，失败保留旧证书）；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
+- **管理面与审计**。`/api/admin/*` 仅 `role=admin` 且完成 TOTP 的会话可用，管理员对象权限仍受归属校验；用户编辑支持 `allow_http`、`subdomain_prefix`、配额/端口/有效期，HTTP 子域须匹配前缀；证书支持上传/同名覆盖/删除与原子热加载（上传优先于 `tls.certs`，私钥加密存 DB，失败保留旧证书）；数据库备份支持生成、下载和上传校验后排队，重启时离线恢复，不在运行中替换主库；审计与连接历史按 `retention.*` 清理，流量按 `traffic.flush_interval` 汇总到 `traffic_daily`。
 - **映射协议边界**。命名映射的 `BindAddr` 为 `mp-<映射ID>` 且必须 `BindPort=0`，由服务端回复端口；HTTP 回复 80/443，TCP 类型按 `tcp_access` 决定：`direct` 回复预约/池端口并创建公网 listener，`ssh` 只回复 `tcp_pool.web_only_range` 逻辑端口、不创建公网 listener；SSH/VNC/RDP 仅 Web 入口、回复逻辑端口且不建公网监听。客户端命令由映射 ID 生成，协议、固定端口、访问方式变更需重跑命令。`direct-tcpip` 目标为 `mp-<id>` 时按映射路由，只允许所有者或该映射的映射级公钥；映射公钥仅能做该映射的 `-L`，不能 shell/exec/`-R`/出站代理，任何身份不能访问他人映射，管理员不绕过归属。
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
