@@ -203,11 +203,18 @@ func (h *handler) totpEnable(w http.ResponseWriter, r *http.Request, sess model.
 		return
 	}
 	h.audit(r, sess.Username, "totp.enable", "user", sess.Username, "success", nil)
-	// 权限变化轮换会话标识。
+	// 权限变化轮换会话标识；启用 TOTP 后当前会话也按 TOTP 会话有效期延长。
 	rotated, token, err := h.Service.RotateWebSession(r.Context(), sess, model.AuthFull)
-	if err == nil {
-		h.setSessionCookie(w, r, token)
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
 	}
+	ttl := h.Service.TOTPSessionTTL()
+	if err := h.Service.ExtendWebSession(r.Context(), rotated.ID, ttl); err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	h.setSessionCookieTTL(w, r, token, ttl)
 	writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "session_id": rotated.ID})
 }
 

@@ -183,6 +183,10 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 状态：已完成。HTTP 映射入口改为直接打开子域 URL，删除 `/open/{id}` 同源占位跳转页并保留重定向；动态 manifest 补齐静态模板字段（`launch_handler`、shortcuts 等），Service Worker 不缓存带票据 manifest，前端在认证状态未知时保留服务端注入的 manifest link，映射列表加载后刷新 manifest，避免 tabbed PWA 出现多余占位标签或外域 tab 长期保留 X。
 
+### M18 增补：TOTP 绑定流程与登录有效期
+
+状态：已完成。TOTP 设置页改为“未启用仅启用 → 二维码/动态码/绑定 → 绑定后动态码/恢复码操作”；二维码使用本地内嵌 `qrcode-generator` 渲染。启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`（默认 720h/30 天），与后续 TOTP 登录一致；新增 API 回归测试。
+
 ## 3. 验证与交付约定
 
 - 新测试聚焦配置、鉴权、迁移、生命周期与协议边界的具体回归风险。真实 OpenSSH、浏览器和目标主机集成验证保留环境和步骤。

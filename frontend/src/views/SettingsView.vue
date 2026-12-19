@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
+import qrcode from "qrcode-generator"
 import { api, ApiError, type Me, type SSHKey, type WebSession } from "@/lib/api"
 import { refreshMe, state } from "@/lib/session"
 import Button from "@/components/ui/Button.vue"
@@ -107,6 +108,13 @@ async function removeKey(name: string) {
 // 两步验证
 const totpSecret = ref("")
 const totpURL = ref("")
+const totpQR = computed(() => {
+  if (!totpURL.value) return ""
+  const qr = qrcode(0, "M")
+  qr.addData(totpURL.value)
+  qr.make()
+  return qr.createDataURL(8, 0)
+})
 const totpCode = ref("")
 const recoveryCodes = ref<string[]>([])
 const totpBusy = ref(false)
@@ -114,6 +122,8 @@ async function setupTOTP() {
   clearMessages()
   totpBusy.value = true
   try {
+    totpCode.value = ""
+    recoveryCodes.value = []
     const resp = await api.post<{ secret: string; otpauth_url: string }>("/api/me/totp/setup")
     totpSecret.value = resp.secret
     totpURL.value = resp.otpauth_url
@@ -133,7 +143,7 @@ async function enableTOTP() {
     totpURL.value = ""
     totpCode.value = ""
     await refreshMe()
-    notice.value = "两步验证已启用，请立即保存恢复码。"
+    notice.value = "两步验证已启用，当前登录有效期已延长，请立即保存恢复码。"
   } catch (err) {
     report(err, "启用两步验证失败")
   } finally {
@@ -146,6 +156,9 @@ async function disableTOTP() {
   try {
     await api.post("/api/me/totp/disable", { code: totpCode.value.trim() })
     totpCode.value = ""
+    totpSecret.value = ""
+    totpURL.value = ""
+    recoveryCodes.value = []
     await refreshMe()
     notice.value = "两步验证已关闭。"
   } catch (err) {
@@ -256,23 +269,31 @@ onMounted(async () => {
 
         <Card>
           <h2 class="text-base font-semibold">两步验证</h2>
-          <p class="mt-1 text-sm text-neutral-500">{{ me.totp_enabled ? `已启用，剩余恢复码 ${me.recovery_codes} 个。` : "未启用。绑定后登录需要动态码。" }}</p>
-          <div v-if="totpSecret" class="mt-3 space-y-3">
-            <p class="text-sm">在验证器中添加账户，密钥：<code class="rounded bg-neutral-100 px-1 font-mono text-xs dark:bg-neutral-800">{{ totpSecret }}</code></p>
-            <p class="break-all text-xs text-neutral-500">{{ totpURL }}</p>
+          <p class="mt-1 text-sm text-neutral-500">
+            {{ me.totp_enabled ? `已启用，登录有效期已延长，剩余恢复码 ${me.recovery_codes} 个。` : totpSecret ? "使用验证器扫码，输入动态码完成绑定。" : "未启用。启用并绑定验证器后，登录需要动态码。" }}
+          </p>
+          <div v-if="totpSecret && !me.totp_enabled" class="mt-4 flex flex-col items-center gap-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+            <img v-if="totpQR" :src="totpQR" alt="两步验证二维码" class="h-48 w-48 rounded-md bg-white p-2" />
+            <p class="text-center text-xs text-neutral-500">使用验证器扫码，或手动输入密钥：</p>
+            <code class="break-all rounded bg-neutral-100 px-2 py-1 text-center font-mono text-xs dark:bg-neutral-800">{{ totpSecret }}</code>
           </div>
-          <div class="mt-4 space-y-3">
-            <div class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="totpCode" autocomplete="one-time-code" placeholder="123456" /></div>
+          <div v-if="!me.totp_enabled && !totpSecret" class="mt-4">
+            <Button :disabled="totpBusy" @click="setupTOTP">启用</Button>
+          </div>
+          <div v-if="!me.totp_enabled && totpSecret" class="mt-4 space-y-3">
+            <div class="space-y-1.5"><Label>动态码</Label><Input v-model="totpCode" autocomplete="one-time-code" placeholder="6 位动态码" /></div>
+            <Button :disabled="totpBusy" @click="enableTOTP">绑定</Button>
+          </div>
+          <div v-if="me.totp_enabled" class="mt-4 space-y-3">
+            <div class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="totpCode" autocomplete="one-time-code" placeholder="6 位动态码或恢复码" /></div>
             <div class="flex flex-wrap gap-2">
-              <Button v-if="!me.totp_enabled && !totpSecret" :disabled="totpBusy" variant="outline" @click="setupTOTP">开始绑定</Button>
-              <Button v-if="!me.totp_enabled && totpSecret" :disabled="totpBusy" @click="enableTOTP">启用</Button>
-              <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="outline" @click="regenerateCodes">重新生成恢复码</Button>
-              <Button v-if="me.totp_enabled" :disabled="totpBusy" variant="destructive" @click="disableTOTP">关闭两步验证</Button>
+              <Button :disabled="totpBusy" variant="outline" @click="regenerateCodes">重新生成恢复码</Button>
+              <Button :disabled="totpBusy" variant="destructive" @click="disableTOTP">关闭两步验证</Button>
             </div>
-            <div v-if="recoveryCodes.length" class="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950">
-              <p class="font-medium">请立即保存以下恢复码（仅显示一次）：</p>
-              <ul class="mt-2 grid grid-cols-2 gap-1 font-mono text-xs"><li v-for="code in recoveryCodes" :key="code">{{ code }}</li></ul>
-            </div>
+          </div>
+          <div v-if="recoveryCodes.length" class="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950">
+            <p class="font-medium">请立即保存以下恢复码（仅显示一次）：</p>
+            <ul class="mt-2 grid grid-cols-2 gap-1 font-mono text-xs"><li v-for="code in recoveryCodes" :key="code">{{ code }}</li></ul>
           </div>
         </Card>
       </div>

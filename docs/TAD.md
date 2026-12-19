@@ -55,7 +55,7 @@ flowchart TB
 | 服务端 | Go、`net/http`、`httputil.ReverseProxy`、`golang.org/x/crypto/ssh`，沿用现有生命周期与代理逻辑 |
 | 业务服务 | 身份、用户、映射、连接、设置、证书、统计和审计，Web 与 CLI 共用 |
 | 数据层 | `database/sql` + `modernc.org/sqlite` + 有版本迁移，SQL repository，保持纯 Go 构建 |
-| 前端 | Vue 3 + TypeScript + Vite + Tailwind CSS + shadcn-vue，Lucide 图标，路由级分包 |
+| 前端 | Vue 3 + TypeScript + Vite + Tailwind CSS + shadcn-vue，Lucide 图标，`qrcode-generator` 渲染 TOTP 二维码，路由级分包 |
 | 发行 | 构建时生成前端及预压缩资源，Go embed 单二进制，仓库忽略 dist |
 | 浏览器远程 | ghostty-web 终端、noVNC、IronRDP WASM，版本和资源规则见[资源评估](ASSETS.md) |
 
@@ -136,7 +136,7 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `web.unknown_host_status` | `404` | 未配置域名的 HTTP 状态，400–599；后台可热更 |
 | `web.unknown_host_body` | 空 | 未配置域名的纯文本正文；为空时回退状态标准文本，最大 4096 字节；后台可热更 |
 | `web.session_ttl` | `12h` | 密码-only Web 登录会话有效期；到期需重新登录 |
-| `web.totp_session_ttl` | `720h` | 完成 TOTP 后的完整 Web 会话有效期（30 天） |
+| `web.totp_session_ttl` | `720h` | 完成 TOTP 或启用 TOTP 后的完整 Web 会话有效期（30 天） |
 | `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
 | `web.setup_token_ttl` | `30m` | 一次性初始化令牌有效期 |
 | `web.gateway_ttl` | `2h` | 子域网关会话（host-only cookie）有效期 |
@@ -194,7 +194,7 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 ## 5. 身份、授权与初始化
 
 - 首次缺少管理员时进入受限初始化状态，通过本机控制台生成的短时一次性 token 创建管理员，验证完成后使 token 失效。生产要求显式配置 APP_SECRET_KEY，初始化接口有来源频控和并发防重复创建。
-- Web 登录用户名和密码，TOTP 绑定经成功验证才启用。更换/解绑、改密、恢复码重发和密钥管理需要近期再认证。TOTP 成功时间步与恢复码消费原子更新，防止并发重放。策略可要求管理员或全部用户启用，用户在完成绑定前只能访问必要的安全设置。
+- Web 登录用户名和密码，TOTP 绑定经成功验证才启用。绑定流程为“启用 → 扫码并输入动态码 → 绑定”，绑定完成前不显示动态码/恢复码操作；启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`。更换/解绑、改密、恢复码重发和密钥管理需要近期再认证。TOTP 成功时间步与恢复码消费原子更新，防止并发重放。策略可要求管理员或全部用户启用，用户在完成绑定前只能访问必要的安全设置。
 - 服务端维护可撤销会话。登录、再认证和权限变化轮换会话标识，区分待完成 TOTP 的临时状态。退出、改密后的其他设备撤销、禁用和过期立即生效。
 - Web 密码/TOTP、SSH 接入公钥与目标主机 SSH 凭据各有用途。隧道优先公钥，可由策略允许密码，无人值守连接独立执行隧道认证策略。
 - 每次业务操作校验用户状态、角色、对象归属和资源权限。管理员可管理其他用户资源，访问私有服务仍执行所有者检查。服务端进程和运维人员属于可信边界。

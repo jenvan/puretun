@@ -287,6 +287,40 @@ func enableTOTP(t *testing.T, svc *service.Service, username string) (string, []
 	return code, codes
 }
 
+func TestTOTPEnableExtendsCurrentSession(t *testing.T) {
+	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
+	createUser(t, svc, "alice")
+	c := newClient(t, srv.URL)
+	if resp, _ := c.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("登录失败")
+	}
+	resp, body := c.do(http.MethodPost, "/api/me/totp/setup", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("开始绑定失败: %d %s", resp.StatusCode, body)
+	}
+	var setup struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(body, &setup); err != nil || setup.Secret == "" {
+		t.Fatalf("绑定额度响应异常: %s", body)
+	}
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.TOTPCodeAt(raw, auth.TOTPStep(time.Now()))
+	if resp, body = c.do(http.MethodPost, "/api/me/totp/enable", map[string]string{"code": code}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("启用 TOTP 失败: %d %s", resp.StatusCode, body)
+	}
+	sessions, err := svc.WebSessions(t.Context(), "alice")
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("会话列表异常: %v %v", sessions, err)
+	}
+	if remaining := time.Until(sessions[0].ExpiresAt); remaining < 29*24*time.Hour {
+		t.Fatalf("启用 TOTP 后当前会话未延长到一个月: %v", remaining)
+	}
+}
+
 func TestTOTPLoginAndReplay(t *testing.T) {
 	srv, svc, _, _ := newTestAPI(t, config.RateLimit{Enabled: true, Window: time.Minute, MaxAttempts: 10, BanDuration: time.Minute})
 	createUser(t, svc, "alice")

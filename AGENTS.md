@@ -180,7 +180,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **配置与数据**。基础设施配置来自环境与文件，业务实体及后台覆盖存 SQLite。严格执行 TAD §3 的优先级、unset 语义、加密与生效状态，后台写入经统一 service。
 - **并发与生命周期**。context 统一取消，禁止持注册表全局锁执行网络 I/O。DB 约束与运行时锁协作，期望状态和实际生效状态可核对、可恢复。
 - **身份与安全**。目标使用 Argon2id、可撤销会话、TOTP、公钥和对象归属授权。Unix socket 权限 `0600`，CLI 与 Web 共用业务规则，敏感数据脱敏。
-- **Web 认证约定**。会话/CSRF cookie 按实际请求协议选择：TLS 或 `X-Forwarded-Proto=https` 用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 用无前缀名（避免 Secure cookie 被浏览器丢弃）；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
+- **Web 认证约定**。会话/CSRF cookie 按实际请求协议选择：TLS 或 `X-Forwarded-Proto=https` 用 `__Host-` 前缀且 Secure/HttpOnly/SameSite=Lax，纯 HTTP 用无前缀名（避免 Secure cookie 被浏览器丢弃）；所有写请求要求 CSRF 双提交 token 与同源 Origin；登录、TOTP、再认证、初始化按 IP（登录含用户名）频控；敏感操作需 `web.reauth_ttl` 内再认证；启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`；最后有效管理员不可停用/过期/降级/删除，本机 CLI 提供 `setup-token` 与 `reset-totp` 救援。
 - **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
 - **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。远程页面按路由懒加载；构建生成 `.gz`、许可与摘要清单，服务端按协商发送并区分 ETag。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 - **PWA 与缓存边界**。manifest 启用 tabbed 模式：home tab 固定根域首页，new tab button 打开映射页；服务入口使用 `target=_blank`；HTTP 映射直接打开子域 URL，不经过同源 `/open` 占位页（旧路径重定向到映射页）；动态 manifest 带签名票据，通过 `scope_extensions` 纳入最多 10 个 HTTP 子域，子域统一响应 web-app-origin-association；RDP/VNC/SSH 与受支持的 HTTP 子域在新标签打开，超出上限回退浏览器。Service Worker 不缓存 manifest，前端在认证状态未知时保留服务端注入的带票据 manifest link，映射列表加载后刷新 manifest。Service Worker 只缓存公共壳、图标和带指纹静态资源；`/api/`、`/ws/`、`/webhooks/`、`/authorize`、`/__puretun/`、非 GET 与远程会话数据不进入缓存。导航网络优先、离线回退壳/离线页；缓存版本由构建内容派生，升级清理旧缓存。安装作用域为根域，映射子域独立 origin，不纳入 PWA。
@@ -190,7 +190,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 
 - 当前 Go 1.26（见 `go.mod`），产物为单二进制。
 - `github.com/coder/websocket`：浏览器远程会话 WebSocket；`golang.org/x/crypto/ssh`：SSH 服务端与目标客户端；`net/http`（`httputil.ReverseProxy`）、`net`、`context`：反代与连接管理；`log/slog`：日志；`gopkg.in/yaml.v3`：配置；`github.com/spf13/cobra`：CLI；`github.com/google/uuid`：ID 生成。
-- 前端 PWA 无额外运行时依赖（原生 manifest/Service Worker/Fullscreen API）；`modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）、@devolutions/iron-remote-desktop 0.11.0 + -rdp 0.7.0（同源 ESM，WASM 内联）；见 ASSETS。
+- 前端 PWA 无额外运行时依赖（原生 manifest/Service Worker/Fullscreen API）；`modernc.org/sqlite`：纯 Go SQLite；`github.com/gofrs/flock`：进程锁。前端：Vue 3、TypeScript、Vite、Tailwind CSS、shadcn-vue 组件约定（`reka-ui`、`class-variance-authority`、`tailwind-merge`、`lucide-vue-next`）、`qrcode-generator` 1.4.4（TOTP 二维码）。远程资源：ghostty-web 0.4.0（内联 WASM）、@novnc/novnc 1.7.0（同源模块树）、@devolutions/iron-remote-desktop 0.11.0 + -rdp 0.7.0（同源 ESM，WASM 内联）；见 ASSETS。
 - 新增依赖或替换选型必须同步核对本节与 `docs/TAD.md`。
 
 ## 10. 提交前检查

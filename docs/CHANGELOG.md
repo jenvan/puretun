@@ -1,5 +1,19 @@
 # 变更日志
 
+## [2026-12-19] 调整 TOTP 绑定界面并延长启用后的当前会话
+
+### 变更
+
+- Changed：两步验证未启用时只显示“启用”；点击后显示二维码、动态码输入和“绑定”；绑定成功后切换为“动态码 / 恢复码”及恢复码/关闭操作。
+- Added：使用 `qrcode-generator` 在本地渲染 TOTP 二维码，并补充依赖许可文件。
+- Fixed：启用 TOTP 时当前 Web 会话立即延长到 `web.totp_session_ttl`（默认 720h / 30 天），修复绑定后当前会话仍沿用密码登录 12 小时有效期的问题。
+- Added：API 测试覆盖启用 TOTP 后的当前会话有效期；同步 PRD/TAD/OPERATIONS/AGENTS/CODING_PLAN。
+
+### 影响面
+
+- 未启用 TOTP 时不再显示动态码输入框；绑定完成前不提供恢复码/关闭操作。
+- 启用后当前会话和后续 TOTP 登录会话均使用 TOTP 会话有效期；未启用/关闭 TOTP 的密码-only 登录仍使用 `web.session_ttl`。
+
 ## [2026-12-19] 修复 PWA 多标签重复与 scope_extensions 不稳定
 
 ### 动机
