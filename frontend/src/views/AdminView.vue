@@ -766,19 +766,19 @@ onMounted(loadTab)
 
       <template v-if="tab === 'settings' && settings">
         <div class="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
               <h2 class="text-lg font-semibold">系统设置</h2>
               <p class="mt-1 text-xs text-neutral-500">修订 {{ settings.revision }} · 已应用 {{ settings.applied_revision }} · {{ settings.status }}</p>
             </div>
-          </div>
-          <div class="mt-4 flex flex-wrap items-center gap-2">
-            <label for="settings-source" class="text-xs text-neutral-500">来源</label>
-            <select id="settings-source" v-model="settingSourceFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900">
-              <option value="">全部来源</option>
-              <option v-for="item in settingSourceOptions" :key="item.source" :value="item.source">{{ item.source }}（{{ item.count }}）</option>
-            </select>
-            <span class="text-xs text-neutral-500">显示 {{ filteredSettingRows.length }} / {{ effectiveRows.length }} 项</span>
+            <div class="flex shrink-0 items-center gap-2">
+              <label for="settings-source" class="hidden text-xs text-neutral-500 sm:inline">来源</label>
+              <select id="settings-source" v-model="settingSourceFilter" class="h-9 max-w-[10.5rem] rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900 sm:max-w-none">
+                <option value="">全部来源</option>
+                <option v-for="item in settingSourceOptions" :key="item.source" :value="item.source">{{ item.source }}（{{ item.count }}）</option>
+              </select>
+              <span class="hidden text-xs text-neutral-500 lg:inline">显示 {{ filteredSettingRows.length }} / {{ effectiveRows.length }} 项</span>
+            </div>
           </div>
           <div class="mt-4 hidden overflow-x-auto md:block">
             <table class="w-full text-left text-sm">
