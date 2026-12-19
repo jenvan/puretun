@@ -139,6 +139,7 @@ export interface MappingCard {
   tcp_mode: "none" | "auto" | "fixed"
   tcp_port?: number
   tcp_access: "direct" | "ssh"
+  rewrite_host: boolean
   revision: number
   created_at: string
   updated_at: string

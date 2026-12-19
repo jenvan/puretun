@@ -37,22 +37,23 @@ func ProtocolKnown(p string) bool {
 
 // Mapping 是持久映射：资源预约（子域、固定公网端口）随映射保留，断线仅移除运行时绑定。
 type Mapping struct {
-	ID         string    `json:"id"`
-	Username   string    `json:"username"`
-	Name       string    `json:"name"`
-	Group      string    `json:"group"`
-	Protocol   string    `json:"protocol"`
-	TargetHost string    `json:"target_host"`
-	TargetPort int       `json:"target_port"`
-	Enabled    bool      `json:"enabled"`
-	Anonymous  bool      `json:"anonymous"`
-	Subdomain  string    `json:"subdomain,omitempty"`
-	TCPMode    string    `json:"tcp_mode"`
-	TCPPort    *int      `json:"tcp_port,omitempty"`
-	TCPAccess  string    `json:"tcp_access"`
-	Revision   int64     `json:"revision"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	Username    string    `json:"username"`
+	Name        string    `json:"name"`
+	Group       string    `json:"group"`
+	Protocol    string    `json:"protocol"`
+	TargetHost  string    `json:"target_host"`
+	TargetPort  int       `json:"target_port"`
+	Enabled     bool      `json:"enabled"`
+	Anonymous   bool      `json:"anonymous"`
+	Subdomain   string    `json:"subdomain,omitempty"`
+	TCPMode     string    `json:"tcp_mode"`
+	TCPPort     *int      `json:"tcp_port,omitempty"`
+	TCPAccess   string    `json:"tcp_access"`
+	RewriteHost bool      `json:"rewrite_host"`
+	Revision    int64     `json:"revision"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // WebOnly 报告映射是否只有 Web 入口（不创建公网 TCP 监听）。

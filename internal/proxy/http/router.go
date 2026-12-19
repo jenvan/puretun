@@ -14,6 +14,12 @@ import (
 var ErrMappingDisabled = errors.New("mapping disabled")
 
 type accessKey struct{}
+type routeSubdomainKey struct{}
+
+// WithRouteSubdomain 在改写上游 Host 时保留网关路由使用的子域标签。
+func WithRouteSubdomain(ctx context.Context, subdomain string) context.Context {
+	return context.WithValue(ctx, routeSubdomainKey{}, subdomain)
+}
 
 // WithAnonymous 标记请求由匿名访问建立，供通道层区分业务连接类型。
 func WithAnonymous(ctx context.Context, anonymous bool) context.Context {
@@ -64,6 +70,9 @@ func NewRouter() *Router {
 	}
 	r.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		sub := subdomain(req.Host)
+		if override, ok := req.Context().Value(routeSubdomainKey{}).(string); ok && override != "" {
+			sub = override
+		}
 		r.mu.RLock()
 		dial, ok := r.routes[sub]
 		r.mu.RUnlock()

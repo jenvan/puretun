@@ -55,6 +55,7 @@ func newPrivacyHarness(t *testing.T) *privacyHarness {
 	h := &privacyHarness{svc: svc, reg: reg}
 	h.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.anon = httpproxy.IsAnonymous(r.Context())
+		h.host = r.Host
 		if r.Header.Get("X-Puretun-User") != "" {
 			t.Errorf("内部身份头未被剥离")
 		}
@@ -97,6 +98,28 @@ func TestPrivacyUnknownMappingUsesConfiguredResponse(t *testing.T) {
 	p.ServeHTTP(rec, request("other.tunnel.test", "/", nil))
 	if rec.Code != http.StatusForbidden || rec.Body.String() != "未配置该映射\n" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("未匹配映射子域未使用自定义响应: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestPrivacyRewriteHostForUpstream(t *testing.T) {
+	h := newPrivacyHarness(t)
+	ctx := context.Background()
+	m, err := h.svc.CreateMapping(ctx, service.MappingInput{
+		Username: "alice", Name: "dsh", Protocol: "http", Subdomain: "dsh",
+		TargetHost: "127.0.0.1", TargetPort: 3080, Anonymous: true, RewriteHost: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.bind(t, m.ID, "dsh")
+	p := h.handler()
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, request("dsh.tunnel.test", "/", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "upstream" {
+		t.Fatalf("Host 改写访问失败: %d %s", rec.Code, rec.Body.String())
+	}
+	if h.host != "127.0.0.1:3080" {
+		t.Fatalf("上游 Host 未改写为目标地址: %q", h.host)
 	}
 }
 

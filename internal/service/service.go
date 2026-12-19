@@ -641,33 +641,35 @@ func (s *Service) DeleteSSHKey(ctx context.Context, username, name string) error
 
 // MappingInput 是新建映射的输入。
 type MappingInput struct {
-	Username   string `json:"username"`
-	Name       string `json:"name"`
-	Group      string `json:"group"`
-	Protocol   string `json:"protocol"`
-	TargetHost string `json:"target_host"`
-	TargetPort int    `json:"target_port"`
-	Anonymous  bool   `json:"anonymous"`
-	Subdomain  string `json:"subdomain"`
-	TCPMode    string `json:"tcp_mode"`
-	TCPPort    int    `json:"tcp_port"`
-	TCPAccess  string `json:"tcp_access"`
-	Enabled    *bool  `json:"enabled,omitempty"`
+	Username    string `json:"username"`
+	Name        string `json:"name"`
+	Group       string `json:"group"`
+	Protocol    string `json:"protocol"`
+	TargetHost  string `json:"target_host"`
+	TargetPort  int    `json:"target_port"`
+	Anonymous   bool   `json:"anonymous"`
+	Subdomain   string `json:"subdomain"`
+	TCPMode     string `json:"tcp_mode"`
+	TCPPort     int    `json:"tcp_port"`
+	TCPAccess   string `json:"tcp_access"`
+	RewriteHost bool   `json:"rewrite_host"`
+	Enabled     *bool  `json:"enabled,omitempty"`
 }
 
 // MappingPatch 是映射更新输入；nil 表示不修改。
 type MappingPatch struct {
-	Name       *string `json:"name"`
-	Group      *string `json:"group"`
-	TargetHost *string `json:"target_host"`
-	TargetPort *int    `json:"target_port"`
-	Protocol   *string `json:"protocol"`
-	Anonymous  *bool   `json:"anonymous"`
-	Subdomain  *string `json:"subdomain"`
-	TCPMode    *string `json:"tcp_mode"`
-	TCPPort    *int    `json:"tcp_port"`
-	TCPAccess  *string `json:"tcp_access"`
-	Enabled    *bool   `json:"enabled"`
+	Name        *string `json:"name"`
+	Group       *string `json:"group"`
+	TargetHost  *string `json:"target_host"`
+	TargetPort  *int    `json:"target_port"`
+	Protocol    *string `json:"protocol"`
+	Anonymous   *bool   `json:"anonymous"`
+	Subdomain   *string `json:"subdomain"`
+	TCPMode     *string `json:"tcp_mode"`
+	TCPPort     *int    `json:"tcp_port"`
+	TCPAccess   *string `json:"tcp_access"`
+	RewriteHost *bool   `json:"rewrite_host"`
+	Enabled     *bool   `json:"enabled"`
 }
 
 // MappingUpdate 描述更新对客户端命令的影响。
@@ -739,12 +741,16 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 		if !validSubdomain(m.Subdomain) {
 			return m, fmt.Errorf("%w: 子域不合法或属于保留名", ErrInvalid)
 		}
+		if m.RewriteHost && (strings.TrimSpace(m.TargetHost) == "" || m.TargetPort <= 0) {
+			return m, fmt.Errorf("%w: 启用 Host 改写时需要声明目标主机和端口", ErrInvalid)
+		}
 		if prefix != "" && m.Subdomain != prefix && !strings.HasPrefix(m.Subdomain, prefix+"-") {
 			return m, fmt.Errorf("%w: 子域必须使用前缀 %s 或以 %s- 开头", ErrForbidden, prefix, prefix)
 		}
 		m.TCPMode, m.TCPPort, m.TCPAccess = model.TCPModeNone, nil, model.TCPAccessDirect
 	case model.ProtocolTCP:
 		m.Subdomain = ""
+		m.RewriteHost = false
 		if m.TCPAccess == "" {
 			m.TCPAccess = model.TCPAccessDirect
 		}
@@ -770,6 +776,7 @@ func (s *Service) normalizeMapping(ctx context.Context, m model.Mapping, user mo
 		}
 	default:
 		m.Subdomain = ""
+		m.RewriteHost = false
 		if m.TCPMode != "" && m.TCPMode != model.TCPModeNone {
 			return m, fmt.Errorf("%w: SSH/VNC/RDP 仅支持 Web 入口；如需公网端口请使用 TCP 类型", ErrInvalid)
 		}
@@ -896,7 +903,7 @@ func (s *Service) CreateMapping(ctx context.Context, in MappingInput) (model.Map
 		ID: newMappingID(), Username: in.Username, Name: in.Name, Group: in.Group,
 		Protocol: in.Protocol, TargetHost: in.TargetHost, TargetPort: in.TargetPort,
 		Enabled: enabled, Anonymous: in.Anonymous, Subdomain: in.Subdomain,
-		TCPMode: in.TCPMode, TCPAccess: in.TCPAccess, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		TCPMode: in.TCPMode, TCPAccess: in.TCPAccess, RewriteHost: in.RewriteHost, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if in.TCPPort > 0 {
 		port := in.TCPPort
@@ -1075,6 +1082,9 @@ func (s *Service) applyMappingPatch(ctx context.Context, m *model.Mapping, p Map
 	}
 	if p.TCPAccess != nil {
 		m.TCPAccess = *p.TCPAccess
+	}
+	if p.RewriteHost != nil {
+		m.RewriteHost = *p.RewriteHost
 	}
 	if p.Enabled != nil {
 		m.Enabled = *p.Enabled

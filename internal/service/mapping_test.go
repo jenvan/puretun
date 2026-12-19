@@ -366,3 +366,38 @@ func TestMappingAccessModeSwitchRequiresRestart(t *testing.T) {
 		t.Fatalf("访问方式变化应终止旧绑定并提示重建")
 	}
 }
+
+func TestMappingRewriteHost(t *testing.T) {
+	_, _, svc := setup(t)
+	createUser(t, svc, "rewrite-user", nil)
+	ctx := context.Background()
+	m, err := svc.CreateMapping(ctx, MappingInput{
+		Username: "rewrite-user", Name: "dsh", Protocol: "http", Subdomain: "dsh",
+		TargetHost: "127.0.0.1", TargetPort: 3080, RewriteHost: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.RewriteHost {
+		t.Fatal("Host 改写未保存")
+	}
+	if _, err = svc.CreateMapping(ctx, MappingInput{
+		Username: "rewrite-user", Name: "missing-target", Protocol: "http", Subdomain: "dsh2", RewriteHost: true,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("启用 Host 改写但缺少目标应被拒绝: %v", err)
+	}
+	tcp, err := svc.CreateMapping(ctx, MappingInput{
+		Username: "rewrite-user", Name: "tcp", Protocol: "tcp", TargetHost: "127.0.0.1", TargetPort: 3080, RewriteHost: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tcp.RewriteHost {
+		t.Fatal("非 HTTP 映射不应保留 Host 改写")
+	}
+	off := false
+	res, err := svc.UpdateMapping(ctx, m.ID, "rewrite-user", MappingPatch{RewriteHost: &off})
+	if err != nil || res.Mapping.RewriteHost || res.RestartRequired {
+		t.Fatalf("Host 改写应可热关闭: %+v %v", res, err)
+	}
+}

@@ -251,7 +251,7 @@ func (s Store) KeyFingerprintInUse(ctx context.Context, fingerprint string) (boo
 	return exists, err
 }
 
-const mappingColumns = "id,username,name,group_name,protocol,target_host,target_port,enabled,anonymous,subdomain,tcp_mode,tcp_port,tcp_access,revision,created_at,updated_at"
+const mappingColumns = "id,username,name,group_name,protocol,target_host,target_port,enabled,anonymous,subdomain,tcp_mode,tcp_port,tcp_access,rewrite_host,revision,created_at,updated_at"
 
 func scanMapping(s rowScanner) (model.Mapping, error) {
 	var m model.Mapping
@@ -259,7 +259,7 @@ func scanMapping(s rowScanner) (model.Mapping, error) {
 	var port sql.NullInt64
 	var created, updated int64
 	if err := s.Scan(&m.ID, &m.Username, &m.Name, &m.Group, &m.Protocol, &m.TargetHost, &m.TargetPort,
-		&m.Enabled, &m.Anonymous, &sub, &m.TCPMode, &port, &m.TCPAccess, &m.Revision, &created, &updated); err != nil {
+		&m.Enabled, &m.Anonymous, &sub, &m.TCPMode, &port, &m.TCPAccess, &m.RewriteHost, &m.Revision, &created, &updated); err != nil {
 		return m, err
 	}
 	m.Subdomain = sub.String
@@ -335,9 +335,9 @@ func (s Store) CreateMapping(ctx context.Context, m model.Mapping, maxMappings i
 	if err = checkReserved(ctx, tx, m, ""); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO mappings("+mappingColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err = tx.ExecContext(ctx, "INSERT INTO mappings("+mappingColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		m.ID, m.Username, m.Name, m.Group, m.Protocol, m.TargetHost, m.TargetPort, m.Enabled, m.Anonymous,
-		nullText(m.Subdomain), m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.Revision, m.CreatedAt.UnixNano(), m.UpdatedAt.UnixNano())
+		nullText(m.Subdomain), m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.RewriteHost, m.Revision, m.CreatedAt.UnixNano(), m.UpdatedAt.UnixNano())
 	if err != nil {
 		return err
 	}
@@ -355,9 +355,9 @@ func (s Store) UpdateMapping(ctx context.Context, m model.Mapping, expected int6
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE mappings SET name=?, group_name=?, protocol=?, target_host=?, target_port=?,
- enabled=?, anonymous=?, subdomain=?, tcp_mode=?, tcp_port=?, tcp_access=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?`,
+ enabled=?, anonymous=?, subdomain=?, tcp_mode=?, tcp_port=?, tcp_access=?, rewrite_host=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?`,
 		m.Name, m.Group, m.Protocol, m.TargetHost, m.TargetPort, m.Enabled, m.Anonymous, nullText(m.Subdomain),
-		m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.UpdatedAt.UnixNano(), m.ID, expected)
+		m.TCPMode, nullableInt(m.TCPPort), m.TCPAccess, m.RewriteHost, m.UpdatedAt.UnixNano(), m.ID, expected)
 	if err != nil {
 		return err
 	}

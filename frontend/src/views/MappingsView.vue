@@ -34,6 +34,7 @@ const form = reactive({
   anonymous: false,
   tcpPort: 0 as number | "",
   tcpAccess: "ssh" as "direct" | "ssh",
+  rewriteHost: false,
   enabled: true,
 })
 
@@ -233,6 +234,7 @@ function onProtocolChange() {
   form.targetPort = defaultPorts[form.protocol] ?? 0
   if (form.protocol === "tcp") form.tcpAccess = "ssh"
   else form.tcpPort = 0
+  if (form.protocol !== "http") form.rewriteHost = false
 }
 
 function openCreate() {
@@ -249,6 +251,7 @@ function openCreate() {
     anonymous: false,
     tcpPort: 0,
     tcpAccess: "ssh",
+    rewriteHost: false,
     enabled: true,
   })
   editorOpen.value = true
@@ -272,6 +275,7 @@ function openEdit(m: MappingCard) {
       ? 0
       : m.tcp_port ?? 0,
     tcpAccess: m.tcp_access ?? "direct",
+    rewriteHost: m.rewrite_host ?? false,
     enabled: m.enabled,
   })
   editorOpen.value = true
@@ -290,6 +294,7 @@ function payload(): Record<string, unknown> {
   if (form.protocol === "http") {
     base.subdomain = form.subdomain.trim()
     base.anonymous = form.anonymous
+    base.rewrite_host = form.rewriteHost
     base.tcp_mode = "none"
     base.tcp_port = 0
   } else if (form.protocol === "tcp") {
@@ -525,6 +530,7 @@ onMounted(load)
                 <span class="h-1.5 w-1.5 rounded-full" :class="m.online ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'" />
                 {{ m.online ? "在线" : "离线" }}<span v-if="m.protocol === 'http' && m.anonymous" class="font-normal opacity-60">（匿名）</span>
               </span>
+              <span v-if="m.protocol === 'http' && m.rewrite_host" class="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">Host 改写</span>
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <span class="whitespace-nowrap text-[11px] text-neutral-500">{{ m.enabled ? "启用" : "停用" }}</span>
@@ -712,6 +718,15 @@ onMounted(load)
               <Switch v-model="form.anonymous" label="允许匿名访问" />
             </div>
             <p class="mt-1 text-xs text-neutral-500">关闭后仅所有者可访问。</p>
+          </div>
+          <div v-if="form.protocol === 'http'" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <p class="text-sm font-medium">Host 头使用目标地址</p>
+                <p class="mt-0.5 text-xs text-neutral-500">开启后上游收到 Host 为目标主机:端口；默认保留原始域名。</p>
+              </div>
+              <Switch v-model="form.rewriteHost" label="Host 头使用目标地址" />
+            </div>
           </div>
           <p v-if="form.protocol === 'tcp' && form.tcpAccess === 'direct' && allowedPorts.length" class="text-xs text-neutral-500">
             可用固定端口：{{ allowedPorts.join("、") }}

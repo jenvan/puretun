@@ -104,3 +104,21 @@ func TestRouterWebSocketUpgrade(t *testing.T) {
 		t.Fatalf("expected 200 (upgrade header forwarded via body), got %d", w.Code)
 	}
 }
+
+func TestRouterUpstreamHostRewriteKeepsRoute(t *testing.T) {
+	r := NewRouter()
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte(req.Host))
+	}))
+	defer backend.Close()
+	r.Add("dsh", dialTCP(backend.Listener.Addr().String()))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "127.0.0.1:3080"
+	req = req.WithContext(WithRouteSubdomain(req.Context(), "dsh"))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "127.0.0.1:3080" {
+		t.Fatalf("改写 Host 后路由或上游 Host 异常: %d %q", w.Code, w.Body.String())
+	}
+}

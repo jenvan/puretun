@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jenvan/puretun/internal/model"
@@ -89,7 +90,7 @@ func (p *Privacy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.redirectAuthorize(w, r, mapping)
 		return
 	}
-	p.serveUpstream(w, r, owner)
+	p.serveUpstream(w, r, mapping, owner)
 }
 
 // rootHostWithPort 保留请求 Host 的端口（开发/非标准端口部署），避免跳转丢失端口。
@@ -145,7 +146,7 @@ func (p *Privacy) clearGatewayCookie(w http.ResponseWriter) {
 }
 
 // serveUpstream 剥离网关凭据与内部头后交给反代；同时防止用户服务覆盖网关 cookie。
-func (p *Privacy) serveUpstream(w http.ResponseWriter, r *http.Request, owner bool) {
+func (p *Privacy) serveUpstream(w http.ResponseWriter, r *http.Request, mapping model.Mapping, owner bool) {
 	kept := make([]string, 0, 4)
 	for _, cookie := range r.Cookies() {
 		if reservedCookie(cookie.Name) {
@@ -164,6 +165,15 @@ func (p *Privacy) serveUpstream(w http.ResponseWriter, r *http.Request, owner bo
 		}
 	}
 	ctx := httpproxy.WithAnonymous(r.Context(), !owner)
+	if mapping.RewriteHost && mapping.TargetHost != "" {
+		// 保留路由子域标签，但让目标应用看到其声明的目标地址作为 Host。
+		ctx = httpproxy.WithRouteSubdomain(ctx, mapping.Subdomain)
+		host := mapping.TargetHost
+		if mapping.TargetPort > 0 {
+			host = net.JoinHostPort(mapping.TargetHost, strconv.Itoa(mapping.TargetPort))
+		}
+		r.Host = host
+	}
 	guarded := &responseGuard{ResponseWriter: w}
 	p.deps.Next.ServeHTTP(guarded, r.WithContext(ctx))
 }

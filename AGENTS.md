@@ -8,7 +8,7 @@
 
 当前实现基线为 M0–M18（M16 RDP 首版范围收敛为启用 NLA 的 Windows 本地账号），包括 SSH 接入（口令 + 具名公钥）、多用户多连接、持久映射与资源预约、HTTP/HTTPS 与 TCP 反代、仅 SSH 本地转发及映射级访问公钥、按用户授权的 `ssh -D` 出站代理、SQLite 业务配置、本机管理 CLI、鉴权频控、证书热加载，以及根域 Web（初始化、登录会话、TOTP、映射页面、私有 HTTP 网关、个人中心、管理后台、备份上传恢复、审计与流量汇总、在线 SSH/VNC、PWA/明暗主题/移动端、正式部署与可配置域名官网首页）。
 
-M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域账号、RDP 剪贴板与其他版本不在首版范围，需求与架构以第 3 节文档为准。M17 增加用户 HTTP 授权、子域前缀与后台上传证书；M18 增加 TCP 映射 SSH 本地转发与映射级访问公钥。以下速览描述当前实现。
+M16 已验证真实 Windows RDP（NLA 本地账号）、VNC 与 Debian SSH；域账号、RDP 剪贴板与其他版本不在首版范围，需求与架构以第 3 节文档为准。M17 增加用户 HTTP 授权、子域前缀与后台上传证书；M18 增加 TCP 映射 SSH 本地转发、映射级访问公钥与 HTTP 映射可选 Host 改写。以下速览描述当前实现。
 
 当前默认监听（`serve` 无配置时）：SSH `:42222`、HTTP `:80`、HTTPS `:443`、TCP 池 `[40000, 42222]`、Admin Unix socket `/tmp/puretun.sock`。
 
@@ -170,7 +170,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 
 - **标准 OpenSSH**。隧道协商通过 username、`tcpip-forward` 和 `forwarded-tcpip` 表达，命名映射语法先经真实客户端验证。服务端只能获得 BindAddr/BindPort，类型推荐依据用户声明的目标。
 - **入口与目标终端**。穿透入口拒绝 `pty-req` / `exec`，空 `shell` 仅保活及 stderr 回显。Web SSH 在反向通道中连接目标并独立申请 PTY。
-- **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
+- **HTTP 网关**。按规范化 Host 路由，使用 `httputil.ReverseProxy` 处理 WebSocket / SSE / Upgrade。HTTP 映射默认保留原始 Host；可按映射开启 `rewrite_host`，在访问控制通过后把上游 Host 改为声明目标 `host:port`，Router 通过上下文保留原始子域标签，不改变映射匹配。HTTP 映射默认私有：子域跳转根域 `/authorize` 签发一次性 code，回调设置 host-only 网关 cookie（`__Host-puretun_gateway`/`puretun_gateway`），每次请求校验映射启用、用户有效与根会话未撤销；匿名开关切回私有时关闭已跟踪的匿名 HTTP/WS/SSE 流。代理前后双向剥离保留 cookie 与 `X-Puretun-*` 内部头，跳转保留非标准端口。
 - **持久与运行时模型**。用户可有多个连接，连接可有多个绑定，持久 Mapping 独立于运行时 Binding；一个映射同时最多一个有效绑定。连接关闭和资源释放幂等，解除注册需核对实例 ID，避免旧清理影响新绑定。
 - **资源授权**。映射、公网 TCP、端口和出站代理按用户权限、配额及全局策略校验，原子预约和失败回滚。连接配额在注册时校验，映射配额在创建事务内校验，固定子域/端口由数据库唯一约束预约。映射停用终止业务流并保留绑定，恢复语义见 TAD §6。SSH/VNC/RDP 只允许 Web 入口，公网端口必须使用 TCP 类型映射；出站代理需 `egress.enabled` 与用户 `allow_egress` 双重授权，解析后固定 IP 拨号并在重试时复查 deny 列表。
 - **RDP 首版**。`/api/ws/rdp/{id}` + `/api/mappings/{id}/rdp-certificate`：RDCleanPath v1 DER、X.224 透传、服务端终结目标 TLS、证书链回传；`rdp_known_certs` 首次确认/变化显式替换；服务端能接触 CredSSP 材料，凭据不落库。真实 Windows NLA 本地账号/桌面/错误凭据/停用断开已验证；首版支持启用 NLA 的 Windows 本地账号，域账号、剪贴板与其他版本不在首版范围。

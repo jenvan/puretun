@@ -1,5 +1,18 @@
 # 变更日志
 
+## [2026-12-19] HTTP 映射可选改写上游 Host
+
+### 变更
+
+- Added：HTTP 映射新增 `rewrite_host`（默认关闭），开启后上游请求的 Host 使用声明目标 `host:port`；网关仍按原始映射子域匹配，配置即时生效。
+- Added：映射页“Host 头使用目标地址”开关、映射列表 Host 改写标记、API/CLI `--rewrite-host` 与迁移 011；非 HTTP 映射强制关闭该选项。
+- Added：目标应用 Host 校验示例与文档（DSH 可配合 `--trusted-host` / `--public-url`，或开启映射 Host 改写）。
+
+### 影响面
+
+- 默认行为不变，继续保留原始 Host。
+- 开启改写的 HTTP 映射，目标应用看到的 Host 为 `<target_host>:<target_port>`；生成绝对链接时仍需目标应用配置对外 URL。
+
 ## [2026-12-19] 系统设置来源筛选内联到标题行
 
 ### 变更
