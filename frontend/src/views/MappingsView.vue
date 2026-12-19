@@ -223,7 +223,7 @@ watch(
       3389: { protocol: "rdp", label: "RDP" },
     }
     const hit = map[Number(port)]
-    recommendation.value = hit ? `目标端口 ${port} 通常对应 ${hit.label}，可修改类型。` : ""
+    recommendation.value = hit ? `目标端口 ${port} 通常对应 ${hit.label}` : ""
     if (hit && !protocolTouched.value) form.protocol = hit.protocol
   },
 )
@@ -565,21 +565,21 @@ onMounted(load)
               >
                 <ExternalLink class="h-3.5 w-3.5" />打开
               </a>
+              <button
+                v-else-if="m.protocol === 'tcp'"
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                title="访问与密钥"
+                :aria-label="`管理 ${m.name} 的访问密钥`"
+                @click="openAccess(m)"
+              >
+                <KeyRound class="h-3.5 w-3.5" />访问
+              </button>
             </div>
           </div>
 
           <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
             <div class="-mr-2 flex items-center gap-1">
-              <button
-                v-if="m.protocol === 'tcp'"
-                type="button"
-                class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                title="访问与密钥"
-                :aria-label="`管理 ${m.name} 的访问密钥`"
-                @click="openAccess(m)"
-              >
-                <KeyRound class="h-3.5 w-3.5" /><span class="hidden sm:inline">访问</span>
-              </button>
               <button
                 type="button"
                 class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
@@ -692,7 +692,7 @@ onMounted(load)
             <div class="flex items-center justify-between gap-3">
               <div>
                 <p class="text-sm font-medium">公网 TCP 直连</p>
-                <p class="mt-0.5 text-xs text-neutral-500">关闭后不开放公网端口，只能通过 SSH 本地转发访问；映射级访问密钥仍可单独管理。</p>
+                <p class="mt-0.5 text-xs text-neutral-500">关闭后仅支持 SSH 本地转发。</p>
               </div>
               <Switch
                 :model-value="form.tcpAccess === 'direct'"
@@ -701,26 +701,31 @@ onMounted(load)
               />
             </div>
             <p v-if="form.tcpAccess === 'direct'" class="mt-2 text-xs text-amber-600 dark:text-amber-400">
-              公网直连端口没有额外访问控制，任何能连接该端口的人都可以尝试访问目标服务；建议关闭并使用 SSH 本地转发。
+              公网直连无访问控制。
             </p>
           </div>
           <p v-if="recommendation" class="text-xs text-neutral-500">{{ recommendation }}</p>
           <p v-if="tcpError" class="text-xs text-red-600 dark:text-red-400">{{ tcpError }}</p>
-          <label v-if="form.protocol === 'http'" class="flex items-center gap-2 text-sm">
-            <input v-model="form.anonymous" type="checkbox" />
-            允许匿名访问（默认仅所有者可访问）
-          </label>
-          <label v-if="editingID" class="flex items-center gap-2 text-sm">
-            <input v-model="form.enabled" type="checkbox" />
-            启用映射
-          </label>
-          <p v-if="form.protocol === 'tcp' && form.tcpAccess === 'direct'" class="text-xs text-neutral-500">
-            {{ allowedPorts.length ? `可指定端口：${allowedPorts.join("、")}；留空使用随机端口。` : "留空时使用端口池随机分配；没有固定端口权限时不能填写数字。" }}
+          <div v-if="form.protocol === 'http'" class="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+            <div class="flex items-center justify-between gap-3">
+              <p class="text-sm font-medium">允许匿名访问</p>
+              <Switch v-model="form.anonymous" label="允许匿名访问" />
+            </div>
+            <p class="mt-1 text-xs text-neutral-500">关闭后仅所有者可访问。</p>
+          </div>
+          <p v-if="form.protocol === 'tcp' && form.tcpAccess === 'direct' && allowedPorts.length" class="text-xs text-neutral-500">
+            可用固定端口：{{ allowedPorts.join("、") }}
           </p>
-          <p class="text-xs text-neutral-500">协议或公网端口变化会关闭在线绑定，需要重新执行客户端命令；声明目标只用于展示。SSH/VNC/RDP 默认仅 Web 入口。</p>
-          <div class="flex justify-end gap-2 pt-2">
-            <Button variant="outline" @click="editorOpen = false">取消</Button>
-            <Button type="submit" :disabled="saving || !!tcpError">{{ saving ? "保存中…" : "保存" }}</Button>
+          <p v-if="editingID" class="text-xs text-neutral-500">协议、端口或访问方式变化后需重新执行命令。</p>
+          <div class="flex items-center justify-between gap-3 pt-2">
+            <div v-if="editingID" class="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
+              <Switch v-model="form.enabled" label="启用映射" />
+              <span>启用映射</span>
+            </div>
+            <div class="ml-auto flex justify-end gap-2">
+              <Button variant="outline" @click="editorOpen = false">取消</Button>
+              <Button type="submit" :disabled="saving || !!tcpError">{{ saving ? "保存中…" : "保存" }}</Button>
+            </div>
           </div>
         </form>
       </div>
