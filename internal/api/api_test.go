@@ -72,19 +72,24 @@ func createUser(t *testing.T, svc *service.Service, name string) {
 }
 
 type testClient struct {
-	t    *testing.T
-	base string
-	http *http.Client
-	csrf string
+	t       *testing.T
+	base    string
+	http    *http.Client
+	csrf    string
+	headers map[string]string
 }
 
 func newClient(t *testing.T, base string) *testClient {
+	return newClientWithHeaders(t, base, nil)
+}
+
+func newClientWithHeaders(t *testing.T, base string, headers map[string]string) *testClient {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &testClient{t: t, base: base, http: &http.Client{Jar: jar}}
+	c := &testClient{t: t, base: base, http: &http.Client{Jar: jar}, headers: headers}
 	resp, body := c.do(http.MethodGet, "/api/auth/csrf", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("csrf: %d %s", resp.StatusCode, body)
@@ -115,6 +120,9 @@ func (c *testClient) do(method, path string, body any, headers map[string]string
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
 	}
 	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("X-CSRF-Token", c.csrf)
@@ -446,6 +454,19 @@ func TestMappingAPILifecycle(t *testing.T) {
 	if !strings.Contains(card.URL, card.Subdomain) {
 		t.Fatalf("访问地址异常: %s", body)
 	}
+	httpsClient := newClientWithHeaders(t, srv.URL, map[string]string{"X-Forwarded-Proto": "https"})
+	if resp, _ := httpsClient.login("alice", testPassword); resp.StatusCode != http.StatusOK {
+		t.Fatal("HTTPS 反代登录失败")
+	}
+	var forwarded struct {
+		Mappings []struct {
+			URL string `json:"url"`
+		} `json:"mappings"`
+	}
+	if resp, body = httpsClient.do(http.MethodGet, "/api/mappings", nil, nil); resp.StatusCode != http.StatusOK || json.Unmarshal(body, &forwarded) != nil ||
+		len(forwarded.Mappings) != 1 || !strings.HasPrefix(forwarded.Mappings[0].URL, "https://") {
+		t.Fatalf("TLS 反代下映射地址应使用 https: %d %s", resp.StatusCode, body)
+	}
 
 	var list struct {
 		Mappings []json.RawMessage `json:"mappings"`
@@ -475,14 +496,15 @@ func TestMappingAPILifecycle(t *testing.T) {
 	}
 
 	// 根域授权入口返回一次性回调地址，且不跟随跳转。
-	noRedirect := &http.Client{Jar: c.http.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	noRedirect := &http.Client{Jar: httpsClient.http.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/authorize?mapping="+card.ID+"&return=%2Fapp", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
 	resp, err := noRedirect.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "/__puretun/callback?code=") {
+	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(resp.Header.Get("Location"), "https://") || !strings.Contains(resp.Header.Get("Location"), "/__puretun/callback?code=") {
 		t.Fatalf("授权跳转异常: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
 

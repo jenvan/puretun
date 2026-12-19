@@ -84,7 +84,7 @@ Go 单服务端、标准 OpenSSH 零专用客户端的多用户内网穿透与�
 | R-17 | 一致性写入 | 业务写入事务化，冲突可检测、资源分配失败可回滚、可重试。数据库和运行时同步可恢复，配置不回写 YAML |
 | R-18 | 配置生效 | 后台保存成功的可热变更业务值立即生效，基础设施明确提示需重启，删除覆盖恢复下层值。提供配置有效值、来源和失败反馈 |
 | R-50 | 优先级 | 可后台管理的业务 DB 值 > 进程 env > `.env` 补充 > 根 `config.yaml` > `config.default.yaml` > 代码默认。DB、HTTP 监听、APP_SECRET_KEY 等基础设施不允许后台覆盖 |
-| R-51 | 仓库部署配置 | 根部署文件保留 Dockerfile、compose.yaml、`.env.example` 及被忽略的可选 `.env`/`config.yaml`，默认模板仅一份位于 `cmd/puretun/config.default.yaml`，纳入版本管理 |
+| R-51 | 仓库部署配置 | 根部署文件保留 Dockerfile、compose.yaml、compose.prod.yaml（bridge + 上游 Caddy 终止 HTTPS）、compose.host.yaml（host 网络、自带 HTTPS 与 TCP 端口池）、`.env.example` 及被忽略的可选 `.env`/`config.yaml`；默认模板仅一份位于 `cmd/puretun/config.default.yaml`，纳入版本管理 |
 | R-52 | 凭据保护 | 密码和恢复码用专用哈希/摘要，TOTP 种子和后台加密凭据使用 APP_SECRET_KEY 派生密钥保护，支持密钥版本与受控轮换，无通用默认密钥 |
 
 ## 7. 非功能与交付标准

@@ -1,0 +1,46 @@
+# PureTun 生产部署：host 网络（自带 HTTPS/证书 + 完整 TCP 端口池）
+#
+# 使用前：
+#   1. 复制 .env.example 为 .env，至少填写 APP_SECRET_KEY 与 PURETUN_DOMAIN_ROOT；
+#   2. docker compose -f compose.host.yaml up -d
+#   3. 查看一次性初始化令牌：docker compose -f compose.host.yaml logs puretun
+#
+# 镜像仓库为公开仓库，无需 docker login；若改为私有仓库再登录。
+#
+# 采用 host 网络：80/443/42222 以及 TCP 端口池由宿主直接监听，
+# 不再需要逐个映射动态 TCP 端口。仅适用于 Linux 服务器。
+# 该模式由 PureTun 自己终止 HTTPS；需要上传/配置根域和子域证书。
+# 如果上游已有 Caddy 终止 HTTPS，使用 compose.prod.yaml。
+services:
+  puretun:
+    image: crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest
+    pull_policy: always
+    container_name: puretun
+    command: ["serve"]
+    working_dir: /data
+    restart: unless-stopped
+    init: true
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    stop_grace_period: 15s
+    env_file:
+      - .env
+    environment:
+      PURETUN_LISTEN_HTTP: ':80'
+      PURETUN_LISTEN_HTTPS: ':443'
+      PURETUN_LISTEN_SSH: ':42222'
+      PURETUN_LISTEN_ADMIN_SOCKET: /data/puretun.sock
+      PURETUN_LOG_LEVEL: ${PURETUN_LOG_LEVEL:-info}
+    volumes:
+      - puretun_data:/data
+
+volumes:
+  puretun_data:

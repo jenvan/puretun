@@ -201,7 +201,7 @@ func (h *handler) adminMappings(w http.ResponseWriter, r *http.Request) {
 	}
 	cards := make([]mappingCard, 0, len(list))
 	for _, item := range list {
-		cards = append(cards, h.mappingCard(item.Mapping))
+		cards = append(cards, h.mappingCard(item.Mapping, requestScheme(r)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mappings": cards})
 }
@@ -219,7 +219,7 @@ func (h *handler) adminSetMappingEnabled(enabled bool) func(http.ResponseWriter,
 			action = "mapping.enable"
 		}
 		h.audit(r, sess.Username, action, "mapping", id, "success", map[string]any{"owner": m.Username})
-		writeJSON(w, http.StatusOK, h.mappingCard(m))
+		writeJSON(w, http.StatusOK, h.mappingCard(m, requestScheme(r)))
 	}
 }
 

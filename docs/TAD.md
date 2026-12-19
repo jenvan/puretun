@@ -59,7 +59,7 @@ flowchart TB
 | 发行 | 构建时生成前端及预压缩资源，Go embed 单二进制，仓库忽略 dist |
 | 浏览器远程 | ghostty-web 终端、noVNC、IronRDP WASM，版本和资源规则见[资源评估](ASSETS.md) |
 
-映射编辑、管理员表格、终端状态与 PWA 共用前端状态和组件，采用 Vue SPA。生产同一服务的一个 Web 端口承载页面、API、WebSocket 和 webhook。SSH 监听与用户授权的公网 TCP 端口独立。生产可在外部反向代理统一 TLS，也可由服务端在该 Web 监听上终止 TLS，不要求为页面另开端口。
+映射编辑、管理员表格、终端状态与 PWA 共用前端状态和组件，采用 Vue SPA。生产同一服务的一个 Web 端口承载页面、API、WebSocket 和 webhook。SSH 监听与用户授权的公网 TCP 端口独立。生产可在外部反向代理统一 TLS（`compose.prod.yaml` + Caddy，PureTun 只监听内部 HTTP），也可由服务端在该 Web 监听上终止 TLS（`compose.host.yaml` 或自有证书部署），不要求为页面另开端口。外部反代必须保留 Host 并传递 `X-Forwarded-Proto: https`，应用据此生成安全 cookie、映射 URL 与网关授权回调。
 
 ### 目标目录
 
@@ -90,6 +90,8 @@ frontend/                      # 前端源码、锁文件及 Vite 配置
 docs/
 Dockerfile
 compose.yaml
+compose.prod.yaml
+compose.host.yaml
 .env.example
 .env                           # 可选、忽略
 config.yaml                    # 可选、忽略
@@ -379,6 +381,6 @@ CLI RPC 与 Web handler 只适配输入/输出，禁止直接改配置对象或�
 
 构建阶段安装锁定前端依赖、生成 UI 和第三方远程资源、gzip 后放入 `internal/web/dist`，再编译 Go。`make web-build` 执行 `vue-tsc`、Vite、postbuild（gzip、许可、资源清单、SW 构建号）；`make release` 追加 Linux 静态二进制。普通发行构建具备完整嵌入目录；`internal/web/dist` 被 git 忽略，发布物由构建生成。开发构建可使用 `--web-dev`，发布检查 `make release-check` 验证内嵌资源、gzip、PWA 清单、单 Web 端口与生产文件不含开发代理。
 
-Dockerfile 为 Node 26（pnpm 构建前端）+ Go 1.26（CGO 关闭、trimpath、版本注入）双阶段，运行层为 scratch，复制二进制、CA 与 zoneinfo。compose 只发布 SSH 与一个 Web 端口，启用 `read_only`、tmpfs `/tmp`、`no-new-privileges`、`init` 与优雅停止；持久卷保存 DB、host key 和管理 socket，密钥经环境注入。systemd 单元以受限服务账号运行，启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、地址族/时钟/内核保护与 `ReadWritePaths`，仅保留绑定低端口能力。生产运行时不需要 Vite、Node 或外部前端资源站。
+Dockerfile 为 Node 26（pnpm 构建前端）+ Go 1.26（CGO 关闭、trimpath、版本注入）双阶段，运行层为 scratch，复制二进制、CA 与 zoneinfo。`compose.prod.yaml` 使用 bridge 网络，只在本机发布 Web `40080` 与 SSH `42222`，由上游 Caddy 终止 HTTPS；`compose.host.yaml` 使用 host 网络，由 PureTun 监听 80/443/42222 并开放 TCP 端口池。两者均启用 `read_only`、tmpfs `/tmp`、`no-new-privileges`、`init` 与优雅停止；持久卷保存 DB、host key 和管理 socket，密钥经环境注入。systemd 单元以受限服务账号运行，启用 `ProtectSystem=strict`、`ProtectHome`、`PrivateDevices`、地址族/时钟/内核保护与 `ReadWritePaths`，仅保留绑定低端口能力。生产运行时不需要 Vite、Node 或外部前端资源站。
 
 M9–M18 需要覆盖配置来源、真实 OpenSSH、并发回滚、对象越权、TOTP 重放、子域认证、SPA/WS 路由、映射级 SSH 访问、主机指纹变化、资源镜像失败、备份恢复及各平台 PWA 行为。M15 实测 1000 并发隧道（本机回环、每次一条临时 HTTP 转发、100/s 爬坡、保持 15s）：0 失败，建连 p50 3.3 ms / p95 4.4 ms / max 13.4 ms，峰值 1000 会话/1000 绑定、6011 goroutine、heap 约 21 MiB、RSS 约 83.5 MiB、CPU 峰值 26.7%；关闭后会话/绑定归零、goroutine 回到 11。正式 TLS、请求数据面与跨平台 PWA 仍需在部署环境复测。验收矩阵见[编码计划](CODING_PLAN.md)。

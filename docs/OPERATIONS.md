@@ -288,7 +288,11 @@ GitHub Actions 的 `Release` 工作流**仅在推送 tag 时**构建二进制并
 
 ### 6.3 使用已构建镜像直接部署
 
-仓库根目录的 `compose.prod.yaml` 直接使用发布镜像，不需要本地构建：
+仓库根目录提供两套发布镜像 Compose：
+
+#### 6.3.1 Caddy + bridge：`compose.prod.yaml`
+
+适合上游已有 Caddy 提供 HTTPS 的部署：
 
 ```bash
 # 在工作目录准备 .env（APP_SECRET_KEY、PURETUN_DOMAIN_ROOT 等）
@@ -297,11 +301,23 @@ docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml logs puretun  # 首次启动的一次性初始化令牌
 ```
 
+- 只把 Web 发布到宿主 `127.0.0.1:40080`，SSH 发布到 `:42222`；容器内只监听 HTTP `:40080`，`PURETUN_LISTEN_HTTPS` 为空，不创建 443 listener，也不需要上传证书；
+- Caddy 负责终止 HTTPS 并代理根域/子域到 `127.0.0.1:40080`，保留 Host 并传递 `X-Forwarded-Proto: https`；Caddy 默认会设置该头；PureTun 据此使用 Secure/`__Host-` cookie；
+- HTTP 映射子域需要 Caddy 通配站点（如 `*.puretun.cn`）；通配证书通常使用 DNS challenge；Caddyfile 示例见 README；
+- 如果 Caddy 也是容器，使用同一 Docker 网络（如 `puretun:40080`）或 `host.docker.internal:40080`，不能使用容器内 `127.0.0.1`；
+- `/data` 保存 SQLite、host key、管理 socket 与备份，`/tmp` 为 tmpfs；非 host 模式不发布公网 TCP 池，优先使用 SSH 本地转发，公网 TCP 直连建议改用 host 模式或显式发布端口。
+
+#### 6.3.2 host 网络：`compose.host.yaml`
+
+```bash
+docker compose -f compose.host.yaml up -d
+```
+
 容器使用 host 网络，直接监听 `:80`、`:443`、`:42222` 以及 TCP 端口池；`/data`
-保存 SQLite、host key、管理 socket 与备份，`/tmp` 为 tmpfs。已有 systemd/PureTun
-进程需先停止以免端口冲突。首次启动无证书时可通过 HTTP 登录并上传证书；上传后
-443 热加载生效。需要修改 TCP 池/其他业务配置时，在 `.env` 中设置对应
-`PURETUN_*` 变量后重新创建容器。
+保存 SQLite、host key、管理 socket 与备份。适合需要 PureTun 自行终止 HTTPS 或使用
+动态公网 TCP 端口池的单机部署；首次启动无证书时可通过 HTTP 登录并上传证书，上传后
+443 热加载生效。已有 systemd/PureTun 进程需先停止以免端口冲突；该模式仅适用于
+Linux 服务器。
 
 ### 6.4 systemd
 

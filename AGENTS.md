@@ -156,7 +156,8 @@ internal/
 .env.example                   # 环境配置键说明
 deploy/puretun.service         # systemd unit
 Dockerfile / compose.yaml      # 容器构建与部署
-compose.prod.yaml              # 直接使用发布镜像的生产部署
+compose.prod.yaml              # bridge + 上游 Caddy 终止 HTTPS 的生产部署
+compose.host.yaml              # host 网络、自带 HTTPS/证书与完整 TCP 端口池的生产部署
 docs/                          # PRD / TAD / CODING_PLAN / OPERATIONS / CHANGELOG
 scripts/release-check.sh       # 发布包检查（内嵌资源、gzip、PWA、单端口）
 tools/loadtest/                # 1000 并发隧道压测与资源采样
@@ -183,7 +184,7 @@ Makefile                       # build / build-linux / test / vet / run / releas
 - **前端来源**。`--web-dev[=URL]` > `--web-dir` > 工作目录 `web/` > 内嵌 `internal/web/dist`；选定一个完整来源，后端路径 `/api`、`/ws`、`/webhooks`、`/health` 不进入 SPA 回退，缺失静态文件返回 404。
 - **Web 交付**。生产同一 Web 监听承载页面、API、WS 和 webhook，资源选择与 SPA 路由边界遵循 TAD §7。远程页面按路由懒加载；构建生成 `.gz`、许可与摘要清单，服务端按协商发送并区分 ETag。资源实测、预压缩内嵌与可选镜像规则见 [ASSETS](docs/ASSETS.md)。
 - **PWA 与缓存边界**。manifest 启用 tabbed 模式：home tab 固定根域首页，new tab button 打开映射页；服务入口使用 `target=_blank`；动态 manifest 带签名票据，通过 `scope_extensions` 纳入最多 10 个 HTTP 子域，子域统一响应 web-app-origin-association；RDP/VNC/SSH 与受支持的 HTTP 子域在新标签打开，超出上限回退浏览器。Service Worker 只缓存公共壳、图标和带指纹静态资源；`/api/`、`/ws/`、`/webhooks/`、`/authorize`、`/__puretun/`、非 GET 与远程会话数据不进入缓存。导航网络优先、离线回退壳/离线页；缓存版本由构建内容派生，升级清理旧缓存。安装作用域为根域，映射子域独立 origin，不纳入 PWA。
-- **正式构建与部署**。`make release` 生成 Linux 静态二进制；Docker 为 Node/Go 双阶段、scratch 运行层，compose 只读根文件系统并只发布一个 Web 端口；systemd 启用严格保护与最小能力。`make release-check` 必须通过，生产不依赖 Vite/Node。
+- **正式构建与部署**。`make release` 生成 Linux 静态二进制；Docker 为 Node/Go 双阶段、scratch 运行层，`compose.prod.yaml` 使用 bridge 网络并只在本机发布 Web 40080 + SSH 42222，由上游 Caddy 终止 HTTPS；`compose.host.yaml` 使用 host 网络，由 PureTun 监听 80/443 并开放 TCP 端口池；两者均只读根文件系统。systemd 启用严格保护与最小能力。`make release-check` 必须通过，生产不依赖 Vite/Node。
 
 ## 9. 技术栈与依赖
 

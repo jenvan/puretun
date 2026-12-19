@@ -52,7 +52,12 @@ ssh -T -p 42222 -R http:0:localhost:3000 alice@tunnel.example.com
 
 ## Docker 生产部署
 
-仓库根目录提供直接使用已构建镜像的 [compose.prod.yaml](compose.prod.yaml)：
+仓库根目录提供两套直接使用已构建镜像的 Compose：
+
+- [compose.prod.yaml](compose.prod.yaml)：bridge 网络，适合上游已有 Caddy 终止 HTTPS 的部署；
+- [compose.host.yaml](compose.host.yaml)：host 网络，由 PureTun 自己监听 80/443、管理证书并开放完整 TCP 端口池。
+
+上游 Caddy 模式：
 
 ```bash
 cp .env.example .env   # 至少填写 APP_SECRET_KEY、PURETUN_DOMAIN_ROOT
@@ -61,10 +66,30 @@ docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml logs puretun   # 查看首次初始化令牌
 ```
 
-该配置使用 `crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest`，
-采用 host 网络直接监听 80/443/42222 以及 TCP 端口池，数据保存在 `puretun_data` 卷；
-宿主已有的 PureTun/systemd 服务需先停止以避免端口冲突。HTTPS 证书可在首次登录后通过
-管理后台“证书”上传并热加载。
+`compose.prod.yaml` 只在本机 `127.0.0.1:40080` 发布 Web 端口，另发布 SSH `42222`；PureTun 不监听 443，也不需要上传证书。Caddy 负责 TLS，把根域和需要的子域代理到 `127.0.0.1:40080`，并保留 `Host`、传递 `X-Forwarded-Proto: https`。Caddyfile 示例：
+
+```caddyfile
+puretun.cn, www.puretun.cn {
+    reverse_proxy 127.0.0.1:40080
+}
+
+*.puretun.cn {
+    tls {
+        dns <你的 DNS 提供商> {env.DNS_API_TOKEN}
+    }
+    reverse_proxy 127.0.0.1:40080
+}
+```
+
+`*.puretun.cn` 站点用于 HTTP 映射子域；通配证书通常需要 DNS challenge。若 Caddy 也是容器，请使用同一 Docker 网络或 `host.docker.internal:40080`，不要使用容器内的 `127.0.0.1`。非 host 模式不发布公网 TCP 池：优先使用 SSH 本地转发（`tcp_access=ssh`），需要公网 TCP 直连时改用 `compose.host.yaml` 或显式发布端口。
+
+host 模式：
+
+```bash
+docker compose -f compose.host.yaml up -d
+```
+
+host 模式直接监听 `80/443/42222` 及 TCP 端口池，PureTun 自己终止 HTTPS；首次可通过 HTTP 登录管理后台上传证书，上传后 443 热加载生效。宿主已有 PureTun/systemd 服务需先停止以避免端口冲突；该模式仅适用于 Linux 服务器。
 
 二进制发布由 GitHub Actions 在推送 tag 时触发：`git tag v1.2.3 && git push origin v1.2.3`。矩阵包含 `linux/amd64`、`darwin/arm64`、`windows/amd64`，不构建 386；普通 `main` 推送不构建二进制。
 

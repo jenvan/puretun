@@ -184,6 +184,13 @@ func secureRequest(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
+func requestScheme(r *http.Request) string {
+	if secureRequest(r) {
+		return "https"
+	}
+	return "http"
+}
+
 func (h *handler) sessionCookieName(r *http.Request) string {
 	if secureRequest(r) {
 		return "__Host-puretun_session"

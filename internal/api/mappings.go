@@ -26,16 +26,18 @@ type mappingCard struct {
 
 func escape(v string) string { return url.QueryEscape(v) }
 
-func (h *handler) mappingCard(m model.Mapping) mappingCard {
+func (h *handler) mappingCard(m model.Mapping, scheme string) mappingCard {
 	cfg, err := h.Service.SettingsCached()
 	if err != nil {
 		cfg = config.Defaults()
 	}
 	root := cfg.Domain.Root
 	sshPort := config.ListenPort(cfg.Listen.SSH)
-	scheme := "http"
-	if cfg.Listen.HTTPS != "" {
-		scheme = "https"
+	if scheme == "" {
+		scheme = "http"
+		if cfg.Listen.HTTPS != "" {
+			scheme = "https"
+		}
 	}
 	card := mappingCard{Mapping: m}
 	if binding, ok := h.Service.MappingBinding(m.ID); ok {
@@ -81,7 +83,7 @@ func (h *handler) listMappings(w http.ResponseWriter, r *http.Request, sess mode
 	}
 	cards := make([]mappingCard, 0, len(list))
 	for _, item := range list {
-		cards = append(cards, h.mappingCard(item.Mapping))
+		cards = append(cards, h.mappingCard(item.Mapping, requestScheme(r)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mappings": cards})
 }
@@ -98,7 +100,7 @@ func (h *handler) createMapping(w http.ResponseWriter, r *http.Request, sess mod
 		return
 	}
 	h.audit(r, sess.Username, "mapping.create", "mapping", m.ID, "success", map[string]any{"protocol": m.Protocol})
-	writeJSON(w, http.StatusCreated, h.mappingCard(m))
+	writeJSON(w, http.StatusCreated, h.mappingCard(m, requestScheme(r)))
 }
 
 func (h *handler) updateMapping(w http.ResponseWriter, r *http.Request, sess model.WebSession, _ model.User) {
@@ -113,7 +115,7 @@ func (h *handler) updateMapping(w http.ResponseWriter, r *http.Request, sess mod
 	}
 	h.audit(r, sess.Username, "mapping.update", "mapping", r.PathValue("id"), "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mapping":          h.mappingCard(result.Mapping),
+		"mapping":          h.mappingCard(result.Mapping, requestScheme(r)),
 		"restart_required": result.RestartRequired,
 		"reason":           result.Reason,
 	})
@@ -131,7 +133,7 @@ func (h *handler) setMappingEnabled(enabled bool) func(http.ResponseWriter, *htt
 			action = "mapping.enable"
 		}
 		h.audit(r, sess.Username, action, "mapping", m.ID, "success", nil)
-		writeJSON(w, http.StatusOK, h.mappingCard(m))
+		writeJSON(w, http.StatusOK, h.mappingCard(m, requestScheme(r)))
 	}
 }
 
@@ -166,7 +168,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) {
 	if returnPath == "" {
 		returnPath = "/"
 	}
-	callback, err := h.Service.AuthorizeGateway(r.Context(), sess, r.URL.Query().Get("mapping"), returnPath, r.Host)
+	callback, err := h.Service.AuthorizeGatewayWithScheme(r.Context(), sess, r.URL.Query().Get("mapping"), returnPath, r.Host, requestScheme(r))
 	if err != nil {
 		switch {
 		case err == service.ErrForbidden || strings.Contains(err.Error(), "无权限"):

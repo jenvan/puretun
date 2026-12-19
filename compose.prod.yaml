@@ -1,4 +1,4 @@
-# PureTun 生产部署（直接使用已构建镜像）
+# PureTun 生产部署：bridge 网络 + 上游 Caddy 终止 HTTPS
 #
 # 使用前：
 #   1. 复制 .env.example 为 .env，至少填写 APP_SECRET_KEY 与 PURETUN_DOMAIN_ROOT；
@@ -7,8 +7,14 @@
 #
 # 镜像仓库为公开仓库，无需 docker login；若改为私有仓库再登录。
 #
-# 采用 host 网络：80/443/42222 以及 TCP 端口池由宿主直接监听，
-# 不再需要逐个映射动态 TCP 端口。仅适用于 Linux 服务器。
+# 上游 Caddy 将根域及需要的子域代理到本机 127.0.0.1:40080，并保留 Host；
+# Caddy 负责 HTTPS，PureTun 只监听内部 HTTP，不需要配置 HTTPS 监听或上传证书。
+# Caddy 会自动设置 X-Forwarded-Proto: https，PureTun 据此使用 Secure/__Host- cookie；
+# 如果无法确认代理头，请在 Caddy 中显式设置。
+# HTTP 子域映射还需要 Caddy 配置通配子域（如 *.puretun.cn）并代理到同一个上游。
+# 如果 Caddy 也是容器，请使用同一 Docker 网络或 host.docker.internal，不能使用 127.0.0.1。
+# 非 host 模式只发布 40080（仅本机）和 42222；公网 TCP 直连需额外发布端口，
+# 推荐使用 SSH 本地转发模式，或改用 compose.host.yaml 获得完整 TCP 端口池。
 services:
   puretun:
     image: crpi-mvl2ekt92j8iofou.cn-shenzhen.personal.cr.aliyuncs.com/jenvan/puretun:latest
@@ -18,7 +24,6 @@ services:
     working_dir: /data
     restart: unless-stopped
     init: true
-    network_mode: host
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -26,17 +31,20 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - NET_BIND_SERVICE
     stop_grace_period: 15s
     env_file:
       - .env
     environment:
-      PURETUN_LISTEN_HTTP: ':80'
-      PURETUN_LISTEN_HTTPS: ':443'
+      PURETUN_LISTEN_HTTP: ':40080'
+      PURETUN_LISTEN_HTTPS: ''
       PURETUN_LISTEN_SSH: ':42222'
       PURETUN_LISTEN_ADMIN_SOCKET: /data/puretun.sock
       PURETUN_LOG_LEVEL: ${PURETUN_LOG_LEVEL:-info}
+    ports:
+      - '127.0.0.1:40080:40080'
+      - '42222:42222'
+      # 如需公网 TCP 直连，按固定端口逐个发布；动态端口池建议使用 compose.host.yaml：
+      # - '41000:41000'
     volumes:
       - puretun_data:/data
 

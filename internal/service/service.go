@@ -1776,7 +1776,20 @@ func (s *Service) gatewaySchemeLocked() string {
 }
 
 // AuthorizeGateway 为映射所有者签发一次性授权码，返回子域回调地址。
+// scheme 为空时按服务端 HTTPS 监听配置决定；经由可信反向代理的请求应使用 AuthorizeGatewayWithScheme。
 func (s *Service) AuthorizeGateway(ctx context.Context, sess model.WebSession, mappingID, returnPath, rootHost string) (string, error) {
+	return s.authorizeGateway(ctx, sess, mappingID, returnPath, rootHost, "")
+}
+
+// AuthorizeGatewayWithScheme 使用请求实际协议签发回调地址，供 Caddy 等 TLS 反代使用。
+func (s *Service) AuthorizeGatewayWithScheme(ctx context.Context, sess model.WebSession, mappingID, returnPath, rootHost, scheme string) (string, error) {
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("%w: 回调协议无效", ErrInvalid)
+	}
+	return s.authorizeGateway(ctx, sess, mappingID, returnPath, rootHost, scheme)
+}
+
+func (s *Service) authorizeGateway(ctx context.Context, sess model.WebSession, mappingID, returnPath, rootHost, scheme string) (string, error) {
 	if !sess.IsFull() {
 		return "", ErrUnauthorized
 	}
@@ -1805,7 +1818,9 @@ func (s *Service) AuthorizeGateway(ctx context.Context, sess model.WebSession, m
 	if err = s.store.PutGatewayCode(ctx, hash, m.ID, m.Username, sess.ID, returnPath, now, now.Add(cfg.GatewayCodeTTL)); err != nil {
 		return "", err
 	}
-	scheme := s.gatewaySchemeLocked()
+	if scheme == "" {
+		scheme = s.gatewaySchemeLocked()
+	}
 	if rootHost == "" {
 		rootHost = s.rootDomainLocked()
 	}

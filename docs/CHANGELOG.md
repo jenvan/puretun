@@ -1,5 +1,24 @@
 # 变更日志
 
+## [2026-12-19] 拆分 host 与 Caddy 反向代理 Compose
+
+### 动机
+
+支持上游已有 Caddy 终止 HTTPS 的部署方式，同时保留需要 PureTun 自带 HTTPS 和完整公网 TCP 端口池的 host 网络部署。
+
+### 变更清单
+
+- Added：`compose.host.yaml`，保留 host 网络、内置 HTTPS/证书与 TCP 端口池。
+- Changed：`compose.prod.yaml` 改为 bridge 网络；Web 仅发布 `127.0.0.1:40080`，SSH 发布 `42222`；关闭 PureTun HTTPS 监听，不要求证书上传。
+- Fixed：映射访问 URL 与网关授权回调按实际请求协议生成，Caddy 传递 `X-Forwarded-Proto: https` 后不再生成 `http://` 链接。
+- Added：README/OPERATIONS 的 Caddy 反向代理示例与边界说明（Host、X-Forwarded-Proto、通配子域、TCP 端口池限制）。
+- Updated：PRD R-51、TAD 部署说明与 AGENTS 结构。
+
+### 影响面
+
+- 上游 Caddy 用户无需为 PureTun 配置 HTTPS 或上传证书；Caddy 需设置/保留 `X-Forwarded-Proto: https`，并为 HTTP 映射提供通配子域代理。
+- 非 host 模式不发布动态 TCP 端口池；需要公网 TCP 直连时使用 `compose.host.yaml` 或显式发布端口；SSH 本地转发不受影响。
+
 ## [2026-12-19] 可配置域名官网首页与镜像仓库文档修正
 
 ### 动机
