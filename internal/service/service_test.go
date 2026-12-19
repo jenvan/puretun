@@ -217,3 +217,31 @@ func TestNoOpenModeAndUserStorage(t *testing.T) {
 		t.Fatalf("错误未区分：%v", err)
 	}
 }
+
+func TestUnknownHostResponseHotUpdate(t *testing.T) {
+	_, _, svc := setup(t)
+	ctx := t.Context()
+	if status, body := svc.UnknownHostResponse(); status != 404 || body != "404 page not found\n" {
+		t.Fatalf("默认响应异常: %d %q", status, body)
+	}
+	v, err := svc.UpdateSetting(ctx, 0, "web.unknown_host_status", str("403"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != "applied" || v.Revision != 1 {
+		t.Fatalf("状态设置未热应用: %+v", v.State)
+	}
+	if status, body := svc.UnknownHostResponse(); status != 403 || body != "Forbidden\n" {
+		t.Fatalf("状态热应用异常: %d %q", status, body)
+	}
+	v, err = svc.UpdateSetting(ctx, 1, "web.unknown_host_body", str("未配置该域名"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != "applied" || v.Revision != 2 {
+		t.Fatalf("正文设置未热应用: %+v", v.State)
+	}
+	if status, body := svc.UnknownHostResponse(); status != 403 || body != "未配置该域名\n" {
+		t.Fatalf("正文热应用异常: %d %q", status, body)
+	}
+}

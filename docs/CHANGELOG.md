@@ -1,5 +1,23 @@
 # 变更日志
 
+## [2026-12-19] 可配置未配置域名响应
+
+### 动机
+
+允许管理员自定义未配置自定义域名的 HTTP 状态与提示文字，避免固定返回框架 404，并可在上游 Caddy 后统一处理未知 Host。
+
+### 变更清单
+
+- Added：`web.unknown_host_status`（400–599，默认 404）与 `web.unknown_host_body`（纯文本，默认标准 404 文本）；对应 `PURETUN_WEB_UNKNOWN_HOST_STATUS` / `PURETUN_WEB_UNKNOWN_HOST_BODY`。
+- Added：网关根域/根域别名之外的未知 Host 使用可热更新响应，正文为空时回退状态标准文本；状态/正文可在管理后台“设置”中修改，最大正文 4096 字节。
+- Added：配置校验、网关、配置解析与设置热更新测试；补充 README/OPERATIONS/TAD/PRD/CODING_PLAN 说明。
+- Note：上游 Caddy 需增加 catch-all 将未知 Host 转发到 PureTun，否则仍由 Caddy 返回自身 404。
+
+### 影响面
+
+- 默认行为保持未知 Host 返回 404 `page not found`；仅当管理员配置后改变状态/正文。
+- 已配置的根域、首页别名、映射子域及映射服务响应不受影响。
+
 ## [2026-12-19] 官网首页首图命令精简化
 
 ### 变更

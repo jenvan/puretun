@@ -104,3 +104,51 @@ func TestHomepageHostsConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownHostResponseConfig(t *testing.T) {
+	c := Defaults()
+	if status, body := c.UnknownHostResponse(); status != 404 || body != "404 page not found\n" {
+		t.Fatalf("默认未配置域名响应异常: %d %q", status, body)
+	}
+	c.Web.UnknownHostStatus = 403
+	c.Web.UnknownHostBody = "未配置该域名"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := c.UnknownHostResponse(); status != 403 || body != "未配置该域名\n" {
+		t.Fatalf("自定义未配置域名响应异常: %d %q", status, body)
+	}
+	c.Web.UnknownHostBody = ""
+	if _, body := c.UnknownHostResponse(); body != "Forbidden\n" {
+		t.Fatalf("空正文应回退状态文本: %q", body)
+	}
+	for _, status := range []int{399, 600} {
+		c := Defaults()
+		c.Web.UnknownHostStatus = status
+		if err := c.Validate(); err == nil {
+			t.Fatalf("非法状态未被拒绝: %d", status)
+		}
+	}
+	c = Defaults()
+	c.Web.UnknownHostBody = string(make([]byte, 4097))
+	if err := c.Validate(); err == nil {
+		t.Fatal("超长正文未被拒绝")
+	}
+}
+
+func TestUnknownHostEnvConfig(t *testing.T) {
+	env := map[string]string{
+		"PURETUN_WEB_UNKNOWN_HOST_STATUS": "403",
+		"PURETUN_WEB_UNKNOWN_HOST_BODY":   "未配置该域名",
+	}
+	l, err := Load(nil, t.TempDir(), "", func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Config.Web.UnknownHostStatus != 403 || l.Config.Web.UnknownHostBody != "未配置该域名" {
+		t.Fatalf("未配置域名环境变量解析异常: %+v", l.Config.Web)
+	}
+	if l.Sources["web.unknown_host_status"] != Env || l.Sources["web.unknown_host_body"] != Env {
+		t.Fatalf("未配置域名来源异常: %v", l.Sources)
+	}
+}

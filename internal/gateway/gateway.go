@@ -2,18 +2,21 @@
 package gateway
 
 import (
+	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
 // Handler 是统一入口：根域承载 Web/API，映射子域进入反代网关。
 type Handler struct {
-	root      string
-	api       http.Handler
-	web       http.Handler
-	tunnel    http.Handler
-	rootHosts func() []string
+	root        string
+	api         http.Handler
+	web         http.Handler
+	tunnel      http.Handler
+	rootHosts   func() []string
+	unknownHost func() (int, string)
 }
 
 // New 构造根域分发器；root 为规范化后的根域名（小写、无尾点）。
@@ -24,6 +27,9 @@ func New(root string, api, web, tunnel http.Handler) *Handler {
 // SetRootHosts 追加可由根域 Web/API 处理的官网域名（如 www 别名）；
 // 回调允许管理后设置热更新，不需要重启服务。
 func (h *Handler) SetRootHosts(fn func() []string) { h.rootHosts = fn }
+
+// SetUnknownHost 设置未配置域名的响应状态和正文解析器；回调用于后台热更新。
+func (h *Handler) SetUnknownHost(fn func() (int, string)) { h.unknownHost = fn }
 
 func (h *Handler) isRootHost(host string) bool {
 	if host == h.root {
@@ -67,12 +73,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(host, "."+h.root):
 		label := strings.TrimSuffix(host, "."+h.root)
 		if label == "" || strings.Contains(label, ".") || strings.Contains(label, "/") {
-			http.NotFound(w, r)
+			writeUnknownHost(w, r, h.unknownHost)
 			return
 		}
 		h.tunnel.ServeHTTP(w, r)
 	default:
-		http.NotFound(w, r)
+		writeUnknownHost(w, r, h.unknownHost)
+	}
+}
+
+// writeUnknownHost 输出未配置域名的响应；未注入解析器时保持原 404 行为。
+func writeUnknownHost(w http.ResponseWriter, r *http.Request, resolver func() (int, string)) {
+	status, body := http.StatusNotFound, "404 page not found"
+	if resolver != nil {
+		if s, b := resolver(); s >= 400 && s <= 599 {
+			status = s
+			if b != "" {
+				body = b
+			} else if s == http.StatusNotFound {
+				body = "404 page not found"
+			} else if text := http.StatusText(s); text != "" {
+				body = text
+			} else {
+				body = strconv.Itoa(s)
+			}
+		}
+	}
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, body)
 	}
 }
 

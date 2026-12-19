@@ -81,7 +81,7 @@ puretun.cn, www.puretun.cn {
 }
 ```
 
-`*.puretun.cn` 站点用于 HTTP 映射子域；通配证书通常需要 DNS challenge。若 Caddy 也是容器，请使用同一 Docker 网络或 `host.docker.internal:40080`，不要使用容器内的 `127.0.0.1`。非 host 模式不发布公网 TCP 池：优先使用 SSH 本地转发（`tcp_access=ssh`），需要公网 TCP 直连时改用 `compose.host.yaml` 或显式发布端口。
+`*.puretun.cn` 站点用于 HTTP 映射子域；通配证书通常需要 DNS challenge。若 Caddy 也是容器，请使用同一 Docker 网络或 `host.docker.internal:40080`，不要使用容器内的 `127.0.0.1`。非 host 模式不发布公网 TCP 池：优先使用 SSH 本地转发（`tcp_access=ssh`），需要公网 TCP 直连时改用 `compose.host.yaml` 或显式发布端口。若要让未配置域名也由 PureTun 返回可配置状态/正文，需要在 Caddy 增加 catch-all 站点将其代理到 `40080`；否则 Caddy 会自行返回 404。
 
 host 模式：
 
@@ -97,7 +97,7 @@ host 模式直接监听 `80/443/42222` 及 TCP 端口池，PureTun 自己终止 
 
 - 可管理业务配置按 SQLite > 进程环境变量 > `.env` > `config.yaml` > 内置模板 > 代码默认值合成。监听、SQLite 路径和 `APP_SECRET_KEY` 等基础设施配置不能写入 SQLite 覆盖。M10 新增 `tcp_pool.web_only_range`（Web-only 逻辑端口）与 `account_defaults.max_connections` / `max_mappings` / `allow_tcp` 配额默认值。
 - 唯一默认模板位于 [内置配置](cmd/puretun/config.default.yaml)，环境变量清单见 [.env.example](.env.example)。配置目录和数据库应为服务账号独占。
-- `puretun settings show` 展示有效值、来源、期望值和配置版本，不返回密钥或凭据。`puretun db backup <path>` 生成一致的在线快照。
+- `puretun settings show` 展示有效值、来源、期望值和配置版本，不返回密钥或凭据。`puretun db backup <path>` 生成一致的在线快照。未配置域名的 HTTP 状态与纯文本正文可在“设置”中通过 `web.unknown_host_status` / `web.unknown_host_body` 配置，默认 404。
 - [操作手册](docs/OPERATIONS.md)包含命令、恢复、密钥轮换、容器和 systemd 部署步骤。
 
 ## 开发文档

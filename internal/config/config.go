@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -88,11 +89,13 @@ func (e EgressConfig) IsEnabled() bool { return e.Enabled }
 // WebConfig 控制 Web 登录会话与一次性初始化令牌的有效期。
 type WebConfig struct {
 	// HomepageHosts 是允许展示官网首页的精确域名列表，逗号分隔；默认为 puretun.cn。
-	HomepageHosts  string        `yaml:"homepage_hosts" managed:"true"`
-	SessionTTL     time.Duration `yaml:"session_ttl"`
-	TOTPSessionTTL time.Duration `yaml:"totp_session_ttl"`
-	ReauthTTL      time.Duration `yaml:"reauth_ttl"`
-	SetupTokenTTL  time.Duration `yaml:"setup_token_ttl"`
+	HomepageHosts     string        `yaml:"homepage_hosts" managed:"true"`
+	UnknownHostStatus int           `yaml:"unknown_host_status" managed:"true"`
+	UnknownHostBody   string        `yaml:"unknown_host_body" managed:"true"`
+	SessionTTL        time.Duration `yaml:"session_ttl"`
+	TOTPSessionTTL    time.Duration `yaml:"totp_session_ttl"`
+	ReauthTTL         time.Duration `yaml:"reauth_ttl"`
+	SetupTokenTTL     time.Duration `yaml:"setup_token_ttl"`
 	// GatewayTTL 是子域网关会话有效期；GatewayCodeTTL 是根域授权码一次性有效期。
 	GatewayTTL     time.Duration `yaml:"gateway_ttl"`
 	GatewayCodeTTL time.Duration `yaml:"gateway_code_ttl"`
@@ -135,8 +138,9 @@ func Defaults() Config {
 		Egress:          EgressConfig{DialTimeout: 10 * time.Second},
 		AccountDefaults: AccountDefaults{MaxConnections: 8, MaxMappings: 20, AllowTCP: true},
 		Web: WebConfig{
-			HomepageHosts: "puretun.cn",
-			SessionTTL:    12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
+			HomepageHosts:     "puretun.cn",
+			UnknownHostStatus: 404,
+			SessionTTL:        12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
 			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
 		},
 		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
@@ -218,6 +222,12 @@ func (c *Config) Validate() error {
 	}
 	if _, err := normalizeHomepageHosts(c.Web.HomepageHosts); err != nil {
 		return err
+	}
+	if c.Web.UnknownHostStatus < 400 || c.Web.UnknownHostStatus > 599 {
+		return errors.New("config: web.unknown_host_status 必须是 400–599")
+	}
+	if len(c.Web.UnknownHostBody) > 4096 {
+		return errors.New("config: web.unknown_host_body 不能超过 4096 字节")
 	}
 	if c.Retention.AuditDays < 1 || c.Retention.ConnectionDays < 1 || c.Retention.TrafficDays < 1 || c.Traffic.FlushInterval <= 0 {
 		return errors.New("config: retention 与 traffic.flush_interval 必须大于零")
@@ -302,6 +312,28 @@ func validHomepageHost(host string) bool {
 		}
 	}
 	return true
+}
+
+// UnknownHostResponse 返回未配置域名/未匹配子域名的状态和文本内容。
+// 空内容保持兼容回退：404 使用 404 page not found，其他状态使用标准状态文本。
+func (c Config) UnknownHostResponse() (int, string) {
+	status := c.Web.UnknownHostStatus
+	if status < 400 || status > 599 {
+		status = 404
+	}
+	body := c.Web.UnknownHostBody
+	if body == "" {
+		switch {
+		case status == 404:
+			body = "404 page not found"
+		default:
+			body = http.StatusText(status)
+		}
+	}
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return status, body
 }
 
 // HTTPModePorts 返回 listen.http 与 listen.https 解析出的端口集合（去掉 0）。

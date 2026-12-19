@@ -78,3 +78,27 @@ func TestConfiguredRootHosts(t *testing.T) {
 		t.Fatalf("根域别名 API 路由异常: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+func TestUnknownHostResponse(t *testing.T) {
+	g := New("tunnel.test", tagHandler("api"), tagHandler("web"), tagHandler("tunnel"))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "unknown.test"
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || rec.Body.String() != "404 page not found\n" {
+		t.Fatalf("默认未知域名响应异常: %d %q", rec.Code, rec.Body.String())
+	}
+	g.SetUnknownHost(func() (int, string) { return http.StatusForbidden, "未配置域名" })
+	rec = httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || rec.Body.String() != "未配置域名\n" || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("自定义未知域名响应异常: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
+	}
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "a.b.tunnel.test"
+	rec = httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || rec.Body.String() != "未配置域名\n" {
+		t.Fatalf("非法子域未使用自定义未知域名响应: %d %q", rec.Code, rec.Body.String())
+	}
+}

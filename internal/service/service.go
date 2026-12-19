@@ -252,7 +252,7 @@ func (s *Service) UpdateSetting(ctx context.Context, rev int64, key string, valu
 			return SettingsView{}, err
 		}
 	}
-	applyNow := s.started && st.Status == "applied" && (key == "session.default_duration" || key == "account_defaults.default_expiry" || key == "web.homepage_hosts")
+	applyNow := s.started && st.Status == "applied" && (key == "session.default_duration" || key == "account_defaults.default_expiry" || key == "web.homepage_hosts" || key == "web.unknown_host_status" || key == "web.unknown_host_body")
 	if err = s.store.Set(ctx, rev, key, store, applyNow); err != nil {
 		return SettingsView{}, err
 	}
@@ -277,6 +277,13 @@ func (s *Service) HomepageHosts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current.Config.HomepageHostsList()
+}
+
+// UnknownHostResponse 返回未配置域名/未匹配子域名的 HTTP 状态和响应文本。
+func (s *Service) UnknownHostResponse() (int, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.Config.UnknownHostResponse()
 }
 
 // DefaultSessionDuration 返回新连接使用的当前默认时长。

@@ -24,7 +24,7 @@ puretun settings unset session.default_duration 1
 
 `set` 从标准输入读取一个 YAML 值；字符串空值写为 `''`，不留空输入。命令最后的数字是 `show` 返回的 `revision`。并发更新返回冲突，先查最新版本再提交。`unset` 删除 SQLite 覆盖并回到下层配置。凭据值不出现在配置视图和错误信息中。
 
-- 没有待重启修改时，默认连接时长、新建账号的默认有效期和官网首页域名可热生效，只影响新连接/新账号/后续页面加载。`web.homepage_hosts` 控制允许显示官网首页的域名（逗号分隔，默认 `puretun.cn`；对应环境变量 `PURETUN_WEB_HOMEPAGE_HOSTS`），配置域名同时作为根域别名受理；`web.session_ttl` / `web.totp_session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话（密码登录/完成 TOTP 后）、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期；`remote.max_sessions` 限制单个映射的并发 SSH/VNC 会话，`remote.idle_timeout` 控制空闲关闭。
+- 没有待重启修改时，默认连接时长、新建账号的默认有效期和官网首页域名可热生效，只影响新连接/新账号/后续页面加载。`web.homepage_hosts` 控制允许显示官网首页的域名（逗号分隔，默认 `puretun.cn`；对应环境变量 `PURETUN_WEB_HOMEPAGE_HOSTS`），配置域名同时作为根域别名受理；`web.unknown_host_status` / `web.unknown_host_body` 控制未配置域名的 HTTP 状态与纯文本正文（对应环境变量 `PURETUN_WEB_UNKNOWN_HOST_STATUS` / `PURETUN_WEB_UNKNOWN_HOST_BODY`）；`web.session_ttl` / `web.totp_session_ttl` / `web.reauth_ttl` / `web.gateway_ttl` / `web.gateway_code_ttl` 控制 Web 会话（密码登录/完成 TOTP 后）、再认证、子域网关会话与一次性授权码有效期；`retention.audit_days` / `connection_days` / `traffic_days` 控制审计、连接历史与流量保留期，`traffic.flush_interval` 控制流量汇总周期；`remote.max_sessions` 限制单个映射的并发 SSH/VNC 会话，`remote.idle_timeout` 控制空闲关闭。
 - 其他 M9 设置暂存为 `pending`，重启应用。`effective` 是在用值，`desired` 是下次应用值。以 `status=applied` 和 `applied_revision` 确认生效。
 - 启动应用失败时标记 `failed` 并停止提供服务。停服后用 `puretun settings inspect` 查看数据库版本，使用 `settings set/unset --offline` 校正后再启动。离线命令可加 `-c <path>`，并应使用与服务相同的工作目录及环境。
 - `puretun cert reload` 热加载当前已生效证书清单中的文件；修改清单后需先重启应用。读取或解析新证书失败时保留旧证书。
@@ -162,6 +162,7 @@ puretun setup-token   # 覆盖旧令牌并打印新令牌与有效期
 - 最后有效管理员不能被停用、过期、降级或删除；忘记 TOTP 时用本机 `puretun user reset-totp <username>` 救援，忘记密码用 `puretun user set-password <username>`。
 
 - **官网首页**：未登录访问 `web.homepage_hosts` 配置的域名根路径时显示软件介绍页（功能、使用流程、安全边界与部署方式），页面提供登录控制台入口；默认 `puretun.cn`，支持管理后台“设置 → `web.homepage_hosts`”或环境变量 `PURETUN_WEB_HOMEPAGE_HOSTS` 配置多个域名（逗号分隔）。配置域名同时作为根域别名受理；其他域名未登录根路径仍直接进入登录页，登录后根路径仍显示控制台首页。每个配置域名需要 DNS 指向当前服务，并确保证书 SAN 覆盖该域名；首页资源随前端构建内嵌，不依赖外部托管服务。
+- **未配置域名响应**：管理后台“设置 → `web.unknown_host_status` / `web.unknown_host_body`”可配置未配置为根域、根域别名或映射子域格式的 Host 的 HTTP 状态（400–599，默认 404）与纯文本正文（默认 `404 page not found`，最大 4096 字节）；也可用 `PURETUN_WEB_UNKNOWN_HOST_STATUS` / `PURETUN_WEB_UNKNOWN_HOST_BODY`。响应为 `text/plain; charset=utf-8`，正文为空时回退状态标准文本；设置可热更。上游 Caddy 需将未知 Host 也代理到 PureTun（例如 catch-all 站点），否则由 Caddy 自己返回错误页。
 
 用户面板首屏为首页 `/`：顶部为在线映射/配额卡片，下方按组列出在线映射，点击卡片直接打开。桌面与手机均不再显示页面级大标题/副标题；首页卡片在手机端作为第二行浮动，映射筛选与设置标签固定在全局导航下方，不随内容滚动。底部导航为首页/映射/设置（管理员多一个管理）。设置页分为账户安全、SSH 公钥、登录设备、配额与账户四个标签。账户安全顶部的“重新验证”是改密、公钥、TOTP、撤销设备等敏感操作的一次性校验；修改密码只需在新密码框输入，不再重复当前密码。
 

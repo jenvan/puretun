@@ -33,6 +33,8 @@ account_defaults:
   allow_tcp: true
 web:
   homepage_hosts: puretun.cn
+  unknown_host_status: 404
+  unknown_host_body: ''
   session_ttl: 12h
   totp_session_ttl: 720h
   reauth_ttl: 5m

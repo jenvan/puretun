@@ -133,6 +133,8 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `account_defaults.max_mappings` | `20` | 每用户映射数量默认配额 |
 | `account_defaults.allow_tcp` | `true` | 新用户是否允许原生公网 TCP 暴露 |
 | `web.homepage_hosts` | `puretun.cn` | 允许展示官网首页并作为根域别名处理的域名，逗号分隔；后台可热更 |
+| `web.unknown_host_status` | `404` | 未配置域名的 HTTP 状态，400–599；后台可热更 |
+| `web.unknown_host_body` | 空 | 未配置域名的纯文本正文；为空时回退状态标准文本，最大 4096 字节；后台可热更 |
 | `web.session_ttl` | `12h` | 密码-only Web 登录会话有效期；到期需重新登录 |
 | `web.totp_session_ttl` | `720h` | 完成 TOTP 后的完整 Web 会话有效期（30 天） |
 | `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
@@ -243,7 +245,7 @@ SQLite 单节点部署，启用 foreign_keys、WAL、busy_timeout。短事务写
 
 M11 已实现四级来源：`--web-dev[=URL]`（无值 `http://127.0.0.1:5173`）> `--web-dir=DIR` > 工作目录 `web/` > 内嵌 `internal/web/dist`，缺失正式构建时回退到受版本管理的开发占位壳。开发代理转发全部非后端路径（含 Vite HMR WebSocket），`/api`、`/ws`、`/webhooks`、`/health` 始终由后端处理。Vite 开发服务器固定监听 `127.0.0.1`，避免系统双栈解析导致代理连不上。SPA 回退只接管无扩展名的 GET/HEAD HTML 导航，缺失 JS/CSS 返回 404。
 
-先校验 Host，再区分根域、映射子域和未知域。规范化大小写、可选端口及尾点，严格检查根域后缀与单层子域格式，拒绝非法 Host、保留子域、未知子域。TLS SNI 与 Host 校验兼顾已登记域名及可信反向代理部署。仅信任显式配置代理的转发头，来源 IP 及安全协议判断不能直接采信外来 X-Forwarded-*。
+先校验 Host，再区分根域、映射子域和未知域。规范化大小写、可选端口及尾点，严格检查根域后缀与单层子域格式，拒绝非法 Host、保留子域、未知子域。根域、根域别名与映射子域之外的未知 Host 使用可热更新响应：默认 404，状态与纯文本正文由 `web.unknown_host_status` / `web.unknown_host_body` 控制，正文为空回退状态标准文本。TLS SNI 与 Host 校验兼顾已登记域名及可信反向代理部署。仅信任显式配置代理的转发头，来源 IP 及安全协议判断不能直接采信外来 X-Forwarded-*。
 
 | 路径/域名 | 处理 |
 |---|---|
