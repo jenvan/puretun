@@ -12,8 +12,8 @@ import Badge from "@/components/ui/Badge.vue"
 import PwaInstallCard from "@/components/PwaInstallCard.vue"
 
 const me = computed<Me | null>(() => state.me)
-type SettingsTab = "security" | "keys" | "devices" | "account"
-const tab = ref<SettingsTab>("security")
+type SettingsTab = "account" | "security"
+const tab = ref<SettingsTab>("account")
 const error = ref("")
 const notice = ref("")
 
@@ -224,10 +224,8 @@ onMounted(async () => {
       <div class="mx-auto flex max-w-6xl gap-1 overflow-x-auto">
       <button
         v-for="item in [
-          { id: 'security', label: '账户安全' },
-          { id: 'keys', label: 'SSH 公钥' },
-          { id: 'devices', label: '登录设备' },
-          { id: 'account', label: '配额与账户' },
+          { id: 'account', label: '账户' },
+          { id: 'security', label: '安全' },
         ]"
         :key="item.id"
         type="button"
@@ -243,13 +241,39 @@ onMounted(async () => {
     <Alert v-if="error" tone="error">{{ error }}</Alert>
     <Alert v-if="notice" tone="success">{{ notice }}</Alert>
 
+    <template v-if="tab === 'account'">
+      <div class="grid gap-4 md:grid-cols-2">
+        <Card>
+          <h2 class="text-base font-semibold">账户</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">用户名</dt><dd class="font-mono">{{ me.username }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">角色</dt><dd>{{ me.role === "admin" ? "管理员" : "用户" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">子域前缀</dt><dd class="font-mono">{{ me.subdomain_prefix || "未设置" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">有效期至</dt><dd>{{ me.expires_at ? new Date(me.expires_at).toLocaleString() : "不限" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">允许端口</dt><dd class="font-mono">{{ me.allowed_ports.length ? me.allowed_ports.join(", ") : "无固定端口" }}</dd></div>
+          </dl>
+        </Card>
+        <Card>
+          <h2 class="text-base font-semibold">权限与配额</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">HTTP 映射</dt><dd>{{ me.quotas.allow_http ? "允许" : "不允许" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">原生 TCP</dt><dd>{{ me.quotas.allow_tcp ? "允许" : "不允许" }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">并发连接</dt><dd>{{ me.quotas.max_connections }}</dd></div>
+            <div class="flex justify-between gap-2"><dt class="text-neutral-500">映射数量</dt><dd>{{ me.quotas.max_mappings }}</dd></div>
+          </dl>
+          <p class="mt-3 text-xs text-neutral-500">权限、有效期和端口由管理员在管理面板配置。</p>
+        </Card>
+      </div>
+      <PwaInstallCard />
+    </template>
+
     <template v-if="tab === 'security'">
       <Card>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-base font-semibold">重新验证</h2>
           <Badge :tone="me.reauth_fresh ? 'success' : 'warning'">{{ me.reauth_fresh ? "近期已再认证" : "敏感操作需再认证" }}</Badge>
         </div>
-        <p class="mt-1 text-sm text-neutral-500">改密、公钥与两步验证等敏感操作需要在 5 分钟内重新输入密码{{ me.totp_enabled ? "与动态码" : "" }}。</p>
+        <p class="mt-1 text-sm text-neutral-500">改密、公钥、两步验证与登录设备等敏感操作需要在 5 分钟内重新输入密码{{ me.totp_enabled ? "与动态码" : "" }}。</p>
         <form class="mt-4 grid gap-3 md:grid-cols-3" @submit.prevent="doReauth">
           <div class="space-y-1.5"><Label>当前密码</Label><Input v-model="reauthPassword" type="password" autocomplete="current-password" required /></div>
           <div v-if="me.totp_enabled" class="space-y-1.5"><Label>动态码 / 恢复码</Label><Input v-model="reauthCode" autocomplete="one-time-code" placeholder="可选填恢复码" /></div>
@@ -297,9 +321,6 @@ onMounted(async () => {
           </div>
         </Card>
       </div>
-    </template>
-
-    <template v-else-if="tab === 'keys'">
       <Card>
         <h2 class="text-base font-semibold">SSH 公钥</h2>
         <p class="mt-1 text-sm text-neutral-500">用于 <code>ssh -i</code> 接入；每把钥匙需唯一名称。</p>
@@ -319,9 +340,6 @@ onMounted(async () => {
           <li v-if="!keys.length" class="py-2 text-neutral-500">尚未登记公钥。</li>
         </ul>
       </Card>
-    </template>
-
-    <template v-else-if="tab === 'devices'">
       <Card>
         <div class="flex items-center justify-between">
           <h2 class="text-base font-semibold">登录设备</h2>
@@ -336,30 +354,5 @@ onMounted(async () => {
       </Card>
     </template>
 
-    <template v-else>
-      <div class="grid gap-4 md:grid-cols-2">
-        <Card>
-          <h2 class="text-base font-semibold">账户</h2>
-          <dl class="mt-3 space-y-2 text-sm">
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">用户名</dt><dd class="font-mono">{{ me.username }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">角色</dt><dd>{{ me.role === "admin" ? "管理员" : "用户" }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">子域前缀</dt><dd class="font-mono">{{ me.subdomain_prefix || "未设置" }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">有效期至</dt><dd>{{ me.expires_at ? new Date(me.expires_at).toLocaleString() : "不限" }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">允许端口</dt><dd class="font-mono">{{ me.allowed_ports.length ? me.allowed_ports.join(", ") : "无固定端口" }}</dd></div>
-          </dl>
-        </Card>
-        <Card>
-          <h2 class="text-base font-semibold">权限与配额</h2>
-          <dl class="mt-3 space-y-2 text-sm">
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">HTTP 映射</dt><dd>{{ me.quotas.allow_http ? "允许" : "不允许" }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">原生 TCP</dt><dd>{{ me.quotas.allow_tcp ? "允许" : "不允许" }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">并发连接</dt><dd>{{ me.quotas.max_connections }}</dd></div>
-            <div class="flex justify-between gap-2"><dt class="text-neutral-500">映射数量</dt><dd>{{ me.quotas.max_mappings }}</dd></div>
-          </dl>
-          <p class="mt-3 text-xs text-neutral-500">权限、有效期和端口由管理员在管理面板配置。</p>
-        </Card>
-      </div>
-      <PwaInstallCard />
-    </template>
   </div>
 </template>

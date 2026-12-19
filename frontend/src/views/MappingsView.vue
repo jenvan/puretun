@@ -483,13 +483,13 @@ onMounted(load)
   <div class="space-y-3">
     <div class="h-[3.25rem] sm:hidden" />
     <div data-mobile-bar="mappings" class="fixed inset-x-0 top-14 z-20 border-b border-neutral-200/80 bg-neutral-50/95 px-4 py-2 backdrop-blur dark:border-neutral-800/80 dark:bg-neutral-950/95 sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
-      <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
-        <div class="min-w-40 flex-1"><Input v-model="search" placeholder="搜索映射" /></div>
-        <select v-model="protocolFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+      <div class="mx-auto flex max-w-6xl items-center gap-2 sm:flex-wrap">
+        <div class="min-w-0 flex-1 sm:min-w-40"><Input v-model="search" placeholder="搜索映射" /></div>
+        <select v-model="protocolFilter" class="h-9 shrink-0 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
           <option value="all">全部协议</option>
           <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
         </select>
-        <select v-model="statusFilter" class="h-9 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900">
+        <select v-model="statusFilter" class="hidden h-9 shrink-0 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900 sm:block">
           <option value="all">全部状态</option>
           <option value="online">在线</option>
           <option value="offline">离线</option>
@@ -595,13 +595,13 @@ onMounted(load)
               >
                 <Check v-if="copied === m.id" class="h-3.5 w-3.5" />
                 <Copy v-else class="h-3.5 w-3.5" />
-                <span class="hidden sm:inline">{{ copied === m.id ? "已复制" : "复制" }}</span>
+                <span>{{ copied === m.id ? "已复制" : "复制" }}</span>
               </button>
               <button type="button" class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100" @click="openEdit(m)">
-                <Pencil class="h-3.5 w-3.5" /><span class="hidden sm:inline">编辑</span>
+                <Pencil class="h-3.5 w-3.5" /><span>编辑</span>
               </button>
               <button type="button" class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-neutral-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400" @click="remove(m)">
-                <Trash2 class="h-3.5 w-3.5" /><span class="hidden sm:inline">删除</span>
+                <Trash2 class="h-3.5 w-3.5" /><span>删除</span>
               </button>
             </div>
           </div>
