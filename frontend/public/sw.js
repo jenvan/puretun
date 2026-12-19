@@ -2,7 +2,8 @@
 const BUILD = "__PURETUN_BUILD__";
 const SHELL_CACHE = `puretun-shell-${BUILD}`;
 const ASSET_CACHE = `puretun-assets-${BUILD}`;
-const SHELL = ["/", "/offline.html", "/manifest.webmanifest", "/icons/bolt-192.png", "/icons/bolt-512.png"];
+// manifest 带用户签名的 scope_extensions，不能缓存静态副本。
+const SHELL = ["/", "/offline.html", "/icons/bolt-192.png", "/icons/bolt-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -43,7 +44,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   const dest = request.destination;
-  if (!["script", "style", "font", "image", "manifest"].includes(dest)) return;
+  if (!["script", "style", "font", "image"].includes(dest)) return;
   event.respondWith(
     caches.match(request).then((cached) => cached || fetch(request).then((response) => {
       if (response.ok) {

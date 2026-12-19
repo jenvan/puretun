@@ -37,6 +37,16 @@ export function setManifestToken(token?: string) {
   link.href = token ? `/manifest.webmanifest?t=${encodeURIComponent(token)}` : "/manifest.webmanifest"
 }
 
+export function refreshPwaManifest(scopeSignature = "") {
+  if (typeof document === "undefined") return
+  const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
+  if (!link) return
+  const url = new URL(link.href, window.location.href)
+  if (!url.searchParams.get("t")) return
+  url.searchParams.set("v", scopeSignature)
+  link.href = `${url.pathname}${url.search}`
+}
+
 export function usePwaInstall() {
   const canInstall = computed(() => !installed.value && !!deferredPrompt.value)
 

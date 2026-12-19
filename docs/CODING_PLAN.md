@@ -179,6 +179,10 @@ YAML 业务写入、旧密码散列和配置覆盖方式已由 M9 替换；一�
 
 状态：已完成。HTTP 映射新增 `rewrite_host`（默认关闭），开启后上游 Host 使用声明目标 `host:port`、非空 Origin 使用目标 HTTP 源，网关仍按原始映射子域路由；支持映射页开关、API/CLI、迁移 011 与即时生效。默认保留原始 Host/Origin，非 HTTP 映射忽略该选项。
 
+### M18 增补：PWA 多标签稳定性
+
+状态：已完成。HTTP 映射入口改为直接打开子域 URL，删除 `/open/{id}` 同源占位跳转页并保留重定向；动态 manifest 补齐静态模板字段（`launch_handler`、shortcuts 等），Service Worker 不缓存带票据 manifest，前端在认证状态未知时保留服务端注入的 manifest link，映射列表加载后刷新 manifest，避免 tabbed PWA 出现多余占位标签或外域 tab 长期保留 X。
+
 ## 3. 验证与交付约定
 
 - 新测试聚焦配置、鉴权、迁移、生命周期与协议边界的具体回归风险。真实 OpenSSH、浏览器和目标主机集成验证保留环境和步骤。

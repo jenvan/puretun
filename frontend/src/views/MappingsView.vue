@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from "vue"
 import { Check, Copy, ExternalLink, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next"
 import { api, ApiError, type MappingCard, type MappingKey } from "@/lib/api"
 import { state } from "@/lib/session"
+import { refreshPwaManifest } from "@/lib/pwa"
 import Button from "@/components/ui/Button.vue"
 import Input from "@/components/ui/Input.vue"
 import Label from "@/components/ui/Label.vue"
@@ -161,7 +162,6 @@ function commandFor(list: MappingCard[]): string {
 }
 
 function openHref(m: MappingCard): string | undefined {
-  if (m.protocol === "http" && m.url) return `/open/${m.id}`
   return m.url || m.web_path || undefined
 }
 

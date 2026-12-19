@@ -4,6 +4,7 @@ import { useRouter } from "vue-router"
 import { ArrowUpRight, ExternalLink, RefreshCw } from "lucide-vue-next"
 import { api, ApiError, type MappingCard } from "@/lib/api"
 import { state } from "@/lib/session"
+import { refreshPwaManifest } from "@/lib/pwa"
 
 const router = useRouter()
 const mappings = ref<MappingCard[]>([])
@@ -15,6 +16,7 @@ async function load() {
   error.value = ""
   try {
     mappings.value = (await api.get<{ mappings: MappingCard[] }>("/api/mappings")).mappings ?? []
+    refreshPwaManifest(mappings.value.filter((m) => m.protocol === "http" && m.enabled && m.subdomain).map((m) => m.subdomain).sort().join(","))
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : "读取映射失败"
   } finally {
@@ -36,7 +38,6 @@ const quota = computed(() => state.me?.quotas)
 
 
 function openHref(m: MappingCard): string | undefined {
-  if (m.protocol === "http" && m.url) return `/open/${m.id}`
   return m.url || m.web_path || undefined
 }
 

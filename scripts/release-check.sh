@@ -21,6 +21,7 @@ assert not missing, f"清单缺少摘要/压缩信息: {missing[:3]}"
 sw = open("internal/web/dist/sw.js", encoding="utf-8").read()
 assert "__PURETUN_BUILD__" not in sw, "Service Worker 未注入构建版本"
 assert "puretun-shell-" in sw and "puretun-assets-" in sw, "Service Worker 缓存名异常"
+assert '"/manifest.webmanifest"' not in sw, "Service Worker 不应缓存动态 manifest"
 manifest = json.load(open("internal/web/dist/manifest.webmanifest", encoding="utf-8"))
 icons = {i["sizes"] for i in manifest.get("icons", [])}
 assert {"192x192", "512x512"} <= icons, f"PWA 图标缺失: {icons}"

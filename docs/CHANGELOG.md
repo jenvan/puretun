@@ -1,5 +1,23 @@
 # 变更日志
 
+## [2026-12-19] 修复 PWA 多标签重复与 scope_extensions 不稳定
+
+### 动机
+
+Chrome tabbed PWA 中打开 HTTP 映射时，同源 `/open/{id}` 占位页会留下额外标签，且 scope_extensions 未及时生效会让子域标签长期显示外域 X，手动强制刷新首页后才消失。
+
+### 变更清单
+
+- Removed：删除 `OpenView` 占位页；首页和映射页的 HTTP 映射入口直接使用子域 `target=_blank` 链接，旧 `/open/:id` 路径重定向到映射页。
+- Fixed：前端在登录状态加载完成前不再把服务端注入的带票据 manifest 重置为静态清单；Service Worker 不再缓存 `/manifest.webmanifest`。
+- Fixed：动态 manifest 补齐 `description`、`lang`、`launch_handler`、`shortcuts` 等静态模板字段；映射列表加载后刷新带票据 manifest。
+- Updated：TAD、OPERATIONS、AGENTS、PRD、CODING_PLAN 的 PWA 多标签行为说明。
+
+### 影响面
+
+- HTTP 映射不再产生同源占位标签；scope_extensions 生效后子域作为应用标签打开，不支持跨域范围扩展的平台按浏览器策略打开单标签。
+- 旧 `/open/{id}` 路径重定向到映射页；已打开的占位标签刷新后会离开占位页。
+
 ## [2026-12-19] HTTP 映射可选改写上游 Host 和 Origin
 
 ### 变更

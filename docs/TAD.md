@@ -299,7 +299,7 @@ M12 已落地以下行为：
 
 ### 7.4 PWA 与用户交互
 
-manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；首页/映射页的 HTTP 入口先打开同源 `/open/{id}` 跳转页，再导航到 HTTP 子域；动态 manifest 的 `scope_extensions`（签名票据默认 30 天、最多 10 个）让这次跨源导航留在应用内，每个子域由网关统一回答 `/.well-known/web-app-origin-association`；不支持或超出上限时回退浏览器标签。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
+manifest 的 start_url/scope 位于根域，`display_override` 使用 `tabbed`（不支持时回退 `standalone`），`tab_strip.home_tab` 锁定根域首页，`new_tab_button` 打开映射页，包含图标、名称和主题色。首页/映射页的 RDP/VNC/SSH 入口使用 `target=_blank`，在 tabbed 窗口的新标签打开；HTTP 入口直接使用映射子域 URL 的 `target=_blank` 链接，不再经过同源 `/open/{id}` 占位页（旧路径重定向到映射页）；动态 manifest 的 `scope_extensions`（签名票据默认 30 天、最多 10 个）让跨源导航留在应用内，每个子域由网关统一回答 `/.well-known/web-app-origin-association`；不支持或超出上限时回退浏览器标签。前端在认证状态未加载前保留服务端注入的带票据 manifest link，Service Worker 不缓存 manifest，映射列表加载后刷新带票据 manifest，避免安装应用长期沿用缺少 scope_extensions 的静态清单。可安装窗口内的面板及远程页面保持根域导航。各平台安装与窗口行为单独验收。
 
 Service Worker 只缓存公共静态外壳与指纹资源，更新时清理旧版本。不缓存认证 API、用户服务 HTML、远程会话、凭据或私有数据。离线展示可理解状态，恢复网络后重新鉴权。
 

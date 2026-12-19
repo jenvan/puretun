@@ -22,6 +22,18 @@ type pwaScopeExtension struct {
 	Origin string `json:"origin"`
 }
 
+type pwaShortcut struct {
+	Name        string    `json:"name"`
+	ShortName   string    `json:"short_name"`
+	Description string    `json:"description"`
+	URL         string    `json:"url"`
+	Icons       []pwaIcon `json:"icons,omitempty"`
+}
+
+type pwaLaunchHandler struct {
+	ClientMode string `json:"client_mode"`
+}
+
 type pwaTabStrip struct {
 	HomeTab struct {
 		ScopePatterns []map[string]string `json:"scope_patterns"`
@@ -32,18 +44,26 @@ type pwaTabStrip struct {
 }
 
 type pwaManifest struct {
-	ID              string              `json:"id"`
-	Name            string              `json:"name"`
-	ShortName       string              `json:"short_name"`
-	StartURL        string              `json:"start_url"`
-	Scope           string              `json:"scope"`
-	Display         string              `json:"display"`
-	DisplayOverride []string            `json:"display_override,omitempty"`
-	TabStrip        *pwaTabStrip        `json:"tab_strip,omitempty"`
-	ThemeColor      string              `json:"theme_color"`
-	BackgroundColor string              `json:"background_color"`
-	Icons           []pwaIcon           `json:"icons"`
-	ScopeExtensions []pwaScopeExtension `json:"scope_extensions,omitempty"`
+	ID                        string              `json:"id"`
+	Name                      string              `json:"name"`
+	ShortName                 string              `json:"short_name"`
+	Description               string              `json:"description,omitempty"`
+	Lang                      string              `json:"lang,omitempty"`
+	Dir                       string              `json:"dir,omitempty"`
+	StartURL                  string              `json:"start_url"`
+	Scope                     string              `json:"scope"`
+	Display                   string              `json:"display"`
+	DisplayOverride           []string            `json:"display_override,omitempty"`
+	Orientation               string              `json:"orientation,omitempty"`
+	BackgroundColor           string              `json:"background_color"`
+	ThemeColor                string              `json:"theme_color"`
+	Categories                []string            `json:"categories,omitempty"`
+	PreferRelatedApplications bool                `json:"prefer_related_applications"`
+	LaunchHandler             *pwaLaunchHandler   `json:"launch_handler,omitempty"`
+	Icons                     []pwaIcon           `json:"icons"`
+	Shortcuts                 []pwaShortcut       `json:"shortcuts,omitempty"`
+	TabStrip                  *pwaTabStrip        `json:"tab_strip,omitempty"`
+	ScopeExtensions           []pwaScopeExtension `json:"scope_extensions,omitempty"`
 }
 
 // pwaManifestHandler 返回根域 manifest。Chromium 取 manifest 不带 cookie，
@@ -63,19 +83,36 @@ func (h *handler) pwaManifestHandler(w http.ResponseWriter, r *http.Request) {
 		port = ":" + p
 	}
 	manifest := pwaManifest{
-		ID:              "/",
-		Name:            "PureTun 内网穿透",
-		ShortName:       "PureTun",
-		StartURL:        "/",
-		Scope:           "/",
-		Display:         "standalone",
-		DisplayOverride: []string{"tabbed"},
-		ThemeColor:      "#111318",
-		BackgroundColor: "#111318",
+		ID:                        "/",
+		Name:                      "PureTun 内网穿透",
+		ShortName:                 "PureTun",
+		Description:               "零客户端 SSH 内网穿透控制台与在线 SSH/VNC/RDP",
+		Lang:                      "zh-CN",
+		Dir:                       "ltr",
+		StartURL:                  "/",
+		Scope:                     "/",
+		Display:                   "standalone",
+		DisplayOverride:           []string{"tabbed"},
+		Orientation:               "any",
+		BackgroundColor:           "#0b1220",
+		ThemeColor:                "#111318",
+		Categories:                []string{"productivity", "utilities"},
+		PreferRelatedApplications: false,
+		LaunchHandler:             &pwaLaunchHandler{ClientMode: "navigate-existing"},
 		Icons: []pwaIcon{
 			{Src: "/icons/bolt-192.png", Sizes: "192x192", Type: "image/png", Purpose: "any"},
 			{Src: "/icons/bolt-512.png", Sizes: "512x512", Type: "image/png", Purpose: "any"},
 			{Src: "/icons/bolt-maskable-512.png", Sizes: "512x512", Type: "image/png", Purpose: "maskable"},
+		},
+		Shortcuts: []pwaShortcut{
+			{
+				Name: "映射", ShortName: "映射", Description: "查看并管理所有隧道映射", URL: "/mappings",
+				Icons: []pwaIcon{{Src: "/icons/bolt-192.png", Sizes: "192x192", Type: "image/png"}},
+			},
+			{
+				Name: "设置", ShortName: "设置", Description: "账户安全、公钥与登录设备", URL: "/settings",
+				Icons: []pwaIcon{{Src: "/icons/bolt-192.png", Sizes: "192x192", Type: "image/png"}},
+			},
 		},
 	}
 	tab := &pwaTabStrip{}

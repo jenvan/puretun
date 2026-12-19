@@ -10,7 +10,7 @@ const router = createRouter({
     { path: "/ssh/:id", name: "ssh", component: () => import("@/views/SshView.vue"), meta: { auth: true, fullscreen: true } },
     { path: "/rdp/:id", name: "rdp", component: () => import("@/views/RdpView.vue"), meta: { auth: true, fullscreen: true } },
     { path: "/vnc/:id", name: "vnc", component: () => import("@/views/VncView.vue"), meta: { auth: true, fullscreen: true } },
-    { path: "/open/:id", name: "open", component: () => import("@/views/OpenView.vue"), meta: { auth: true, fullscreen: true } },
+    { path: "/open/:id", redirect: "/mappings" },
     { path: "/admin", name: "admin", component: () => import("@/views/AdminView.vue"), meta: { auth: true, admin: true } },
     { path: "/dashboard", redirect: "/" },
     { path: "/settings", name: "settings", component: () => import("@/views/SettingsView.vue"), meta: { auth: true } },

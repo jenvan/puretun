@@ -35,7 +35,14 @@ func TestPWAManifestScopeExtensionsForCurrentUser(t *testing.T) {
 		t.Fatalf("manifest 响应异常: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 	var got struct {
+		Description     string   `json:"description"`
 		DisplayOverride []string `json:"display_override"`
+		LaunchHandler   *struct {
+			ClientMode string `json:"client_mode"`
+		} `json:"launch_handler"`
+		Shortcuts []struct {
+			URL string `json:"url"`
+		} `json:"shortcuts"`
 		ScopeExtensions []struct {
 			Type   string `json:"type"`
 			Origin string `json:"origin"`
@@ -46,6 +53,9 @@ func TestPWAManifestScopeExtensionsForCurrentUser(t *testing.T) {
 	}
 	if len(got.DisplayOverride) == 0 || got.DisplayOverride[0] != "tabbed" {
 		t.Fatalf("未启用 tabbed: %#v", got.DisplayOverride)
+	}
+	if got.Description == "" || got.LaunchHandler == nil || got.LaunchHandler.ClientMode != "navigate-existing" || len(got.Shortcuts) != 2 {
+		t.Fatalf("动态 manifest 基础字段与静态模板不一致: %+v", got)
 	}
 	origin, _ := url.Parse(srv.URL)
 	wantOrigin := "http://alice-web." + config.Defaults().Domain.Root + ":" + origin.Port() + "/"

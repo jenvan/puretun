@@ -24,8 +24,12 @@ const isAdmin = computed(() => state.me?.role === "admin")
 const { canInstall, install } = usePwaInstall()
 
 watch(
-  () => state.me,
-  (me) => setManifestToken(me?.pwa_manifest_token),
+  [() => state.me, () => state.loaded],
+  ([me, loaded]) => {
+    // 首屏 HTML 已由服务端注入带票据的 manifest；认证状态未加载前不要先改回静态 manifest。
+    if (!loaded) return
+    setManifestToken(me?.pwa_manifest_token)
+  },
   { immediate: true },
 )
 
