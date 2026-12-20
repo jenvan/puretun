@@ -46,6 +46,12 @@ func TestLayerPrecedence(t *testing.T) {
 	}
 }
 
+func TestGatewayTTLDefault(t *testing.T) {
+	if got := Defaults().Web.GatewayTTL; got != 720*time.Hour {
+		t.Fatalf("web.gateway_ttl 默认值应为 720h，实际 %s", got)
+	}
+}
+
 func TestInvalidFiles(t *testing.T) {
 	unset := func(string) (string, bool) { return "", false }
 	dir := t.TempDir()

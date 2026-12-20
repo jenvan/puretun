@@ -53,7 +53,7 @@ web:
   totp_session_ttl: 720h
   reauth_ttl: 5m
   setup_token_ttl: 30m
-  gateway_ttl: 2h
+  gateway_ttl: 720h
   gateway_code_ttl: 1m
 retention:
   audit_days: 90

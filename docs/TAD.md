@@ -139,7 +139,7 @@ M10 新增以下可管理配置键，均可在 SQLite 覆盖（`account_defaults
 | `web.totp_session_ttl` | `720h` | 完成 TOTP 或启用 TOTP 后的完整 Web 会话有效期（30 天） |
 | `web.reauth_ttl` | `5m` | 敏感操作的再认证窗口 |
 | `web.setup_token_ttl` | `30m` | 一次性初始化令牌有效期 |
-| `web.gateway_ttl` | `2h` | 子域网关会话（host-only cookie）有效期 |
+| `web.gateway_ttl` | `720h` | 子域网关会话（host-only cookie）有效期；仍受根会话/用户/映射状态校验约束 |
 | `web.gateway_code_ttl` | `1m` | 根域授权码一次性有效期 |
 | `retention.audit_days` | `90` | 审计保留天数 |
 | `retention.connection_days` | `30` | 连接历史保留天数 |

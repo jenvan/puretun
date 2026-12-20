@@ -148,7 +148,7 @@ func Defaults() Config {
 			HomepageHosts:     "puretun.cn",
 			UnknownHostStatus: 404,
 			SessionTTL:        12 * time.Hour, TOTPSessionTTL: 30 * 24 * time.Hour, ReauthTTL: 5 * time.Minute, SetupTokenTTL: 30 * time.Minute,
-			GatewayTTL: 2 * time.Hour, GatewayCodeTTL: time.Minute,
+			GatewayTTL: 30 * 24 * time.Hour, GatewayCodeTTL: time.Minute,
 		},
 		Retention: Retention{AuditDays: 90, ConnectionDays: 30, TrafficDays: 365},
 		Traffic:   TrafficConfig{FlushInterval: time.Minute},
